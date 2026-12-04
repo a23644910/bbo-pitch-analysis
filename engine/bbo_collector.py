@@ -449,6 +449,7 @@ def run(args, source, hotkeys=None):
                         name_tracker.update(now, sb_crop, s)   # 1v1 才認記分板上的 ID（2v2 那裡只寫 Away/Home Team）
                     if splitter.update(s):
                         tracker.game_no = splitter.no
+                        team_tracker.reset()   # 新的一場：位置上的人可能換了
                         if hud is not None:
                             hud.game_no = splitter.no
                         print(f"[紀錄] 第 {splitter.no} 場開始")

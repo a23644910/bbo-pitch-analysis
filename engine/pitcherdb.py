@@ -73,9 +73,18 @@ def read_panel(panel_img):
     if mask.sum() < 10:
         return None
     bar = _crop(im, BAR_BOX).copy()
-    strip = bar[1:3, 30:150].reshape(-1, 3)
-    color = [int(v) for v in np.median(strip, axis=0)]  # BGR
-    return {'mask': mask, 'mask_pad': mask_pad, 'bar': bar, 'color': color}
+    return {'mask': mask, 'mask_pad': mask_pad, 'bar': bar, 'color': bar_color(bar)}
+
+
+def bar_color(bar):
+    """名字條的底色（BGR）。取中間、避開白字和左邊 SP/RP 黑框、上下邊框
+    （12/4：陳毅信黑卡的條有金色外框，以前取最上面兩行，被認成藍）"""
+    h, w = bar.shape[:2]
+    reg = bar[3:max(4, h - 3), 30:max(31, w - 25)]
+    hsv = cv2.cvtColor(reg, cv2.COLOR_BGR2HSV)
+    keep = ~((hsv[..., 1] < 70) & (hsv[..., 2] > 170))
+    px = reg[keep] if keep.sum() >= 20 else reg.reshape(-1, 3)
+    return [int(v) for v in np.median(px.reshape(-1, 3), axis=0)]
 
 
 def color_name(bgr):
@@ -90,6 +99,8 @@ def color_name(bgr):
         return '紫'
     if 15 <= h <= 35:
         return '金'
+    if 10 <= h < 15:
+        return '橙'
     if h < 10 or h > 165:
         return '紅'
     if 35 < h <= 85:

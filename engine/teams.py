@@ -119,8 +119,13 @@ def batting_row(panels, batting):
     return None
 
 
+SLOT_RECHECK = 3   # 同一個位置連續這麼多次跟記住的玩家對不上 → 重新認人
+
+
 class TeamTracker:
-    """2v2/3v3：每秒看一次左右面板。記住最近一次的面板，並把每個位置（1P、2P、4P…）認成玩家編號（U0001…）。"""
+    """2v2/3v3：每秒看一次左右面板。記住最近一次的面板，並把每個位置（1P、2P、4P…）認成玩家編號（U0001…）。
+    位置→玩家不是永久的：換一場會清掉（reset），比賽中每次也會核對名字，連續對不上就重新認
+    （12/4：第二場隊友跟你換了 1P／2P、對手整隊換人，結果全部沿用第一場的玩家）。"""
 
     def __init__(self, player_db, every=1.0):
         self.db = player_db
@@ -130,7 +135,27 @@ class TeamTracker:
         self.last_t = 0.0
         self.slot_pid = {}
         self.pending = {}
+        self.miss = {}
         self.mode = None   # 'multi' 或 '1v1'
+
+    def reset(self):
+        """新的一場：位置上的人可能換了"""
+        self.slot_pid.clear()
+        self.pending.clear()
+        self.miss.clear()
+
+    def _still_same(self, pid, rd):
+        ref = self.db.refs.get(pid)
+        if ref is None:
+            return False
+        mp = rd['mask_pad'].astype(np.float32)
+        r = ref.astype(np.float32)
+        if mp.shape[0] < r.shape[0] or mp.shape[1] < r.shape[1] or r.std() == 0:
+            return True   # 比不了就當沒變
+        if float(cv2.matchTemplate(mp, r, cv2.TM_CCOEFF_NORMED).max()) >= 0.85:
+            return True
+        pid2, _ = self.db.match(rd)   # 特效光點干擾時 match 有後備判斷
+        return pid2 == pid
 
     def update(self, now, frame):
         if now - self.last_read < self.every:
@@ -143,9 +168,18 @@ class TeamTracker:
         self.last, self.last_t = p, now
         for side in ('home', 'away'):
             for r in p[side]:
-                if r['slot'] in self.slot_pid:
-                    continue
                 rd = {'mask': r['mask'], 'mask_pad': r['mask_pad'], 'bar': r['name_img'], 'color': [0, 0, 0]}
+                slot = r['slot']
+                if slot in self.slot_pid:
+                    if self._still_same(self.slot_pid[slot], rd):
+                        self.miss[slot] = 0
+                        continue
+                    self.miss[slot] = self.miss.get(slot, 0) + 1
+                    if self.miss[slot] < SLOT_RECHECK:
+                        continue
+                    print(f"[隊伍] {slot} 換人了（原本 {self.slot_pid[slot]}），重新認")
+                    self.slot_pid.pop(slot, None)
+                    self.miss[slot] = 0
                 lst = self.pending.setdefault(r['slot'], [])
                 lst.append(rd)
                 pid, _ = self.db.identify(lst[-3:])
