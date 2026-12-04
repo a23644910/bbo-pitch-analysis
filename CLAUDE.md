@@ -41,7 +41,7 @@ v2（2026-12）從頭重寫：舊版（2026-11-10o，PaddleOCR＋0~1 比例座�
 環境變數 `BBO_DATA` 可以指定別的資料夾（測試用）。第一次啟動會從桌面「BBO card」搬舊資料（`engine/import_old.py`）。
 
 ## 版本與發佈
-- 版本號只寫在 `version.json`（collector、HUD、updater 都讀它）。
+- 版本號只寫在 `version.json`（collector、HUD、updater 都讀它），格式一定要是 `主.次.修`（例如 2.0.1）：updater 用數字比大小，只有遠端比較大才提示；遠端版本用 GitHub API 讀（raw.githubusercontent.com 會快取幾分鐘，只當備用）。
 - 發新版：改程式 → `version.json` 的 version +1、notes 一句話 → commit、push 到 main。
 - 使用者端：手機 HUD 上方「有新版」→ 更新（`tools/updater.py` 下載 main.zip、只換程式檔，不動 data/ 和 .venv/；requirements 變了自動 pip install），收集器收尾後自動重開（`2_啟動.bat --after-update`）。
 - 使用者朋友已不再使用，main 直接發。
