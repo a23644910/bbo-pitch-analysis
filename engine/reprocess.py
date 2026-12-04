@@ -251,6 +251,11 @@ def reprocess(game_dir, db_folder):
         db.meta[pid]['games'] = games
         db.meta[pid]['pitches'] = n_by.get(pid, 0)
     db.save()
+    try:
+        import paths
+        paths.stamp_db(db_folder)
+    except Exception:
+        pass
     rp = make_report(src, db_folder=db_folder, title=f'BBO 賽後摘要（重新整理）{game_id[4:]}')
     dbr = make_db_report(db_folder)
     return out, rp, dbr

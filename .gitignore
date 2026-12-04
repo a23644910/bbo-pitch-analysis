@@ -7,3 +7,6 @@ config/calibration.json
 診斷結果.zip
 backup*/
 .pytest_cache/
+
+# 這台電腦自己的設定（雲端資料庫位置）
+local_settings.json

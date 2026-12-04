@@ -574,6 +574,7 @@ def run(args, source, hotkeys=None):
                 added += 1
             if added:
                 db.save()
+                paths.stamp_db(db.folder)
                 dbr = make_db_report(db.folder)
                 print(f"[紀錄] 投手卡資料庫：{dbr}（目前 {len(db.meta)} 張卡）")
         except Exception as e:
@@ -640,6 +641,9 @@ def main(argv=None):
     if args.db is None:
         import import_old
         import_old.auto()
+        st = paths.read_stamp()
+        where = f"雲端：{paths.DB}" if paths.CLOUD else paths.DB
+        print(f"[資料庫] {where}" + (f"（最後更新 {st['time']}，{st['computer']}）" if st else ""))
     check_update_async()
     set_dpi_aware()
     lower_priority()

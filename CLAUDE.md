@@ -40,7 +40,10 @@ v2（2026-12）從頭重寫：舊版（2026-11-10o，PaddleOCR＋0~1 比例座�
 
 ## 資料（`engine/paths.py`）
 `data/`（git 不追蹤、更新不動）：`captures/bbo_日期_時間/`、`db/`（pitchers.json、players/、players1v1/、all_pitches.csv、new_pitch_names.npz、report.html）、`learned/`。
-環境變數 `BBO_DATA` 可以指定別的資料夾（測試用）。第一次啟動會從桌面「BBO card」搬舊資料（`engine/import_old.py`）。
+環境變數 `BBO_DATA` 可以指定別的資料夾（測試用，這時不看 local_settings.json）。第一次啟動會從桌面「BBO card」搬舊資料（`engine/import_old.py`）。
+- 兩台電腦共用（v2.0.3）：`4_資料放雲端.bat` → `engine/cloud_setup.py` 找 Google 雲端硬碟（X:\我的雲端硬碟）或 OneDrive，把 db、learned 放到「BBO投球分析」資料夾，寫程式資料夾的 `local_settings.json`（git 不追蹤、更新不動）。captures 留在本機。
+  雲端已經有資料庫 → 直接接上、本機 db 改名備份。每次寫資料庫都更新 `db/last_writer.json`（哪台電腦、時間），收集器開頭會印出來。
+  使用者筆電程式在 `Downloads\bbo-pitch-analysis-main\bbo-pitch-analysis-main`；兩台都還沒裝 Google 雲端硬碟電腦版（12/4）。之後改 SQLite 時要注意雲端同步跟資料庫鎖檔的問題。
 
 ## 版本與發佈
 - 版本號只寫在 `version.json`（collector、HUD、updater 都讀它），格式一定要是 `主.次.修`（例如 2.0.1）：updater 用數字比大小，只有遠端比較大才提示；遠端版本用 GitHub API 讀（raw.githubusercontent.com 會快取幾分鐘，只當備用）。
