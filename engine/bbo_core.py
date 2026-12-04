@@ -1,0 +1,477 @@
+# -*- coding: utf-8 -*-
+"""
+BBO 共用工具：找遊戲視窗、截圖、背景存檔、燈號／◎ 偵測、熱鍵（從收集器 v0.2.1 拆出來）
+"""
+
+import argparse
+import collections
+import csv
+import datetime
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import zipfile
+
+import numpy as np
+import cv2
+
+# ---------------------------------------------------------------
+# 區域設定：以「遊戲畫面 1920x1080」為基準，實際會依遊戲視窗大小等比例縮放
+# (x1, y1, x2, y2)。2026-12-03 用 1360x768 視窗的實測畫面校正過。
+# ---------------------------------------------------------------
+BASE_W, BASE_H = 1920, 1080
+REGIONS = {
+    "scoreboard": (1410, 0, 1920, 120),   # 右上記分板（局數、比分、燈號、天氣、風）
+    "lights": (1725, 10, 1815, 105),      # S/B/O 燈號
+    "zone": (580, 520, 1320, 1080),       # 好球帶＋◎/⊗＋字卡（下緣到底，字卡在低處也不會被切掉）
+    "marker": (760, 660, 1130, 990),      # 找 ◎ 藍圈的範圍（好球帶外擴）
+    "players": (1390, 905, 1920, 1080),   # 右下：目前打者／投手面板
+}
+
+ZONE_OFFSETS = (-1.8, -1.2, -0.6)   # 燈號變化時，回頭存好球帶的時間點
+ZONE_POST = 0.4                     # 燈號變化後再補一張
+MARK_POST = (0.3, 0.8)              # ◎ 出現後再補幾張（字卡可能晚一點出現）
+
+# 燈號偵測：只看「有顏色」的像素（亮起的燈是黃／綠／紅，監控文字是白灰色）
+SAT_MIN, VAL_MIN = 90, 110
+LIGHT_MIN_PIXELS = 25   # 以 1920 基準；會依視窗面積縮放
+CONFIRM = 2
+
+# ◎ 藍圈偵測：連續幾張沒圈才算圈消失
+MARK_OFF_FRAMES = 3
+
+
+# ---------------------------------------------------------------
+# Windows：DPI、找視窗
+# ---------------------------------------------------------------
+IS_WIN = os.name == "nt"
+if IS_WIN:
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+
+
+def set_dpi_aware():
+    if not IS_WIN:
+        return
+    try:
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        return
+    except Exception:
+        pass
+    try:
+        user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+def list_windows(keyword):
+    found = []
+    if not IS_WIN:
+        return found
+    proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(hwnd, _):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        n = user32.GetWindowTextLengthW(hwnd)
+        if n <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(hwnd, buf, n + 1)
+        title = buf.value
+        if keyword in title:
+            rect = client_rect(hwnd)
+            if rect:
+                found.append((hwnd, title, rect))
+        return True
+
+    user32.EnumWindows(proc_type(cb), 0)
+    return found
+
+
+def client_rect(hwnd):
+    """回傳遊戲畫面（不含標題列、邊框）在螢幕上的 (left, top, width, height)。"""
+    if user32.IsIconic(hwnd):
+        return None
+    r = wintypes.RECT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(r)):
+        return None
+    pt = wintypes.POINT(0, 0)
+    if not user32.ClientToScreen(hwnd, ctypes.byref(pt)):
+        return None
+    w, h = r.right - r.left, r.bottom - r.top
+    if w < 320 or h < 180:
+        return None
+    return (pt.x, pt.y, w, h)
+
+
+def pick_game_window(keyword):
+    cands = list_windows(keyword)
+    # 優先：標題完全一樣；再來：比例接近 16:9；同條件取最大
+    def score(c):
+        _, title, (_, _, w, h) = c
+        ratio = w / h
+        return (title.strip() == keyword, 1.65 <= ratio <= 1.85, w * h)
+    cands.sort(key=score, reverse=True)
+    for c in cands:
+        _, title, (_, _, w, h) = c
+        if title.strip() == keyword or 1.65 <= w / h <= 1.85:
+            return c
+    return None
+
+
+# ---------------------------------------------------------------
+# 擷取來源：只截遊戲視窗
+# ---------------------------------------------------------------
+class GameSource:
+    name = "mss-window"
+
+    def __init__(self, keyword, monitor=0):
+        import mss
+        self.sct = mss.mss()
+        self.keyword = keyword
+        self.monitor = monitor
+        self.hwnd = None
+        self.title = None
+        self.rect = None
+        self._last_lookup = 0.0
+        self._warned = False
+        self.lookup(force=True)
+
+    def lookup(self, force=False):
+        now = time.time()
+        if not force and now - self._last_lookup < 1.0:
+            return
+        self._last_lookup = now
+        if self.hwnd is not None and IS_WIN and user32.IsWindow(self.hwnd):
+            if user32.IsIconic(self.hwnd):
+                # 最小化（例如被彈出全螢幕）：視窗還在，只是暫停截圖
+                self.rect = None
+                return
+            rect = client_rect(self.hwnd)
+            if rect:
+                if rect != self.rect:
+                    print(f"[視窗] 遊戲畫面 {rect[2]}x{rect[3]}，位置 ({rect[0]},{rect[1]})")
+                self.rect = rect
+                return
+        c = pick_game_window(self.keyword)
+        if c:
+            self.hwnd, self.title, self.rect = c
+            print(f"[視窗] 找到「{self.title}」：遊戲畫面 {self.rect[2]}x{self.rect[3]}，位置 ({self.rect[0]},{self.rect[1]})")
+            self._warned = False
+        else:
+            self.hwnd = None
+            self.rect = None
+            if not self._warned:
+                print(f"[視窗] 找不到標題含「{self.keyword}」的視窗，等遊戲開起來…（最小化時也會暫停）")
+                self._warned = True
+
+    def grab(self):
+        self.lookup()
+        if self.rect is None:
+            return None
+        x, y, w, h = self.rect
+        img = np.asarray(self.sct.grab({"left": x, "top": y, "width": w, "height": h}))
+        return img[:, :, :3]
+
+    def is_foreground(self):
+        if not IS_WIN or self.hwnd is None:
+            return True
+        return user32.GetForegroundWindow() == self.hwnd
+
+    def close(self):
+        try:
+            self.sct.close()
+        except Exception:
+            pass
+
+
+class ScreenSource:
+    """備用：整個螢幕（--whole-screen）。"""
+    name = "mss-screen"
+
+    def __init__(self, monitor=0):
+        import mss
+        self.sct = mss.mss()
+        mons = self.sct.monitors
+        self.mon = mons[monitor + 1] if monitor + 1 < len(mons) else mons[1]
+        self.rect = (self.mon["left"], self.mon["top"], self.mon["width"], self.mon["height"])
+
+    def grab(self):
+        return np.asarray(self.sct.grab(self.mon))[:, :, :3]
+
+    def is_foreground(self):
+        return True
+
+    def close(self):
+        try:
+            self.sct.close()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------
+# 背景存檔
+# ---------------------------------------------------------------
+class Writer(threading.Thread):
+    def __init__(self, max_bytes):
+        super().__init__(daemon=True)
+        self.q = queue.Queue(maxsize=600)
+        self.max_bytes = max_bytes
+        self.bytes = 0
+        self.files = 0
+        self.dropped = 0
+
+    @property
+    def full(self):
+        return self.bytes >= self.max_bytes
+
+    def put(self, path, img, quality=92):
+        if self.full:
+            self.dropped += 1
+            return False
+        try:
+            self.q.put_nowait((path, img, quality))
+            return True
+        except queue.Full:
+            self.dropped += 1
+            return False
+
+    def run(self):
+        while True:
+            item = self.q.get()
+            if item is None:
+                break
+            path, img, quality = item
+            ext = os.path.splitext(path)[1].lower()
+            params = [cv2.IMWRITE_JPEG_QUALITY, int(quality)] if ext in (".jpg", ".jpeg") else []
+            try:
+                ok, buf = cv2.imencode(ext, img, params)
+                if ok:
+                    buf.tofile(path)  # 用 tofile 才不怕中文路徑
+                    self.bytes += buf.nbytes
+                    self.files += 1
+            except Exception as e:
+                print(f"[存檔] 失敗 {path}: {e}")
+
+    def close(self):
+        self.q.put(None)
+        self.join(timeout=60)
+
+
+# ---------------------------------------------------------------
+# 偵測
+# ---------------------------------------------------------------
+def color_mask(img):
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    return ((hsv[..., 1] > SAT_MIN) & (hsv[..., 2] > VAL_MIN)).astype(np.uint8)
+
+
+def blue_mask(img):
+    b = img[..., 0].astype(np.int16)
+    g = img[..., 1].astype(np.int16)
+    r = img[..., 2].astype(np.int16)
+    return ((b > 170) & (r < 90) & (b - g > 70)).astype(np.uint8)
+
+
+def find_rings(img, s):
+    """找 ◎ 藍圈：藍色、接近正方形、中間空心、像素到中心距離差不多（圓環）。
+    s＝遊戲畫面寬 / 1920。2026-12-03 實測：藍手套、藍球衣不會被當成圈。"""
+    m = blue_mask(img)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    rings = []
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if a < 25 * s * s or not (16 * s <= w <= 90 * s and 16 * s <= h <= 90 * s):
+            continue
+        if not 0.75 <= w / h <= 1.33:
+            continue
+        ys, xs = np.nonzero(lab[y:y + h, x:x + w] == i)
+        rr = np.hypot(xs + 0.5 - w / 2, ys + 0.5 - h / 2)
+        mr = rr.mean()
+        if mr < 0.28 * max(w, h) or rr.std() / mr > 0.22:
+            continue
+        rings.append((int(x), int(y), int(w), int(h)))
+    return rings
+
+
+def dark_ratio(img):
+    """記分板是深色底；比例低代表記分板沒顯示（過場、守備鏡頭）。"""
+    v = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[..., 2]
+    return float(np.count_nonzero(v < 70)) / v.size
+
+
+class ChangeDetector:
+    """跟上一個穩定狀態比，變了而且新狀態穩定下來，才回報一次。"""
+
+    def __init__(self, min_pixels, confirm=CONFIRM):
+        self.min_pixels = min_pixels
+        self.confirm = confirm
+        self.ref = None
+        self.prev = None
+        self.stable_count = 0
+        self.last_n = 0
+
+    def update(self, m):
+        if self.ref is None or self.ref.shape != m.shape:
+            self.ref = self.prev = m
+            return False
+        n_ref = int(np.count_nonzero(m != self.ref))
+        n_prev = int(np.count_nonzero(m != self.prev))
+        self.prev = m
+        if n_ref >= self.min_pixels and n_prev < self.min_pixels:
+            self.stable_count += 1
+            if self.stable_count >= self.confirm:
+                self.ref = m
+                self.stable_count = 0
+                self.last_n = n_ref
+                return True
+        else:
+            self.stable_count = 0
+        return False
+
+
+class MarkDetector:
+    """◎ 藍圈：從「沒有圈」變成「有圈」時觸發一次；連續幾張都沒圈才重置。"""
+
+    def __init__(self, off_frames=3):
+        self.off_frames = off_frames
+        self.active = False
+        self.missing = 0
+        self.last = 0
+
+    def update(self, n_rings):
+        self.last = n_rings
+        if n_rings > 0:
+            self.missing = 0
+            if not self.active:
+                self.active = True
+                return True
+            return False
+        self.missing += 1
+        if self.missing >= self.off_frames:
+            self.active = False
+        return False
+
+
+# ---------------------------------------------------------------
+# 熱鍵
+# ---------------------------------------------------------------
+class Hotkeys:
+    def __init__(self, tab_delay=0.35, tab_gap=3.0):
+        self.tab_at = None
+        self.manual = False
+        self.stop = False
+        self.tab_delay = tab_delay
+        self.tab_gap = tab_gap
+        self.alt_down = False
+        self._last_tab = 0.0
+        self.listener = None
+        self.source = None
+        try:
+            from pynput import keyboard
+            self._kb = keyboard
+            self.listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
+            self.listener.daemon = True
+            self.listener.start()
+            print("[熱鍵] F8 手動截圖、F10 停止（遊戲在前面時可能收不到，關掉遊戲程式也會自己收尾）")
+        except Exception as e:
+            print(f"[熱鍵] 無法啟用（{e}），只能用 Ctrl+C 停止")
+
+    def _is_alt(self, key):
+        kb = self._kb
+        return key in (kb.Key.alt, kb.Key.alt_l, kb.Key.alt_r, getattr(kb.Key, "alt_gr", None))
+
+    def _on_press(self, key):
+        kb = self._kb
+        now = time.time()
+        if self._is_alt(key):
+            self.alt_down = True
+        elif key == kb.Key.tab:
+            if self.alt_down:
+                return  # Alt+Tab 切視窗，不算
+            if self.source is not None and not self.source.is_foreground():
+                return  # 遊戲不在前景，不算
+            if now - self._last_tab >= self.tab_gap:
+                self._last_tab = now
+                self.tab_at = now + self.tab_delay
+        elif key == kb.Key.f8:
+            self.manual = True
+        elif key == kb.Key.f10:
+            self.stop = True
+
+    def _on_release(self, key):
+        if self._is_alt(key):
+            self.alt_down = False
+
+    def close(self):
+        if self.listener is not None:
+            try:
+                self.listener.stop()
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------
+# 工具
+# ---------------------------------------------------------------
+def lower_priority():
+    if not IS_WIN:
+        return
+    try:
+        BELOW_NORMAL = 0x00004000
+        h = ctypes.windll.kernel32.GetCurrentProcess()
+        ctypes.windll.kernel32.SetPriorityClass(h, BELOW_NORMAL)
+        print("[系統] 已降成低於標準優先權（遊戲優先）")
+    except Exception:
+        pass
+
+
+def beep(kind="ok"):
+    if not IS_WIN:
+        return
+    try:
+        import winsound
+        winsound.MessageBeep(winsound.MB_OK if kind == "ok" else winsound.MB_ICONHAND)
+    except Exception:
+        pass
+
+
+def scale_regions(w, h):
+    sx, sy = w / BASE_W, h / BASE_H
+    out = {}
+    for k, (x1, y1, x2, y2) in REGIONS.items():
+        out[k] = (int(round(x1 * sx)), int(round(y1 * sy)),
+                  int(round(x2 * sx)), int(round(y2 * sy)))
+    return out
+
+
+def crop(img, r):
+    x1, y1, x2, y2 = r
+    return img[y1:y2, x1:x2]
+
+
+def half(img):
+    return cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2), interpolation=cv2.INTER_AREA)
+
+
+def zip_dir(src_dir, zip_path):
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as z:
+        for root, _, files in os.walk(src_dir):
+            for f in files:
+                p = os.path.join(root, f)
+                z.write(p, os.path.relpath(p, os.path.dirname(src_dir)))
+
+
+# ---------------------------------------------------------------
+# 主程式
+# ---------------------------------------------------------------

@@ -1,0 +1,305 @@
+# -*- coding: utf-8 -*-
+"""
+投手卡辨識＋跨場資料庫。
+右下面板（基準 1920x1080 的 (1390,905)-(1920,1080)；1360 畫面時 375x124）右半邊是目前投手：
+  名字條 (185,54)-(356,75)：SP/RP 標記＋年份＋名字＋天氣圖示；名字條顏色＝卡色（紫、金…）
+同一張卡的名字每次畫出來都一樣，所以直接用「名字的白字形狀」當身分證，不用讀中文。
+2026-12-03 用第二次實測驗證：一整場分成 謝長亨（金）、17 史博威（紫）。
+"""
+import csv
+import json
+import os
+import time
+
+import cv2
+import numpy as np
+
+PANEL_W, PANEL_H = 375, 124
+NAME_BOX = (210, 56, 334, 73)      # 投手名字（含年份）
+BAR_BOX = (185, 54, 356, 75)       # 整條名字條（報告顯示用）
+HDR_BOX = (182, 12, 290, 40)       # 「控球 直球 變化」標題的白字，用來確認面板有出現
+PAD = 4                            # 比對時允許上下左右偏移幾個像素
+MATCH = 0.85                       # 跟已知投手相似度到這個就算同一張
+COVER = 0.95                       # 特效干擾時：已知投手的名字字樣有 95% 都出現在畫面上，也算同一張
+NEW_AGREE = 0.9                    # 新投手：同一球裡幾次讀到的名字要彼此這麼像
+
+_hdr = None
+
+
+def _hdr_tpl():
+    global _hdr
+    if _hdr is None:
+        t = cv2.imread(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tpl_panel_hdr2.png'), 0)
+        _hdr = None if t is None else (t > 127).astype(np.float32)
+    return _hdr
+
+
+def _ncc(a, b):
+    a = a.astype(np.float32)
+    b = b.astype(np.float32)
+    if a.shape != b.shape:
+        b = cv2.resize(b, (a.shape[1], a.shape[0]), interpolation=cv2.INTER_AREA)
+    a = a - a.mean()
+    b = b - b.mean()
+    d = np.sqrt((a * a).sum() * (b * b).sum())
+    return float((a * b).sum() / d) if d > 0 else 0.0
+
+
+def _crop(img, box):
+    x1, y1, x2, y2 = box
+    return img[y1:y2, x1:x2]
+
+
+def read_panel(panel_img):
+    """回傳 None（面板沒出現）或 dict(mask, bar, color)"""
+    im = panel_img
+    if im is None or im.size == 0:
+        return None
+    if im.shape[1] != PANEL_W or im.shape[0] != PANEL_H:
+        im = cv2.resize(im, (PANEL_W, PANEL_H), interpolation=cv2.INTER_AREA)
+    hb = cv2.cvtColor(_crop(im, HDR_BOX), cv2.COLOR_BGR2HSV)
+    hw = ((hb[..., 2] > 170) & (hb[..., 1] < 70)).astype(np.float32)
+    tpl = _hdr_tpl()
+    # 只比標題白字（背景會跟著球場變，v0.4 第一版就是被背景騙了）
+    if tpl is None or hw.sum() < 50 or cv2.matchTemplate(hw, tpl, cv2.TM_CCOEFF_NORMED).max() < 0.8:
+        return None
+    x1, y1, x2, y2 = NAME_BOX
+    P = PAD
+    big = im[max(0, y1 - P):y2 + P, max(0, x1 - P):x2 + P]
+    hsv = cv2.cvtColor(big, cv2.COLOR_BGR2HSV)
+    mask_pad = ((hsv[..., 2] > 200) & (hsv[..., 1] < 70)).astype(np.uint8)
+    oy, ox = y1 - max(0, y1 - P), x1 - max(0, x1 - P)
+    mask = mask_pad[oy:oy + (y2 - y1), ox:ox + (x2 - x1)]
+    if mask.sum() < 10:
+        return None
+    bar = _crop(im, BAR_BOX).copy()
+    strip = bar[1:3, 30:150].reshape(-1, 3)
+    color = [int(v) for v in np.median(strip, axis=0)]  # BGR
+    return {'mask': mask, 'mask_pad': mask_pad, 'bar': bar, 'color': color}
+
+
+def color_name(bgr):
+    b, g, r = bgr
+    hsv = cv2.cvtColor(np.uint8([[bgr]]), cv2.COLOR_BGR2HSV)[0, 0]
+    h, s, v = int(hsv[0]), int(hsv[1]), int(hsv[2])
+    if v < 100:          # 黑卡的條是很深的藍黑色（亮度約 60）；其他卡色亮度都在 180 以上
+        return '黑'
+    if s < 50:
+        return '灰'
+    if 125 <= h <= 160:
+        return '紫'
+    if 15 <= h <= 35:
+        return '金'
+    if h < 10 or h > 165:
+        return '紅'
+    if 35 < h <= 85:
+        return '綠'
+    if 85 < h < 125:
+        return '藍'
+    return '?'
+
+
+class PitcherDB:
+    """資料夾結構：
+       pitchers.json        id → 資料（名字可以自己填）
+       pitchers/<id>_mask.png、<id>_bar.png
+       all_pitches.csv      所有比賽的每一球
+    """
+
+    def __init__(self, folder, prefix='P'):
+        self.folder = folder
+        self.prefix = prefix
+        os.makedirs(os.path.join(folder, 'pitchers'), exist_ok=True)
+        self.meta_path = os.path.join(folder, 'pitchers.json')
+        self.meta = {}
+        if os.path.exists(self.meta_path):
+            with open(self.meta_path, encoding='utf-8') as f:
+                self.meta = json.load(f)
+        self.refs = {}
+        for pid in self.meta:
+            p = os.path.join(folder, 'pitchers', f'{pid}_mask.png')
+            if os.path.exists(p):
+                m = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
+                if m is not None:
+                    self.refs[pid] = (m > 127).astype(np.uint8)
+
+    def match(self, reading):
+        mp = reading['mask_pad'].astype(np.float32)
+        best = (None, 0.0)
+        cover = []
+        for pid, ref in self.refs.items():
+            r = ref.astype(np.float32)
+            if mp.shape[0] < r.shape[0] or mp.shape[1] < r.shape[1] or r.std() == 0:
+                continue
+            s = float(cv2.matchTemplate(mp, r, cv2.TM_CCOEFF_NORMED).max())
+            if s > best[1]:
+                best = (pid, s)
+            # 名字字樣有沒有「完整出現」（技能特效的光點會多出很多白點，讓相似度掉下去）
+            ov = cv2.matchTemplate(mp, r, cv2.TM_CCORR)
+            cnt = cv2.matchTemplate(mp, np.ones_like(r), cv2.TM_CCORR)
+            i = np.unravel_index(int(ov.argmax()), ov.shape)
+            n = float(r.sum())
+            if n >= 40:
+                cover.append((float(ov[i]) / n, float(cnt[i]) / n, pid))
+        if best[1] < MATCH and cover:
+            cover.sort(reverse=True)
+            rec, extra, pid = cover[0]
+            second = cover[1][0] if len(cover) > 1 else 0.0
+            if rec >= COVER and second < 0.7 and extra <= 3.0:
+                return pid, MATCH
+        return best
+
+    def add(self, reading):
+        n = 1 + max([int(k[1:]) for k in self.meta] or [0])
+        pid = f'{self.prefix}{n:04d}'
+        self.refs[pid] = reading['mask']
+        self.meta[pid] = {'name': '', 'color': color_name(reading['color']) if self.prefix == 'P' else '',
+                          'first_seen': time.strftime('%Y-%m-%d %H:%M'), 'games': [], 'pitches': 0}
+        d = os.path.join(self.folder, 'pitchers')
+        cv2.imencode('.png', reading['mask'] * 255)[1].tofile(os.path.join(d, f'{pid}_mask.png'))
+        cv2.imencode('.png', reading['bar'])[1].tofile(os.path.join(d, f'{pid}_bar.png'))
+        self.save()
+        return pid
+
+    def identify(self, readings):
+        """一球裡讀到的幾次名字 → (pid, 是不是新的)。都對不到又彼此一致才建新的。"""
+        if not readings:
+            return None, False
+        best = (None, 0.0)
+        for r in readings:
+            pid, s = self.match(r)
+            if s > best[1]:
+                best = (pid, s)
+        if best[1] >= MATCH:
+            return best[0], False
+        if len(readings) >= 2:
+            # 找跟其他次最一致的那一次
+            scores = []
+            for i, r in enumerate(readings):
+                agree = [_ncc(r['mask'], o['mask']) for j, o in enumerate(readings) if j != i]
+                scores.append((float(np.median(agree)), i))
+            sc, i = max(scores)
+            if sc >= NEW_AGREE:
+                return self.add(readings[i]), True
+        return None, False
+
+    def note_game(self, pid, game_id, n_pitches):
+        m = self.meta.get(pid)
+        if m is None:
+            return
+        if game_id not in m['games']:
+            m['games'].append(game_id)
+        m['pitches'] = int(m.get('pitches', 0)) + n_pitches
+        m['last_seen'] = time.strftime('%Y-%m-%d %H:%M')
+
+    def save(self):
+        tmp = self.meta_path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(self.meta, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self.meta_path)
+
+    def append_game(self, game_id, rows, fields):
+        """把一場的每一球加進 all_pitches.csv。欄位跟舊檔不一樣時整個檔重寫成聯集，舊場次的欄位不會錯位。"""
+        path = os.path.join(self.folder, 'all_pitches.csv')
+        head = ['game'] + list(fields)
+        old = None
+        if os.path.exists(path):
+            with open(path, encoding='utf-8-sig') as f:
+                rd = csv.DictReader(f)
+                oh = list(rd.fieldnames or [])
+                if oh and all(k in oh for k in head):
+                    head = oh
+                else:
+                    old = list(rd)
+                    head = oh + [k for k in head if k not in oh]
+        if old is not None or not os.path.exists(path):
+            with open(path, 'w', newline='', encoding='utf-8-sig') as f:
+                w = csv.DictWriter(f, fieldnames=head, extrasaction='ignore')
+                w.writeheader()
+                w.writerows(old or [])
+        with open(path, 'a', newline='', encoding='utf-8') as f:
+            w = csv.DictWriter(f, fieldnames=head, extrasaction='ignore')
+            for r in rows:
+                w.writerow(dict(r, game=game_id))
+
+
+def split_games(rows, base_id):
+    """一次開著打了好幾場：依 game_no 分開，編號 bbo_xxx_1、bbo_xxx_2…；只有一場就用原本的名字。"""
+    nos = []
+    for r in rows:
+        n = str(r.get('game_no') or '1')
+        if n not in nos:
+            nos.append(n)
+    if len(nos) <= 1:
+        return [(base_id, list(rows))]
+    return [(f'{base_id}_{n}', [r for r in rows if str(r.get('game_no') or '1') == n]) for n in nos]
+
+
+def cpu_players(folder):
+    """標成電腦的玩家（pitchers.json 裡 "cpu": true）"""
+    out = set()
+    for sub in ('players1v1', 'players'):
+        p = os.path.join(folder, sub, 'pitchers.json')
+        if os.path.exists(p):
+            with open(p, encoding='utf-8') as f:
+                for k, v in json.load(f).items():
+                    if v.get('cpu'):
+                        out.add(k)
+    return out
+
+
+def is_cpu_game(rows, cpus):
+    """對手（你打擊時投球的人、你投球時打擊的人）是電腦 → 電腦場"""
+    opp = [r.get('pitcher_player') for r in rows if r.get('pitcher_side') == 'opp'] + \
+          [r.get('batter_player') for r in rows if r.get('pitcher_side') in ('me', 'mate')]
+    opp = [x for x in opp if x]
+    return bool(opp) and sum(x in cpus for x in opp) >= 0.5 * len(opp)
+
+
+class PitcherTracker:
+    """一直盯著右下面板（不只投球那一下），記住「現在投手是誰」。
+    面板常在投球動畫時消失，所以每 0.5 秒讀一次；換半局就清掉（換另一隊投）。"""
+
+    def __init__(self, db, every=0.5):
+        self.db = db
+        self.every = every
+        self.last_read = 0.0
+        self.current = None
+        self.half_key = None
+        self.pending = []
+        self.prev = None          # 上一個半局的投手
+        self.changed_at = 0.0
+
+    STALE = 8.0  # 換半局後幾秒內，面板可能還是上一個半局的投手
+
+    def update(self, now, panel_img, half_key):
+        # 只看上／下有沒有換：局數字偶爾會讀錯（6 讀成 8），不能因為這樣就把投手清掉；讀不到也不算換
+        h = half_key[1] if isinstance(half_key, tuple) else half_key
+        if h is not None and h != self.half_key:
+            self.half_key = h
+            if self.current:
+                self.prev = self.current
+            self.current = None
+            self.pending = []
+            self.changed_at = now
+        if now - self.last_read < self.every:
+            return self.current
+        self.last_read = now
+        r = read_panel(panel_img)
+        if r is None:
+            return self.current
+        pid, s = self.db.match(r)
+        if s >= MATCH and pid == self.prev and now - self.changed_at < self.STALE:
+            return self.current  # 還是上半局的投手，先不算
+        if s >= MATCH:
+            self.current = pid
+            self.pending = []
+            return pid
+        self.pending.append(r)
+        self.pending = self.pending[-4:]
+        if len(self.pending) >= 2:
+            pid, _ = self.db.identify(self.pending)
+            if pid:
+                self.current = pid
+                self.pending = []
+        return self.current

@@ -1,0 +1,683 @@
+# -*- coding: utf-8 -*-
+"""
+BBO 逐球紀錄（分析系統 v2；版本號看程式資料夾的 version.json）
+
+v2.0：搬進 GitHub（a23644910/bbo-pitch-analysis），資料放 data\\，手機網頁可以一鍵更新。
+
+v0.4：認出每一球是哪一張投手卡（右下面板的名字條），跨場累積到 db 資料夾，
+      打完除了這場的摘要，也會更新「投手卡資料庫」報告（db\\report.html）。
+
+v0.3：
+
+比賽中自動記錄每一球，打完自動產生賽後摘要網頁：
+  - 球數（S/B/O）、局數、上／下半、比分、天氣、風（讀右上記分板）
+  - 結果（好球／壞球／擊到）、球種、球速（讀字卡）
+  - 位置（字卡旁的 ◎／⊗ 標記 → 好球帶九宮格或帶外）
+  - 誰在投（看記分板哪一行反藍＋你的名字在哪一行）
+  - TAB 改成看畫面判斷（v0.2 用鍵盤偵測，遊戲在前面時收不到）
+
+用法：雙擊「2_啟動.bat」，再開遊戲。打完把遊戲關掉，程式會自己收尾（或切回黑色視窗按 F10／Ctrl+C）。
+產出：data\\captures\\bbo_日期_時間\\pitches.csv、report.html（自動用瀏覽器打開）
+"""
+
+import paths
+
+VERSION = paths.version()
+
+import argparse
+import collections
+import sys
+import csv
+import datetime
+import json
+import os
+import time
+
+import cv2
+import numpy as np
+
+from bbo_core import (BASE_W, BASE_H, REGIONS, CONFIRM, LIGHT_MIN_PIXELS, IS_WIN,
+                      GameSource, ScreenSource, Writer, ChangeDetector, MarkDetector, Hotkeys,
+                      color_mask, find_rings, set_dpi_aware, lower_priority, beep,
+                      scale_regions, crop, half, zip_dir)
+from sbreader import read_scoreboard
+from cardreader import read_card, is_tab_screen, set_new_names_path
+from report import make_report
+from pitcherdb import PitcherDB, PitcherTracker, split_games, cpu_players, is_cpu_game
+from teams import TeamTracker, pitching_row, batting_row, fill_multi
+from sbnames import NameTracker
+from stance import batter_hand
+from dbreport import make_db_report
+
+# 好球帶（基準 1920x1080）。2026-12-03 用 146 顆好壞球的標記位置重新擬合：
+# 壞球（沒揮、在帶外）46 顆只有 4 顆落在框內，好球 100 顆有 98 顆在框內。
+ZONE_BOX = (864, 751, 1057, 901)
+CELLS = ['上左', '上中', '上右', '中左', '中中', '中右', '下左', '下中', '下右']
+
+PITCH_WINDOW = 2.6      # ◎ 出現後幾秒內找字卡
+CARD_START = 0.2        # ◎ 出現後多久開始找字卡
+NEW_PITCH_GAP = 1.5     # 兩球的 ◎ 至少隔幾秒
+BURST_SEC = 1.2         # ◎ 出現後這段時間畫面讀快一點，記藍圈的移動路線
+BURST_FPS = 30
+PRE_FRAMES = 8          # ◎ 出現前保留幾張畫面（看打者左右打、診斷用）
+DIAG_PITCHES = 15       # 每場前幾球把投球過程的畫面存下來（給 Claude 研究軌跡）
+DIAG_BOX = (480, 300, 1440, 1080)   # 存的範圍（1920x1080 座標）：投手到本壘
+SB_EVERY = 1.0          # 每幾秒讀一次記分板（燈號一變也會讀）
+GAME_GONE_STOP = 15     # 遊戲視窗消失幾秒後自動收尾
+
+
+def to_base(x, y, w, h):
+    return x * BASE_W / w, y * BASE_H / h
+
+
+EDGE = 0.05   # 球心超出好球帶 5% 以內還算擦邊好球（球的半徑）；實測好球最多超出約 5%
+
+
+def cell_of(bx, by):
+    x1, y1, x2, y2 = ZONE_BOX
+    u = (bx - x1) / (x2 - x1)
+    v = (by - y1) / (y2 - y1)
+    if -EDGE <= u <= 1 + EDGE and -EDGE <= v <= 1 + EDGE:
+        cu, cv = min(max(u, 0), 1), min(max(v, 0), 1)
+        return CELLS[min(2, int(cv * 3)) * 3 + min(2, int(cu * 3))], u, v
+    tag = ('高' if v < 0 else '低' if v > 1 else '') + ('左' if u < 0 else '右' if u > 1 else '')
+    return '帶外-' + tag, u, v
+
+
+def pitcher_player_now(sb, team, team_tracker, name_tracker):
+    """現在投球的是哪位玩家（U＝2v2 隊伍欄、S＝1v1 記分板）"""
+    if not sb or not sb.get('visible'):
+        return None
+    bat = sb.get('batting')
+    if team:
+        pr = pitching_row(team, bat)
+        return team_tracker.slot_pid.get(pr[1]['slot']) if pr else None
+    if bat in ('away', 'home'):
+        return name_tracker.pid.get('home' if bat == 'away' else 'away')
+    return None
+
+
+class GameSplitter:
+    """開著不關、連打好幾場：看記分板判斷「新的一場開始了」。
+    條件（連續兩次讀到才算）：0 好 0 壞 0 出局，而且
+      - 總分比這場最高分還少（換場分數會歸零），或
+      - 回到 1 局上、0:0，但這場已經打到 2 局以上。"""
+
+    def __init__(self):
+        self.no = 1
+        self.max_total = 0
+        self.max_inn = 0
+        self.cand = 0
+
+    def update(self, sb):
+        if not sb or not sb.get('visible'):
+            return False
+        sa, sh, inn = sb.get('score_away'), sb.get('score_home'), sb.get('inning')
+        tot = sa + sh if sa is not None and sh is not None else None
+        fresh = sb.get('balls') == 0 and sb.get('strikes') == 0 and sb.get('outs') == 0
+        reset = fresh and ((tot is not None and tot < self.max_total) or
+                           (inn == 1 and sb.get('half') == '上' and tot in (None, 0) and self.max_inn >= 2))
+        if reset:
+            self.cand += 1
+            if self.cand >= 2:
+                self.no += 1
+                self.cand = 0
+                self.max_total, self.max_inn = tot or 0, inn or 0
+                return True
+            return False
+        self.cand = 0
+        if tot is not None:
+            self.max_total = max(self.max_total, tot)
+        if inn:
+            self.max_inn = max(self.max_inn, inn)
+        return False
+
+
+class PitchTracker:
+    """◎ 出現 → 開一球；之後 2.6 秒內找字卡、記最後的 ◎ 位置；時間到就寫一筆。"""
+
+    FIELDS = ['idx', 'unix_time', 'time', 'inning', 'half', 'batting', 'me_row', 'pitcher_side',
+              'balls', 'strikes', 'outs', 'count_age', 'score_away', 'score_home', 'weather',
+              'wind_kind', 'wind_dir', 'wind_speed', 'result', 'pitch', 'speed', 'name_score',
+              'loc_x', 'loc_y', 'zone_u', 'zone_v', 'cell', 'loc_source', 'tab_screen',
+              'pitcher_id', 'pitcher_src', 'mode', 'pitcher_slot', 'pitcher_player', 'batter_slot', 'batter_player',
+              'batter_hand', 'track_n', 'game_no']
+
+    def __init__(self, out_dir, writer, db, save_images=True):
+        self.out_dir = out_dir
+        self.db = db
+        self.ptrack = None      # run() 會接上 PitcherTracker
+        self.team_tracker = None
+        self.rows = []
+        self.writer = writer
+        self.save_images = save_images
+        self.idx = 0
+        self.active = None
+        self.last_start = 0.0
+        os.makedirs(os.path.join(out_dir, 'pitches'), exist_ok=True)
+        os.makedirs(os.path.join(out_dir, 'unknown'), exist_ok=True)
+        self.f = open(os.path.join(out_dir, 'pitches.csv'), 'w', newline='', encoding='utf-8-sig')
+        self.csv = csv.DictWriter(self.f, fieldnames=self.FIELDS)
+        self.csv.writeheader()
+        self.f.flush()
+        self.count_by_kind = {'STRIKE': 0, 'BALL': 0, 'CONTACT': 0}
+        self.game_no = 1
+        self.tf = open(os.path.join(out_dir, 'tracks.jsonl'), 'a', encoding='utf-8')   # 每球藍圈的移動路線
+        self.prev_card = None   # (時間, 結果, 球種, 球速)：同一張字卡換鏡頭後又出現，不重複記
+        self.duplicates = 0
+
+    def start(self, now, sb_state, sb_time, tab, pid=None, team=None, names=None, pre=None):
+        if self.active is not None:
+            self.finish()
+        self.last_start = now
+        self.active = {'t0': now, 'sb': dict(sb_state or {}), 'sb_age': (now - sb_time) if sb_time else None,
+                       'card': None, 'card_zone': None, 'ring': None, 'ring_frame': None, 'tab': tab,
+                       'pid': pid, 'team': team, 'names': dict(names or {}),
+                       'game_no': self.game_no, 'track': [], 'hands': [], 'diag': self.idx < DIAG_PITCHES and self.save_images, 'diag_n': 0}
+        # ◎ 出現前的畫面：打者還在打擊區站好 → 判斷左右打；前幾球存下來研究
+        for t, fr in (pre or []):
+            self._look(t, fr, pre=True)
+
+    def _look(self, t, frame, pre=False, ring=None):
+        a = self.active
+        if a is None:
+            return
+        if len(a['hands']) < 12:
+            k, _ = batter_hand(frame)
+            if k:
+                a['hands'].append(k)
+        if a['diag'] and a['diag_n'] < 60:
+            h, w = frame.shape[:2]
+            x1, y1, x2, y2 = DIAG_BOX
+            sx, sy = w / 1920, h / 1080
+            a['diag_n'] += 1
+            a.setdefault('diag_frames', []).append((round(t - a['t0'], 3), frame[int(y1 * sy):int(y2 * sy), int(x1 * sx):int(x2 * sx)].copy()))
+
+    def update(self, now, frame, regions, rings_frame):
+        a = self.active
+        if a is None:
+            return
+        h, w = frame.shape[:2]
+        if rings_frame:
+            a['ring'] = rings_frame[:2]
+        if now - a['t0'] <= BURST_SEC:
+            a['track'].append([round(now - a['t0'], 3)] + ([round(v, 1) for v in rings_frame] if rings_frame else []))
+            self._look(now, frame)
+        if a['pid'] is None and self.ptrack is not None and self.ptrack.current:
+            a['pid'] = self.ptrack.current
+        if now - a['t0'] >= CARD_START and (a['card'] is None or a['card']['pitch'] is None or a['card']['speed'] is None):
+            z = crop(frame, regions['zone'])
+            c = read_card(z)
+            if c is not None:
+                better = a['card'] is None or (c['pitch'] is not None) + (c['speed'] is not None) > \
+                    (a['card']['pitch'] is not None) + (a['card']['speed'] is not None)
+                if better:
+                    a['card'] = c
+                    a['card_zone'] = z.copy()
+                    a['zone_origin'] = regions['zone'][:2]
+                    a['frame_size'] = (w, h)
+        if now - a['t0'] >= PITCH_WINDOW:
+            self.finish()
+
+    def finish(self):
+        a = self.active
+        self.active = None
+        if a is None:
+            return
+        sb = a['sb']
+        c = a['card']
+        if c is not None:
+            key = (c['result'], c['pitch'], c['speed'])
+            if self.prev_card and a['t0'] - self.prev_card[0] < 6.0 and self.prev_card[1:] == key:
+                self.duplicates += 1
+                return
+            self.prev_card = (a['t0'],) + key
+        self.idx += 1
+        row = {k: '' for k in self.FIELDS}
+        row.update(idx=self.idx, unix_time=f"{a['t0']:.3f}", game_no=a.get('game_no', self.game_no),
+                   time=datetime.datetime.fromtimestamp(a['t0']).strftime('%H:%M:%S.%f')[:-3],
+                   tab_screen=int(bool(a['tab'])))
+        if sb.get('visible'):
+            for k in ('inning', 'half', 'batting', 'me_row', 'balls', 'strikes', 'outs', 'score_away',
+                      'score_home', 'weather', 'wind_kind', 'wind_dir', 'wind_speed'):
+                v = sb.get(k)
+                row[k] = '' if v is None else v
+            row['count_age'] = f"{a['sb_age']:.1f}" if a['sb_age'] is not None else ''
+            if sb.get('batting') and sb.get('me_row'):
+                row['pitcher_side'] = 'opp' if sb['batting'] == sb['me_row'] else 'me'
+        loc = None
+        if c is not None:
+            row['result'] = c['result']
+            row['pitch'] = c['pitch'] or ''
+            row['speed'] = '' if c['speed'] is None else c['speed']
+            row['name_score'] = c['name_score']
+            ox, oy = a['zone_origin']
+            w, h = a['frame_size']
+            loc = to_base(ox + c['mark_xy'][0], oy + c['mark_xy'][1], w, h)
+            row['loc_source'] = 'mark' if c['mark_found'] else 'card'
+        else:
+            row['result'] = 'CONTACT'
+            if a['ring'] is not None:
+                loc = a['ring']
+                row['loc_source'] = 'ring'
+        # 投手卡（PitcherTracker 一直盯著右下面板）
+        if a['pid']:
+            row['pitcher_id'], row['pitcher_src'] = a['pid'], 'panel'
+        # 2v2／3v3：左右面板決定你在哪隊、誰在投（你／隊友／對手哪一位）
+        team = a.get('team')
+        row['mode'] = 'multi' if team else '1v1'
+        if team and sb.get('visible'):
+            bat = sb.get('batting')
+            if team.get('me_side'):
+                row['me_row'] = team['me_side']
+            pr = pitching_row(team, bat)
+            if pr:
+                row['pitcher_slot'] = pr[1]['slot']
+                row['pitcher_player'] = self.team_tracker.slot_pid.get(pr[1]['slot'], '') if self.team_tracker else ''
+            br = batting_row(team, bat)
+            if br:
+                row['batter_slot'] = br[1]['slot']
+                row['batter_player'] = self.team_tracker.slot_pid.get(br[1]['slot'], '') if self.team_tracker else ''
+            if bat and team.get('me_side'):
+                if bat == team['me_side']:
+                    row['pitcher_side'] = 'opp'
+                elif pr:
+                    row['pitcher_side'] = 'me' if pr[1]['is_me'] else 'mate'
+        elif sb.get('visible') and sb.get('batting') in ('away', 'home'):
+            # 1v1：記分板兩行的 ID（S0001…）→ 誰投、誰打
+            names = a.get('names') or {}
+            bat = sb['batting']
+            row['pitcher_player'] = names.get('home' if bat == 'away' else 'away') or ''
+            row['batter_player'] = names.get(bat) or ''
+        if loc is not None:
+            cell, u, v = cell_of(*loc)
+            row.update(loc_x=f'{loc[0]:.0f}', loc_y=f'{loc[1]:.0f}', zone_u=f'{u:.2f}', zone_v=f'{v:.2f}', cell=cell)
+        # 打者左右打（◎ 前後幾張畫面投票）
+        if a['hands']:
+            r_n = a['hands'].count('R')
+            l_n = len(a['hands']) - r_n
+            if max(r_n, l_n) >= 2 and max(r_n, l_n) >= 2 * min(r_n, l_n):
+                row['batter_hand'] = 'R' if r_n > l_n else 'L'
+        pts = [p for p in a['track'] if len(p) > 1]
+        row['track_n'] = len(pts)
+        try:
+            self.tf.write(json.dumps({'idx': self.idx, 't0': round(a['t0'], 3), 'result': row['result'],
+                                      'pitch': row['pitch'], 'speed': row['speed'], 'hand': row['batter_hand'],
+                                      'track': a['track'],
+                                      'diag': [t for t, _ in a.get('diag_frames', [])]}, ensure_ascii=False) + '\n')
+            self.tf.flush()
+        except (OSError, ValueError):
+            pass
+        for j, (t, img) in enumerate(a.get('diag_frames', [])):
+            self.writer.put(os.path.join(self.out_dir, 'traj', f'p{self.idx:04d}_{j:02d}.jpg'), img, 75)
+        self.csv.writerow(row)
+        self.f.flush()
+        self.rows.append(row)
+        self.count_by_kind[row['result']] = self.count_by_kind.get(row['result'], 0) + 1
+        if c is not None and a['card_zone'] is not None:
+            x1, y1, x2, y2 = c['card_box']
+            card_img = a['card_zone'][y1:y2, x1:x2]
+            if self.save_images and card_img.size:
+                self.writer.put(os.path.join(self.out_dir, 'pitches', f'p{self.idx:04d}_card.png'), card_img.copy())
+            if (c['pitch'] is None or c['speed'] is None or str(c['pitch']).startswith('新球種')) and card_img.size:
+                self.writer.put(os.path.join(self.out_dir, 'unknown', f'p{self.idx:04d}_card.png'), card_img.copy())
+
+    def close(self):
+        if self.active is not None:
+            self.finish()
+        self.f.close()
+        self.tf.close()
+
+
+def run(args, source, hotkeys=None):
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = os.path.join(args.out or paths.CAPTURES, f"bbo_{stamp}")
+    for sub in ("count", "tab", "manual", "periodic", "traj"):
+        os.makedirs(os.path.join(out_dir, sub), exist_ok=True)
+
+    writer = Writer(int(args.max_mb * 1024 * 1024))
+    writer.start()
+    db = PitcherDB(args.db or paths.DB)
+    tracker = PitchTracker(out_dir, writer, db, save_images=not args.lite)
+    ptrack = PitcherTracker(db)
+    tracker.ptrack = ptrack
+    team_tracker = TeamTracker(PitcherDB(os.path.join(db.folder, 'players'), prefix='U'))
+    tracker.team_tracker = team_tracker
+    name_tracker = NameTracker(PitcherDB(os.path.join(db.folder, 'players1v1'), prefix='S'))
+    set_new_names_path(os.path.join(db.folder, 'new_pitch_names.npz'))   # 沒看過的球種暫時叫「新球種N」
+
+    # 手機即時提示（同一個 Wi-Fi 打開網址）
+    hud = None
+    if not args.no_hud:
+        try:
+            from hud_server import HudServer, lan_ips
+            hud = HudServer(db, tracker.rows, args.port)
+            port = hud.start()
+            if port:
+                ips = lan_ips() or ['（找不到筆電 IP）']
+                print("[手機] 用手機（同一個 Wi-Fi）打開：" + "  或  ".join(f"http://{ip}:{port}" for ip in ips[:2]))
+                print("[手機] 第一次開會跳 Windows 防火牆視窗：勾「私人網路」，按「允許存取」；手機連不到的話看使用說明")
+            else:
+                print("[手機] 開不了手機提示（連接埠被占用），照常記錄")
+                hud = None
+        except Exception as e:
+            print(f"[手機] 手機提示啟動失敗：{e}（照常記錄）")
+            hud = None
+
+    period = 1.0 / max(1.0, args.fps)
+    regions = frame_size = None
+    light_det = mark_det = None
+    ring_scale = 1.0
+    sb_state, sb_time, last_sb_read = None, None, 0.0
+    tab_on = False
+    c_idx = tab_idx = man_idx = per_idx = 0
+    last_count = last_periodic = 0.0
+    last_status = time.time()
+    loops = 0
+    start = time.time()
+    seen_game = False
+    gone_since = None
+
+    ev_file = open(os.path.join(out_dir, "events.csv"), "w", newline="", encoding="utf-8-sig")
+    ev_csv = csv.writer(ev_file)
+    ev_csv.writerow(["type", "idx", "unix_time", "time", "info"])
+
+    def log(kind, idx, t, info=""):
+        ev_csv.writerow([kind, idx, f"{t:.3f}", datetime.datetime.fromtimestamp(t).strftime("%H:%M:%S.%f")[:-3], info])
+
+    print(f"[紀錄] 開始，存到：{out_dir}")
+    print("[紀錄] 打完把遊戲關掉，程式會自己收尾（或切回這裡按 F10／Ctrl+C）")
+    beep("ok")
+
+    pre_buf = collections.deque(maxlen=PRE_FRAMES)   # ◎ 出現前的幾張畫面
+    splitter = GameSplitter()
+    hand_votes = collections.deque(maxlen=5)          # 現在打者左右打（給手機用）
+    last_hand = 0.0
+    try:
+        while True:
+            t0 = time.perf_counter()
+            if hotkeys is not None and hotkeys.stop:
+                print("[紀錄] 收到 F10，停止")
+                break
+            if hud is not None and hud.restart_requested:
+                print("[更新] 新版已下載，先把這次的紀錄收尾，再自動重開")
+                break
+            frame = source.grab()
+            now = time.time()
+            if frame is None:
+                # 只有視窗真的不見了才算關遊戲；最小化不算
+                if seen_game and getattr(source, "hwnd", 1) is None:
+                    gone_since = gone_since or now
+                    if now - gone_since >= GAME_GONE_STOP:
+                        print("[紀錄] 遊戲已關閉，收尾中…")
+                        break
+                else:
+                    gone_since = None
+                time.sleep(0.5)
+                continue
+            seen_game = True
+            gone_since = None
+            loops += 1
+
+            h, w = frame.shape[:2]
+            if frame_size != (w, h):
+                frame_size = (w, h)
+                regions = scale_regions(w, h)
+                area = (w * h) / (BASE_W * BASE_H)
+                light_det = ChangeDetector(max(8, int(LIGHT_MIN_PIXELS * area)))
+                mark_det = MarkDetector(3)
+                ring_scale = w / BASE_W
+                print(f"[紀錄] 遊戲畫面 {w}x{h}")
+
+            # ---- TAB（看畫面）
+            tab_now = is_tab_screen(frame)
+            if tab_now and not tab_on:
+                tab_idx += 1
+                writer.put(os.path.join(out_dir, "tab", f"tab{tab_idx:04d}.png"), frame.copy())
+                log("tab", tab_idx, now)
+            tab_on = tab_now
+
+            # ---- 記分板
+            sb_crop = crop(frame, regions["scoreboard"])
+            lights_changed = light_det.update(color_mask(crop(frame, regions["lights"])))
+            if lights_changed or now - last_sb_read >= SB_EVERY:
+                last_sb_read = now
+                s = read_scoreboard(sb_crop)
+                if s.get('visible'):
+                    sb_state, sb_time = s, now
+                    if team_tracker.current(now, max_age=30) is None:
+                        name_tracker.update(now, sb_crop, s)   # 1v1 才認記分板上的 ID（2v2 那裡只寫 Away/Home Team）
+                    if splitter.update(s):
+                        tracker.game_no = splitter.no
+                        if hud is not None:
+                            hud.game_no = splitter.no
+                        print(f"[紀錄] 第 {splitter.no} 場開始")
+                        log("game", splitter.no, now)
+            if lights_changed and now - last_count >= args.min_gap and not writer.full:
+                last_count = now
+                c_idx += 1
+                if not args.lite:
+                    pre = os.path.join(out_dir, "count", f"c{c_idx:04d}")
+                    writer.put(pre + "_sb.png", sb_crop.copy())
+                    writer.put(pre + "_players.png", crop(frame, regions["players"]).copy())
+                    writer.put(pre + "_full.jpg", frame.copy(), 75)
+                st = sb_state or {}
+                log("count", c_idx, now, f"{st.get('inning')}{st.get('half')} B{st.get('balls')}S{st.get('strikes')}O{st.get('outs')}")
+
+            # ---- ◎ → 一球
+            mr = crop(frame, regions["marker"])
+            rings = find_rings(mr, ring_scale)
+            ring_frame = None
+            if rings:
+                x, y, rw, rh = max(rings, key=lambda q: q[2] * q[3])
+                ring_frame = tuple(to_base(regions["marker"][0] + x + rw / 2, regions["marker"][1] + y + rh / 2, w, h)) + \
+                    (rw / ring_scale,)   # 第三個數字：圈的大小（1920 基準）
+            st0 = sb_state or {}
+            ptrack.update(now, crop(frame, regions["players"]), (st0.get('inning'), st0.get('half')))
+            team_tracker.update(now, frame)
+            if hud is not None:
+                if tracker.active is None and now - last_hand >= 0.5:
+                    last_hand = now
+                    k, _ = batter_hand(frame)
+                    if k:
+                        hand_votes.append(k)
+                hand = None
+                if len(hand_votes) >= 2:
+                    hand = max(('R', 'L'), key=lambda x: hand_votes.count(x))
+                tm = team_tracker.current(now)
+                hud.update(sb_state, ptrack.current, tm, pitcher_player_now(sb_state, tm, team_tracker, name_tracker), hand)
+            if mark_det.update(len(rings)) and now - tracker.last_start >= NEW_PITCH_GAP:
+                tracker.start(now, sb_state, sb_time, tab_on, ptrack.current, team_tracker.current(now), name_tracker.pid,
+                              pre=list(pre_buf))
+            tracker.update(now, frame, regions, ring_frame)
+            pre_buf.append((now, frame))
+
+            # ---- F8
+            if hotkeys is not None and hotkeys.manual:
+                hotkeys.manual = False
+                man_idx += 1
+                writer.put(os.path.join(out_dir, "manual", f"m{man_idx:04d}.png"), frame.copy())
+                log("manual", man_idx, now)
+                beep("ok")
+
+            if not args.lite and args.periodic > 0 and now - last_periodic >= args.periodic:
+                last_periodic = now
+                per_idx += 1
+                writer.put(os.path.join(out_dir, "periodic", f"p{per_idx:04d}.jpg"), half(frame), 70)
+
+            if now - last_status >= 15:
+                elapsed = now - start
+                k = tracker.count_by_kind
+                st = sb_state or {}
+                print(f"[狀態] {elapsed / 60:5.1f} 分｜{st.get('inning', '?')}{st.get('half', '')}｜"
+                      f"記錄 {tracker.idx} 球（好 {k['STRIKE']} 壞 {k['BALL']} 擊 {k['CONTACT']}）｜TAB {tab_idx}｜"
+                      f"{writer.bytes / 1048576:5.1f} MB｜{loops / elapsed:4.1f} 次/秒")
+                last_status = now
+            if writer.full:
+                print("[紀錄] 到達容量上限，之後只記錄不存圖")
+                args.lite = True
+                tracker.save_images = False
+                writer.max_bytes = float("inf")
+            if args.minutes > 0 and now - start >= args.minutes * 60:
+                print("[紀錄] 到達時間上限，停止")
+                break
+
+            dt = time.perf_counter() - t0
+            act = tracker.active
+            p_now = (1.0 / BURST_FPS) if act is not None and now - act['t0'] <= BURST_SEC else period   # 球在飛：讀快一點
+            if dt < p_now:
+                time.sleep(p_now - dt)
+    except KeyboardInterrupt:
+        print("[紀錄] Ctrl+C，停止")
+    finally:
+        tracker.close()
+        ev_file.close()
+        writer.close()
+        elapsed = time.time() - start
+        meta = {
+            "version": VERSION, "source": getattr(source, "name", "?"),
+            "window_title": getattr(source, "title", None), "frame_size": frame_size,
+            "regions_base_1920x1080": REGIONS, "zone_box_base": ZONE_BOX,
+            "fps_target": args.fps, "fps_actual": round(loops / elapsed, 2) if elapsed > 0 else 0,
+            "minutes": round(elapsed / 60, 2), "pitches": tracker.idx, "by_result": tracker.count_by_kind, "duplicates_skipped": tracker.duplicates,
+            "count_events": c_idx, "tab": tab_idx, "manual": man_idx,
+            "files": writer.files, "mb": round(writer.bytes / 1048576, 1), "dropped": writer.dropped,
+        }
+        with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+        print(f"[紀錄] 共 {tracker.idx} 球、TAB {tab_idx} 次、{writer.files} 個檔、{writer.bytes / 1048576:.1f} MB，"
+              f"實際 {meta['fps_actual']} 次/秒")
+        game_id = os.path.basename(out_dir)
+        games = split_games(tracker.rows, game_id) if tracker.rows else []
+        for _, rs in games:
+            fill_multi(rs)          # 2v2：沒看到面板的那幾球，用同一張卡、同一隊補上
+        if any(r.get('mode') == 'multi' for r in tracker.rows):
+            try:
+                with open(os.path.join(out_dir, "pitches.csv"), "w", newline="", encoding="utf-8-sig") as f:
+                    w = csv.DictWriter(f, fieldnames=PitchTracker.FIELDS, extrasaction="ignore")
+                    w.writeheader()
+                    w.writerows(tracker.rows)
+            except OSError as e:
+                print(f"[紀錄] pitches.csv 補寫失敗：{e}")
+        try:
+            cpus = cpu_players(db.folder)
+            added = 0
+            for gid, rs in games:
+                if is_cpu_game(rs, cpus):
+                    print(f"[紀錄] {gid}：對手是電腦，不放進資料庫")
+                    continue
+                db.append_game(gid, rs, PitchTracker.FIELDS)
+                from collections import Counter
+                for pid, n in Counter(r['pitcher_id'] for r in rs if r.get('pitcher_id')).items():
+                    db.note_game(pid, gid, n)
+                added += 1
+            if added:
+                db.save()
+                dbr = make_db_report(db.folder)
+                print(f"[紀錄] 投手卡資料庫：{dbr}（目前 {len(db.meta)} 張卡）")
+        except Exception as e:
+            print(f"[紀錄] 資料庫更新失敗：{e}")
+        try:
+            title = f"BBO 賽後摘要 {datetime.datetime.fromtimestamp(start):%m/%d %H:%M}"
+            rp = make_report(os.path.join(out_dir, "pitches.csv"), db_folder=db.folder, title=title)
+            if len(games) > 1:
+                # 好幾場：每場一份，總表最上面放連結
+                links = []
+                for k, (gid, rs) in enumerate(games, 1):
+                    cp = os.path.join(out_dir, f"pitches_{k}.csv")
+                    with open(cp, "w", newline="", encoding="utf-8-sig") as f:
+                        w = csv.DictWriter(f, fieldnames=PitchTracker.FIELDS, extrasaction="ignore")
+                        w.writeheader()
+                        w.writerows(rs)
+                    make_report(cp, os.path.join(out_dir, f"report_{k}.html"), title=f"{title} 第 {k} 場", db_folder=db.folder)
+                    links.append(f'<a href="report_{k}.html">第 {k} 場（{len(rs)} 球）</a>')
+                with open(rp, encoding="utf-8") as f:
+                    html_txt = f.read()
+                html_txt = html_txt.replace("</h1>", "</h1><p>這次開著打了 %d 場（下面是全部合在一起）：%s</p>" % (len(games), "　".join(links)), 1)
+                with open(rp, "w", encoding="utf-8") as f:
+                    f.write(html_txt)
+            print(f"[紀錄] 賽後摘要：{rp}")
+            if IS_WIN and not args.no_open:
+                os.startfile(rp)
+        except Exception as e:
+            print(f"[紀錄] 摘要產生失敗：{e}")
+        if not args.no_zip:
+            print("[紀錄] 打包中…")
+            zip_dir(out_dir, out_dir + ".zip")
+            print(f"[紀錄] 完成：{out_dir}.zip")
+        if hud is not None:
+            hud.stop()
+            args.restart = hud.restart_requested
+        beep("ok")
+    return out_dir
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="BBO 逐球紀錄")
+    p.add_argument("--title", default="全民打棒球", help="遊戲視窗標題關鍵字")
+    p.add_argument("--whole-screen", action="store_true", help="不找視窗，截整個螢幕")
+    p.add_argument("--fps", type=float, default=10, help="每秒讀幾次畫面（預設 10，筆電卡可以改 6）")
+    p.add_argument("--monitor", type=int, default=0)
+    p.add_argument("--max-mb", type=float, default=600, help="存圖容量上限 MB；到了之後只記錄不存圖")
+    p.add_argument("--minutes", type=float, default=0, help="最多記幾分鐘（0＝不限）")
+    p.add_argument("--min-gap", type=float, default=0.8)
+    p.add_argument("--periodic", type=float, default=30)
+    p.add_argument("--lite", action="store_true", help="只記錄、不存除錯用的圖")
+    p.add_argument("--out", default=None)
+    p.add_argument("--db", default=None, help="投手卡資料庫資料夾（預設 data\\db）")
+    p.add_argument("--no-zip", action="store_true")
+    p.add_argument("--no-open", action="store_true", help="結束時不自動打開摘要")
+    p.add_argument("--port", type=int, default=8765, help="手機提示網頁的連接埠")
+    p.add_argument("--no-hud", action="store_true", help="不開手機提示")
+    p.add_argument("--after-update", action="store_true", help=argparse.SUPPRESS)
+    args = p.parse_args(argv)
+    args.restart = False
+
+    print(f"BBO 逐球紀錄 v{VERSION}")
+    if args.after_update:
+        print("[更新] 已更新到這個版本")
+    if args.db is None:
+        import import_old
+        import_old.auto()
+    check_update_async()
+    set_dpi_aware()
+    lower_priority()
+    source = ScreenSource(args.monitor) if args.whole_screen else GameSource(args.title)
+    hotkeys = Hotkeys()
+    hotkeys.source = source
+    try:
+        run(args, source, hotkeys)
+    finally:
+        hotkeys.close()
+        source.close()
+    if args.restart:
+        restart_after_update()
+
+
+def check_update_async():
+    """開頭在背景看 GitHub 有沒有新版（連不到就算了，不影響記錄）"""
+    import threading
+
+    def work():
+        try:
+            sys.path.insert(0, os.path.join(paths.ROOT, "tools"))
+            import updater
+            info = updater.check()
+            if info.get("available"):
+                print(f"[更新] 有新版 {info['remote']}：{info.get('notes', '')}")
+                print("[更新] 手機網頁上方按「更新」，或關掉這個視窗後雙擊「更新.bat」")
+        except Exception:
+            pass
+    threading.Thread(target=work, daemon=True).start()
+
+
+def restart_after_update():
+    import subprocess
+    bat = os.path.join(paths.ROOT, "2_啟動.bat")
+    if IS_WIN and os.path.exists(bat):
+        print("[更新] 重新啟動中…")
+        subprocess.Popen(["cmd", "/c", "start", "", bat, "--after-update"], cwd=paths.ROOT)
+
+
+if __name__ == "__main__":
+    main()

@@ -7,5 +7,5 @@ if not exist ".venv\Scripts\python.exe" (
   pause
   exit /b 1
 )
-".venv\Scripts\python.exe" main.py --port 8000
+".venv\Scripts\python.exe" engine\bbo_collector.py %*
 pause

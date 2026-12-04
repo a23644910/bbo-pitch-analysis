@@ -1,6 +1,6 @@
 """
 自動更新：從 GitHub 下載最新版程式，只換掉程式檔。
-不會動到：data\\（紀錄）、.venv\\（Python 環境）、config\\calibration.json（你的 ID 與設定）。
+不會動到：data\\（紀錄、資料庫、在你電腦上學到的樣板）、.venv\\（Python 環境）。
 
 單獨執行：  .venv\\Scripts\\python.exe tools\\updater.py
 """

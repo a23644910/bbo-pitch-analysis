@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BBO 打擊提示（即時）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 比賽中瞄一眼就懂；一頁只講一件事
+   IDEA: 打者休息區的提示板，左右翻頁
+   PICTURE: 第一頁整頁就是好球帶（內 3x3＋外圈好球帶外）
+   COLOUR and TYPE: 深藍看板、遊戲的黃/綠/紅燈、藍色熱區；Noto Sans TC＋Barlow Condensed 數字
+   LAYOUT: 固定頂欄（投手＋球數）→ 分頁標籤 → 橫向翻頁 */
+:root{color-scheme:light dark;
+--bg:light-dark(#e9edf4,#0b1220);--panel:light-dark(#ffffff,#15203a);--line:light-dark(#d5dbe6,#24314f);
+--ink:light-dark(#0f1a2e,#eef2fa);--dim:light-dark(#5b6478,#8d98b3);--hot:61,139,255;
+--s:#f5c400;--b:#2fc26a;--o:#ff4d4d;--warn:light-dark(#d62f2f,#ff6b6b);--keep:light-dark(#1f9d55,#4ade80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif;overflow:hidden;display:flex;flex-direction:column}
+.num{font-family:"Barlow Condensed","Noto Sans TC",sans-serif;font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{padding:8px 14px 6px;border-bottom:1px solid var(--line)}
+.top .r1{display:flex;align-items:center;gap:10px}
+.top img{height:24px;border-radius:3px;max-width:62%}
+.inn{font-weight:900;font-size:20px;margin-left:auto;white-space:nowrap}
+.inn .sc{font-size:16px;color:var(--dim);margin-left:6px}
+.who{font-weight:900;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--keep);flex:none}
+.dot.bad{background:var(--warn)}
+.lost{display:none;background:var(--warn);color:#fff;text-align:center;font-weight:700;font-size:14px;padding:4px}
+.lostmode .lost{display:block}
+.r2{display:flex;align-items:center;gap:10px;margin-top:6px}
+.lights{display:flex;gap:16px}
+.hand{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:999px;font:700 13px "Noto Sans TC",sans-serif;padding:4px 10px;min-height:30px;cursor:pointer;white-space:nowrap}
+.hand[aria-pressed=true]{background:rgb(var(--hot));border-color:rgb(var(--hot));color:#fff}
+.plw{margin-left:auto;display:flex;align-items:center;gap:6px;max-width:52%}
+.plw small{font-size:12px;color:var(--dim);white-space:nowrap}
+.r2 .pl{height:22px;border-radius:3px;max-width:100%;object-fit:contain;object-position:right}
+.scope{display:flex;gap:6px;margin-top:6px}
+.scope button{flex:1;min-height:40px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:700 14px/1.15 "Noto Sans TC",system-ui,sans-serif;cursor:pointer;padding:2px 4px}
+.scope button small{display:block;font:600 12px "Barlow Condensed","Noto Sans TC",sans-serif;color:var(--dim)}
+.scope button[aria-pressed=true]{background:rgb(var(--hot));border-color:rgb(var(--hot));color:#fff}
+.scope button[aria-pressed=true] small{color:#fff}
+.scope button:disabled{opacity:.35}
+.lt{display:flex;align-items:center;gap:5px;font-weight:900;font-size:16px}
+.lt b{width:16px;height:16px;border-radius:50%;background:var(--line)}
+.lt.S b.on{background:var(--s)}.lt.B b.on{background:var(--b)}.lt.O b.on{background:var(--o)}
+.tabs{display:flex;gap:4px;padding:6px 10px 0}
+.tabs button{flex:1;min-height:40px;border:0;border-bottom:3px solid transparent;background:none;color:var(--dim);font:700 15px "Noto Sans TC",system-ui,sans-serif;cursor:pointer}
+.tabs button[aria-current=true]{color:var(--ink);border-bottom-color:rgb(var(--hot))}
+.tabs button:focus-visible{outline:3px solid rgb(var(--hot));outline-offset:-3px}
+</style>
+<header class="top">
+  <div class="r1"><img id="bar" alt="" hidden onerror="this.style.visibility='hidden'"><span class="who" id="who"></span><span class="inn" id="inn"></span><i class="dot" id="dot" title="連線狀態"></i></div>
+  <div class="r2"><div class="lights" id="lights"></div><button class="hand" id="hand" hidden></button><span class="plw" id="plw" hidden><small>投的人</small><img class="pl" id="plimg" alt="" onerror="this.style.visibility='hidden'"></span></div>
+  <div class="scope" id="scope"></div>
+</header>
+<div class="lost" id="lost">連不到筆電：收集器開了嗎？同一個 Wi-Fi 嗎？</div>
+<style>
+.upd{display:flex;align-items:center;gap:8px;background:rgb(var(--hot));color:#fff;font-size:14px;font-weight:700;padding:6px 10px}
+.upd[hidden]{display:none}
+.upd span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.upd button{border:0;border-radius:8px;background:#fff;color:rgb(var(--hot));font:900 14px "Noto Sans TC",sans-serif;min-height:34px;padding:0 14px;cursor:pointer}
+.upd button:disabled{opacity:.5}
+</style>
+<div class="upd" id="upd" hidden><span id="updtxt"></span><button id="updbtn">更新</button></div>
+<nav class="tabs" id="tabs" aria-label="分頁"></nav>
+
+<style>
+.pager{flex:1;min-height:0;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scroll-behavior:smooth;scrollbar-width:none}
+.pager::-webkit-scrollbar{display:none}
+.page{flex:0 0 100%;scroll-snap-align:start;scroll-snap-stop:always;overflow:hidden;padding:12px 16px 10px;display:flex;flex-direction:column}
+.page h2{margin:0 0 4px;font-size:15px;color:var(--dim);font-weight:700}
+.big{font-size:26px;font-weight:900;margin:0 0 12px;line-height:1.2}
+.big .num{font-size:32px}
+.muted{color:var(--dim);font-size:13px}
+.oneline{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;margin:6px 0 0}
+</style>
+<main class="pager" id="pager">
+
+<style>
+.zwrap{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;margin:2px 0 8px}
+.z5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-template-rows:repeat(5,minmax(0,1fr));gap:3px;width:240px;height:240px;position:relative}
+.z5 div{display:grid;place-items:center;border-radius:4px;font-size:20px;font-weight:700;color:#fff}
+.z5 .in{outline:0}
+.z5 .zone-frame{grid-area:2/2/5/5;border:3px solid var(--ink);border-radius:4px;pointer-events:none;z-index:1}
+.filt{display:flex;gap:8px;overflow-x:auto;padding:2px 0 4px;scrollbar-width:none;flex:none}
+.filt button{flex:none;min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:700 15px "Noto Sans TC",system-ui,sans-serif;cursor:pointer}
+.filt button[aria-pressed=true]{background:rgb(var(--hot));border-color:rgb(var(--hot));color:#fff}
+</style>
+<section class="page" id="p-loc" aria-label="位置">
+  <h2 id="loc-h"></h2>
+  <p class="big" id="loc-top"></p>
+  <div class="zwrap"><div class="z5" id="z5"></div></div>
+  <div class="filt" id="filt"></div>
+  <p class="muted oneline" id="loc-note"></p>
+</section>
+
+<style>
+.row{display:grid;grid-template-columns:7.4em minmax(0,1fr) 3em;align-items:center;gap:10px;margin:10px 0}
+.row .nm{font-size:20px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .bar{height:16px;border-radius:8px;background:var(--line);overflow:hidden}
+.row .bar i{display:block;height:100%;background:rgb(var(--hot));border-radius:8px;transition:width .35s}
+.row .pc{font-size:26px;font-weight:700;text-align:right}
+.counts{margin-top:18px;border-top:1px solid var(--line)}
+.counts div{display:grid;grid-template-columns:5em minmax(0,1fr);gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:16px}
+.counts b{color:var(--dim);font-weight:700}
+.counts .cur{background:color-mix(in srgb,rgb(var(--hot)) 14%,transparent);border-radius:6px;padding-inline:6px}
+</style>
+<section class="page" id="p-mix" aria-label="配球">
+  <h2 id="mix-h"></h2>
+  <div id="mix"></div>
+  <div class="counts" id="bycount"></div>
+</section>
+
+<style>
+.chips{display:flex;flex-direction:column;gap:10px;margin:8px 0 22px}
+.chip{border-radius:12px;padding:12px 14px;display:flex;align-items:baseline;gap:10px;border:2px solid}
+.chip .n{font-size:22px;font-weight:900}
+.chip .v{font-size:28px;font-weight:700;margin-left:auto}
+.chip .s{font-size:13px;color:var(--dim)}
+.keep .chip{border-color:var(--keep);background:color-mix(in srgb,var(--keep) 12%,transparent)}.keep .v{color:var(--keep)}
+.chase .chip{border-color:var(--warn);background:color-mix(in srgb,var(--warn) 12%,transparent)}.chase .v{color:var(--warn)}
+.flag{font-size:12px;color:var(--warn);font-weight:700;margin-left:6px}
+.empty{color:var(--dim)}
+</style>
+<section class="page" id="p-eye" aria-label="選球">
+  <h2>可以放掉（常落在好球帶外）</h2>
+  <div class="chips keep" id="keep"></div>
+  <h2>小心，你常追打（好球帶外揮空）</h2>
+  <div class="chips chase" id="chase"></div>
+</section>
+
+<style>
+.recent{list-style:none;margin:6px 0 0;padding:0}
+.recent li{display:grid;grid-template-columns:2.4em minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line);font-size:17px}
+.res{font-weight:900;text-align:center;border-radius:6px;padding:2px 0;color:#111}
+.res.S{background:var(--s)}.res.B{background:var(--b)}.res.C{background:var(--line);color:var(--ink)}
+.recent .sp{color:var(--dim);white-space:nowrap;font-size:15px}
+.recent .nm{font-weight:700}
+.meta{margin-top:16px;font-size:13px;color:var(--dim);line-height:1.7}
+</style>
+<section class="page" id="p-game" aria-label="這場">
+  <h2>這場最近（新的在上面）</h2>
+  <ul class="recent" id="recent"></ul>
+  <p class="meta" id="meta"></p>
+</section>
+</main>
+
+<style>
+.off .pager{opacity:.35}
+.offmsg{display:none;position:fixed;left:16px;right:16px;top:45%;text-align:center;font-size:20px;font-weight:900}
+.off .offmsg{display:block}
+</style>
+<div class="offmsg" id="offmsg">你這隊在守備<br><span class="muted">輪到你們打擊時自動切回</span></div>
+
+<script>
+{
+let DATA = {pitches:[],recent:[],chase:[],sp:[]};
+const PAGES = [['p-loc','位置'],['p-mix','配球'],['p-eye','選球'],['p-game','這場']];
+const GROUPS = ['第一球','投手領先','平手','投手落後','兩好球','滿球數'];
+const COUNTS = [[0,0],[1,0],[0,1],[1,1],[2,1],[1,2],[2,2],[3,1],[3,2]];
+const st = {balls:0,strikes:0,outs:0,inning:null,half:'',defense:false,filter:'全部',page:0,v:null,ok:true,fails:0,d:null,scope:'auto',who:'',handMode:'auto',handOn:false};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const group = (b,s) => b===0&&s===0?'第一球':(s===2&&b===3?'滿球數':(s===2?'兩好球':(s>b?'投手領先':(b>s?'投手落後':'平手'))));
+const EDGE=0.05; const isOut = p => p.u<-EDGE||p.u>1+EDGE||p.v<-EDGE||p.v>1+EDGE;
+const pct = (a,b) => b?Math.round(a*100/b):0;
+
+function pool(){ // 這個球數的球；太少就用全部
+  const g = group(st.balls,st.strikes);
+  const rs = DATA.sp.filter(p=>group(p.b,p.s)===g);
+  return rs.filter(p=>p.k).length>=5 ? {g,rs,fb:false} : {g,rs:DATA.sp,fb:true};
+}
+function mix(rs){ const c={}; let n=0; for(const p of rs) if(p.k){c[p.k]=(c[p.k]||0)+1;n++;}
+  return {n, top:Object.entries(c).sort((a,b)=>b[1]-a[1])}; }
+
+function renderTop(){
+  const P=st.d&&st.d.pitcher, img=$('bar');
+  if(P){ if(img.dataset.src!==P.bar){img.dataset.src=P.bar; img.style.visibility=''; img.src=P.bar+'?'+P.pid;} img.hidden=false; $('who').textContent=''; }
+  else { img.hidden=true; $('who').textContent='等對手投手出現…'; }
+  const sb=st.d&&st.d.sb;
+  $('inn').innerHTML=sb?`${sb.inning??'?'}局${esc(sb.half||'')}<span class="sc num">${sb.score_away??'-'}:${sb.score_home??'-'}</span>`:'';
+  $('offmsg').innerHTML=(st.d&&st.d.mode==='multi'?'你們這隊在守備':'你在投球')+'<br><span class="muted">輪到你打擊時自動切回</span>';
+  $('dot').classList.toggle('bad',!st.ok); document.body.classList.toggle('lostmode',!st.ok);
+  const L=(k,n,on)=>`<span class="lt ${k}">${k}${Array.from({length:n},(_,i)=>`<b class="${i<on?'on':''}"></b>`).join('')}</span>`;
+  $('lights').innerHTML=L('B',3,st.balls)+L('S',2,st.strikes)+L('O',2,st.outs);
+  document.body.classList.toggle('off',st.defense);
+}
+function renderLoc(){
+  const {g,rs,fb}=pool(); const m=mix(rs);
+  $('loc-h').textContent=`${st.balls}-${st.strikes} ${g}${fb?'（樣本少，顯示全部）':''}`;
+  $('loc-top').innerHTML=m.top.length?`最常丟 ${esc(m.top[0][0])} <span class="num">${pct(m.top[0][1],m.n)}%</span>`:'還沒有資料';
+  const types=['全部',...m.top.map(x=>x[0])];
+  if(!types.includes(st.filter)) st.filter='全部';
+  $('filt').innerHTML=types.map(t=>`<button aria-pressed="${t===st.filter}" data-f="${esc(t)}">${esc(t)}</button>`).join('');
+  const grid=Array(25).fill(0); let tot=0;
+  for(const p of rs){ if(p.u==null) continue; if(st.filter!=='全部'&&p.k!==st.filter) continue;
+    const c=p.u<0?0:p.u>1?4:1+Math.min(2,Math.floor(p.u*3)), r=p.v<0?0:p.v>1?4:1+Math.min(2,Math.floor(p.v*3));
+    grid[r*5+c]++; tot++; }
+  const mx=Math.max(1,...grid);
+  $('z5').innerHTML=grid.map((n,i)=>{const inner=i%5>0&&i%5<4&&i>4&&i<20;const a=n?(.2+.75*n/mx):(inner?.08:.03);
+    return `<div class="num" style="grid-area:${Math.floor(i/5)+1}/${i%5+1};background:rgba(var(--hot),${a.toFixed(2)})">${n||''}</div>`;}).join('')+'<div class="zone-frame"></div>';
+  const out=rs.filter(p=>p.u!=null&&(st.filter==='全部'||p.k===st.filter)&&isOut(p)).length;
+  $('loc-note').textContent=`${tot} 球｜好球帶外 ${pct(out,tot)}%｜粗框是好球帶，外圈是好球帶外`;
+  fitZone();
+}
+function renderMix(){
+  const {g,rs,fb}=pool(); const m=mix(rs);
+  $('mix-h').textContent=`${st.balls}-${st.strikes} ${g}｜${m.n} 球${fb?'（樣本少，顯示全部）':''}`;
+  $('mix').innerHTML=m.top.slice(0,4).map(([k,v])=>`<div class="row"><span class="nm">${esc(k)}</span><span class="bar"><i style="width:${pct(v,m.n)}%"></i></span><span class="pc num">${pct(v,m.n)}%</span></div>`).join('')||'<p class="empty">還沒有資料</p>';
+  $('bycount').innerHTML=GROUPS.map(gg=>{const mm=mix(DATA.sp.filter(p=>group(p.b,p.s)===gg)); if(!mm.n) return '';
+    const t=mm.top.slice(0,2).map(([k,v])=>`${esc(k)} ${pct(v,mm.n)}%`).join('、');
+    return `<div class="${gg===g?'cur':''}"><b>${gg}</b><span>${t}</span></div>`;}).join('');
+  // 放不下：先拿掉其他球數的列（保留現在這個球數），再拿掉第 4 名的長條
+  const page=$('p-mix'), bc=$('bycount'); let guard=20;
+  while(page.scrollHeight>page.clientHeight+1 && guard--){
+    const rm=[...bc.children].reverse().find(d=>!d.classList.contains('cur'));
+    if(rm) rm.remove(); else if($('mix').children.length>2) $('mix').lastElementChild.remove(); else break; }
+}
+function renderEye(){
+  const by={}; for(const p of DATA.sp){ if(!p.k||p.u==null) continue; (by[p.k]=by[p.k]||[0,0]); by[p.k][1]++; if(isOut(p)) by[p.k][0]++; }
+  const keep=Object.entries(by).filter(([k,[o,n]])=>n>=5&&o/n>=.5).sort((a,b)=>b[1][0]/b[1][1]-a[1][0]/a[1][1]);
+  $('keep').innerHTML=keep.map(([k,[o,n]])=>`<div class="chip"><span class="n">${esc(k)}</span><span class="s">好球帶外 ${o}/${n}</span><span class="v num">${pct(o,n)}%</span></div>`).join('')||'<p class="empty">還沒有常落在好球帶外的球</p>';
+  $('chase').innerHTML=DATA.chase.map(x=>`<div class="chip"><span class="n">${esc(x.k)}</span><span class="s">好球帶外 ${x.n} 顆揮了 ${x.c}</span><span class="v num">${pct(x.c,x.n)}%</span></div>`).join('')||'<p class="empty">還沒有追打紀錄</p>';
+  fitList($('chase')); fitList($('keep'));
+}
+function fitList(el){ // 放不下就從最後一個開始拿掉，整頁不捲動
+  const page=el.closest('.page'); let guard=30;
+  while(page.scrollHeight>page.clientHeight+1 && el.children.length>1 && guard--) el.lastElementChild.remove();
+}
+function fitZone(){ const w=$('z5').parentElement; const sz=Math.max(150,Math.floor(Math.min(w.clientWidth,w.clientHeight)));
+  $('z5').style.width=$('z5').style.height=sz+'px'; }
+function renderGame(){
+  const R={STRIKE:['S','好'],BALL:['B','壞'],CONTACT:['C','擊']};
+  $('recent').innerHTML=(DATA.recent.length?'':'<li><span></span><span class="empty">這場還沒有這位投手的球</span><span></span></li>')+DATA.recent.map(p=>{const [c,t]=R[p.r]||['C','?'];
+    return `<li><span class="res ${c}">${t}</span><span><span class="nm">${esc(p.k||'打到，看不到球種')}</span><span class="sp">　${esc((p.cell||'').replace('帶外-','好球帶外 '))}</span></span><span class="sp num">${p.sp?p.sp:''}</span></li>`;}).join('');
+  const P=st.d&&st.d.pitcher;
+  const sc=curScope(), games=new Set(DATA.sp.map(p=>p.g)).size;
+  $('meta').textContent=(P||st.d&&st.d.player)?`看的是「${SC[sc]}」${st.handOn?`、只看對${st.d.hand==='R'?'右':'左'}打`:''}：遇過 ${games} 場、共 ${DATA.sp.length} 球（這場 ${DATA.sp.filter(p=>p.g==='now').length} 球）。${P?`投手卡 ${P.name||P.pid}（${P.color||'?'}卡）。`:''}位置和球種只算沒被打到的球。`:'還沒認出對手投手：輪到你打擊、右下角出現投手名字條後就會顯示。';
+  fitList($('recent'));
+}
+const SC={pc:'這人＋這卡',c:'這張卡',p:'這個人'};
+function inScope(p,sc){ const P=(st.d&&st.d.pitcher)||{}, L=(st.d&&st.d.player)||{};
+  if(sc==='pc') return !!P.pid && !!L.id && p.c===P.pid && p.pl===L.id;
+  if(sc==='c') return !!P.pid && p.c===P.pid;
+  return !!L.id && p.pl===L.id; }
+function scopeN(sc){ return DATA.pitches.filter(p=>p.k&&inScope(p,sc)).length; }
+function curScope(){
+  if(st.scope!=='auto' && scopeN(st.scope)) return st.scope;
+  if(scopeN('pc')>=15) return 'pc';
+  if(scopeN('c')>0) return 'c';
+  if(scopeN('p')>0) return 'p';
+  return (st.d&&st.d.pitcher)?'c':'p'; }
+function renderScope(){
+  const cur=curScope(); let sp=DATA.pitches.filter(p=>inScope(p,cur));
+  // 打者左右打：同一邊的球夠多（有球種的 ≥10）就只看同一邊
+  const H=st.d&&st.d.hand, same=H?sp.filter(p=>p.h===H):[], hb=$('hand');
+  const enough=same.filter(p=>p.k).length>=10;
+  st.handOn = !!H && (st.handMode==='on' || (st.handMode==='auto' && enough));
+  if(st.handOn) sp=same;
+  DATA.sp=sp;
+  if(H){ hb.hidden=false; hb.setAttribute('aria-pressed',st.handOn);
+    hb.textContent=st.handOn?`只看對${H==='R'?'右':'左'}打`:'左右打合併'; } else hb.hidden=true;
+  $('scope').innerHTML=['pc','c','p'].map(k=>{const n=scopeN(k);
+    return `<button data-sc="${k}" aria-pressed="${k===cur}" ${n?'':'disabled'}>${SC[k]}<small>${n} 球</small></button>`;}).join('');
+  const L=st.d&&st.d.player, im=$('plimg');
+  if(L){ if(im.dataset.src!==L.img){im.dataset.src=L.img; im.style.visibility=''; im.src=L.img;} $('plw').hidden=false; } else $('plw').hidden=true;
+}
+function render(){ renderScope(); renderTop(); renderLoc(); renderMix(); renderEye(); renderGame(); }
+
+$('tabs').innerHTML=PAGES.map(([id,t],i)=>`<button data-i="${i}" aria-current="${i===0}">${t}</button>`).join('');
+const pager=$('pager');
+const go=i=>{i=Math.max(0,Math.min(PAGES.length-1,i)); pager.scrollTo({left:i*pager.clientWidth,behavior:'smooth'});};
+$('tabs').addEventListener('click',e=>{const b=e.target.closest('button'); if(b) go(+b.dataset.i);});
+pager.addEventListener('scroll',()=>{const i=Math.round(pager.scrollLeft/pager.clientWidth); if(i!==st.page){st.page=i;
+  for(const b of $('tabs').children) b.setAttribute('aria-current', +b.dataset.i===i);}},{passive:true});
+document.addEventListener('keydown',e=>{if(e.key==='ArrowRight') go(st.page+1); if(e.key==='ArrowLeft') go(st.page-1);});
+$('hand').addEventListener('click',()=>{st.handMode=st.handOn?'off':'on'; render();});
+$('scope').addEventListener('click',e=>{const b=e.target.closest('button'); if(b&&!b.disabled){st.scope=b.dataset.sc; render();}});
+$('filt').addEventListener('click',e=>{const b=e.target.closest('button'); if(b){st.filter=b.dataset.f; renderLoc();}});
+
+async function poll(){
+  try{
+    const r=await fetch('/state'+(st.v!=null?'?v='+st.v:''),{cache:'no-store'});
+    const d=await r.json();
+    if(!d.same){ const boot=String(d.v).split('.')[0]; if(st.boot&&boot!==st.boot) checkUpd(); st.boot=boot;   // 筆電重開過（例如更新完）
+      st.d=d; st.v=d.v; DATA={pitches:d.pitches||[],recent:d.recent||[],chase:d.chase||[],sp:[]};
+      const sb=d.sb||{}; st.balls=sb.balls??0; st.strikes=sb.strikes??0; st.outs=sb.outs??0;
+      st.defense=d.side==='field'; st.ok=true; st.fails=0;
+      const who=(d.pitcher&&d.pitcher.pid||'')+'|'+(d.player&&d.player.id||'');
+      if(who!==st.who){ st.who=who; st.scope='auto'; st.handMode='auto'; }   // 換投手或換人：回到自動
+      render(); }
+    else if(!st.ok){ st.ok=true; st.fails=0; renderTop(); }
+  }catch(e){ if(++st.fails>=3 && st.ok){ st.ok=false; renderTop(); } }
+  setTimeout(poll,1000);
+}
+// 一鍵更新：筆電下載 GitHub 上的新版，收尾這次紀錄後自動重開（data 裡的紀錄不會動）
+async function checkUpd(){
+  try{
+    const u=await (await fetch('/update',{cache:'no-store'})).json();
+    const box=$('upd');
+    if(u.restarting){ $('updtxt').textContent='更新好了，筆電正在收尾並重開…'; $('updbtn').hidden=true; box.hidden=false; }
+    else if(u.available){ $('updtxt').textContent='有新版 '+u.remote+(u.notes?'：'+u.notes:''); $('updbtn').hidden=false; box.hidden=false; }
+    else box.hidden=true;
+  }catch(e){}
+}
+$('updbtn').addEventListener('click',async()=>{
+  if(!confirm('下載新版並重開？\n比賽中按的話，這次的紀錄會先收尾（紀錄不會不見）。')) return;
+  const b=$('updbtn'); b.disabled=true; $('updtxt').textContent='下載中…';
+  try{
+    const r=await (await fetch('/update/apply',{method:'POST'})).json();
+    $('updtxt').textContent=r.ok?'更新好了，筆電正在收尾並重開（約半分鐘）':'更新失敗：'+(r.log||[]).slice(-1)[0];
+    if(r.ok) b.hidden=true;
+  }catch(e){ $('updtxt').textContent='更新失敗：連不到筆電'; }
+  b.disabled=false;
+});
+render(); poll(); checkUpd(); setInterval(checkUpd,600000);
+const ro=new ResizeObserver(()=>{fitZone(); renderMix(); renderEye(); renderGame();}); ro.observe($('pager'));
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,279 @@
+# -*- coding: utf-8 -*-
+"""
+字卡讀取：STRIKE／BALL、球種、球速，以及結果標記（◎／⊗）位置。
+輸入：好球帶區域截圖（基準 1920x1080 的 (580,520)-(1320,1080)）。
+      樣板是在 1360x768 遊戲畫面做的；其他大小會先縮放到同比例。
+2026-12-03 用第二次實測 146 顆字卡做樣板。
+內建樣板 card_templates.npz（跟著程式更新）＋ data\\learned\\card_names.npz（使用者電腦上新加的）。
+"""
+import os
+import re
+import cv2
+import numpy as np
+
+NATIVE_W = 1360  # 樣板對應的遊戲畫面寬
+
+_T = None
+
+
+def _templates():
+    global _T
+    if _T is None:
+        z = dict(np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'card_templates.npz')))
+        # 在使用者電腦上加的球種樣板（data\\learned，更新程式不會蓋掉）
+        try:
+            import paths
+            if os.path.exists(paths.LEARNED_NAMES):
+                for k, v in np.load(paths.LEARNED_NAMES).items():
+                    if k.split('|')[0] in ('name', 'namew'):
+                        z[k] = v
+        except Exception as e:  # 學到的樣板壞掉也不能影響記錄
+            print(f'[字卡] 讀不到學到的球種樣板：{e}')
+        T = {'name': [], 'digit': [], 'hdr': {}, 'tab': None}
+        names, nw, digits, dwh = {}, {}, {}, {}
+        for k in z:
+            g, lab, idx = k.split('|')
+            if g == 'name':
+                a = z[k].astype(np.float32)
+                names[idx] = (lab, a / 255.0 if a.max() > 1.5 else a)
+            elif g == 'namew':
+                nw[idx] = float(z[k][0])
+            elif g == 'digit':
+                digits[idx] = (lab, z[k])
+            elif g == 'digitwh':
+                dwh[idx] = tuple(float(v) for v in z[k])
+            elif g == 'hdr':
+                T['hdr'][lab] = z[k]
+            elif g == 'tab':
+                T['tab'] = z[k]
+        T['name'] = [(lab, rep, nw[i]) for i, (lab, rep) in names.items()]
+        T['digit'] = [(lab, rep, dwh[i][0], dwh[i][1]) for i, (lab, rep) in digits.items()]
+        _T = T
+    return _T
+
+
+def reload_templates():
+    """加了新的球種樣板之後，下一次讀字卡就會用到"""
+    global _T
+    _T = None
+
+
+def _ncc(a, b):
+    a = a - a.mean()
+    b = b - b.mean()
+    d = np.sqrt((a * a).sum() * (b * b).sum())
+    return float((a * b).sum() / d) if d > 0 else 0.0
+
+
+def _blue_text(img):
+    b, g, r = [img[..., i].astype(int) for i in range(3)]
+    return ((b > 150) & (b - r > 45)).astype(np.uint8)
+
+
+def _white_text(img):
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    return ((hsv[..., 2] > 170) & (hsv[..., 1] < 70)).astype(np.uint8)
+
+
+def _trim(m):
+    ys, xs = np.nonzero(m)
+    if len(xs) == 0:
+        return None
+    return m[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+
+
+def _clean_name_mask(m):
+    """拿掉碰到邊緣的藍色雜點（好球帶的淺藍框線、背景），球種名稱不會碰到裁切範圍的邊"""
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
+    H, W = m.shape
+    out = np.zeros_like(m)
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if x == 0 or x + w >= W or y == 0 and h <= 3 or y + h >= H and h <= 3:
+            continue
+        out[lab == i] = 1
+    return out
+
+
+def read_name(img):
+    t = _trim(_clean_name_mask(_blue_text(img)))
+    if t is None or t.shape[1] < 10:
+        return None, 0.0
+    v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
+    best = (None, 0.0)
+    for lab, rep, w in _templates()['name']:
+        if abs(w - t.shape[1]) > 8:
+            continue
+        s = _ncc(v, rep)
+        if s > best[1]:
+            best = (lab, s)
+    if best[1] >= 0.88:  # 字是固定像素畫的，認對的都 ≥0.95；KJ曲球 對到 S-曲球 只有 0.78 → 不夠像就當新球種
+        return best
+    # 沒看過的球種：先給一個暫時的名字（新球種1、新球種2…），同一個字樣每次都會給同一個名字
+    p = provisional(v, t.shape[1])
+    return (p, best[1]) if p else (None, best[1])
+
+
+# ---- 沒看過的球種暫時命名 ----
+_NEW = {'path': None, 'items': None}
+
+
+def set_new_names_path(path):
+    """收集器開始時設定（db\new_pitch_names.npz）；沒設定就不做暫時命名"""
+    _NEW['path'], _NEW['items'] = path, None
+
+
+def _new_items():
+    if _NEW['items'] is None:
+        _NEW['items'] = []
+        p = _NEW['path']
+        if p and os.path.exists(p):
+            z = np.load(p)
+            for k in z.files:
+                if k.startswith('rep|'):
+                    lab = k.split('|', 1)[1]
+                    _NEW['items'].append((lab, z[k].astype(np.float32), float(z['w|' + lab][0])))
+    return _NEW['items']
+
+
+def provisional(v, width):
+    if not _NEW['path'] or width < 20:
+        return None
+    items = _new_items()
+    best = (None, 0.0)
+    for lab, rep, w in items:
+        if abs(w - width) > 4:
+            continue
+        s = _ncc(v, rep)
+        if s > best[1]:
+            best = (lab, s)
+    if best[1] >= 0.85:
+        return best[0]
+    lab = f'新球種{len(items) + 1}'
+    items.append((lab, v.astype(np.float32), float(width)))
+    try:
+        data = {}
+        for l2, rep, w in items:
+            data['rep|' + l2] = rep
+            data['w|' + l2] = np.array([w], np.float32)
+        np.savez_compressed(_NEW['path'], **data)
+    except OSError:
+        pass
+    return lab
+
+
+def read_speed(img):
+    if img.size == 0 or img.shape[0] < 16:
+        return None
+    m = _white_text(img)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
+    comps = []
+    H, W = m.shape
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if x == 0 or x + w >= W:
+            continue  # 碰到邊的是卡片邊框或背景碎點
+        if 9 <= h <= 16 and w <= 11:
+            comps.append((x, w, h, (lab[y:y + h, x:x + w] == i).astype(np.uint8)))
+        elif h <= 4 and w <= 4 and a >= 2 and y >= H * 0.45:
+            comps.append((x, w, h, (lab[y:y + h, x:x + w] == i).astype(np.uint8)))  # 小數點在下半部
+    comps.sort(key=lambda c: c[0])
+    s = ''
+    last_x = None
+    for x, w, h, c in comps:
+        if last_x is not None and x - last_x > 5:
+            break
+        v = cv2.resize(c.astype(np.float32), (10, 14), interpolation=cv2.INTER_AREA)
+        best = (None, 9.0)
+        for ch, rep, tw, th in _templates()['digit']:
+            # 字卡背景是半透明的，字的高度可能少一兩個像素 → 大小放寬，比形狀
+            if abs(tw - w) > 2 or abs(th - h) > 3:
+                continue
+            d = float(np.abs(v - rep).mean())
+            if d < best[1]:
+                best = (ch, d)
+        if best[0] is None or best[1] > 0.2:
+            if h <= 4:
+                continue  # 小雜點（不是小數點）跳過就好，不要因為它停下來
+            if s:
+                break
+            continue
+        if best[0] == '.' and not s:
+            continue  # 小數點不會在最前面
+        s += best[0]
+        last_x = x + w
+    return float(s) if re.fullmatch(r'\d{2,3}\.\d', s) else None
+
+
+def find_header(gray):
+    """在灰階好球帶圖找 STRIKE／BALL 標題，回傳 (結果, 分數, x, y, 標題寬) 或 None"""
+    best = None
+    for hdr, tp in _templates()['hdr'].items():
+        if gray.shape[0] < tp.shape[0] or gray.shape[1] < tp.shape[1]:
+            continue
+        r = cv2.matchTemplate(gray, tp, cv2.TM_CCOEFF_NORMED)
+        _, mx, _, loc = cv2.minMaxLoc(r)
+        if mx >= 0.8 and (best is None or mx > best[1]):
+            best = (hdr, float(mx), loc[0], loc[1], tp.shape[1])
+    return best
+
+
+MARK_OFFSET = {'STRIKE': (-17, -9), 'BALL': (-25, -32)}  # 標記中心相對標題左上（1360 畫面）
+
+
+def read_card(zone_img):
+    """zone_img：好球帶區域（任何大小，會換算成 1360 比例）。
+    回傳 dict(result, pitch, speed, header_xy, mark_xy, mark_found) 或 None；座標是換算前的 zone_img 座標。"""
+    h0, w0 = zone_img.shape[:2]
+    scale = 1.0
+    img = zone_img
+    # 好球帶區域在 1360 畫面時寬約 524
+    target_w = int(round((1320 - 580) / 1920 * NATIVE_W))
+    if abs(w0 - target_w) > 3:
+        scale = target_w / w0
+        img = cv2.resize(zone_img, (target_w, int(round(h0 * scale))), interpolation=cv2.INTER_AREA)
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    f = find_header(g)
+    if f is None:
+        return None
+    res, sc, x, y, w = f
+    cx = x + w // 2
+    name, ns = read_name(img[y + 34:y + 56, max(0, cx - 62):cx + 62])
+    spd = read_speed(img[y + 55:y + 78, max(0, cx - 62):cx + 62])
+    # 結果標記：卡片左上方，好球找藍、壞球找紅
+    X0, Y0 = max(0, x - 60), max(0, y - 60)
+    win = img[Y0:y + 10, X0:x + 20]
+    found = False
+    mx, my = x + MARK_OFFSET[res][0], y + MARK_OFFSET[res][1]
+    if win.size:
+        b, gg, r = [win[..., i].astype(int) for i in range(3)]
+        if res == 'STRIKE':
+            m = (b > 170) & (r < 90) & (b - gg > 70)
+        else:
+            m = (r > 170) & (b < 90) & (r - gg > 70)
+        ys, xs = np.nonzero(m)
+        if len(xs) > 20:
+            mx, my = xs.mean() + X0, ys.mean() + Y0
+            found = True
+    inv = 1.0 / scale
+    return {'result': res, 'header_score': round(sc, 3), 'pitch': name, 'name_score': round(ns, 3),
+            'speed': spd, 'header_xy': (x * inv, y * inv), 'mark_xy': (mx * inv, my * inv),
+            'mark_found': found, 'card_box': (int(max(0, x - 40) * inv), int(max(0, y - 6) * inv),
+                                              int((x + w + 40) * inv), int((y + 80) * inv))}
+
+
+def is_tab_screen(frame):
+    """整個遊戲畫面：TAB 畫面上方會出現「TEAM 1 2 3 …」的大記分板"""
+    tp = _templates()['tab']
+    h, w = frame.shape[:2]
+    s = NATIVE_W / w
+    x1, y1, x2, y2 = int(334 / s), int(20 / s), int(436 / s), int(58 / s)
+    win = frame[y1:y2, x1:x2]
+    if win.size == 0:
+        return False
+    g = cv2.cvtColor(win, cv2.COLOR_BGR2GRAY)
+    if abs(s - 1.0) > 0.01:
+        g = cv2.resize(g, (int(g.shape[1] * s), int(g.shape[0] * s)), interpolation=cv2.INTER_AREA)
+    if g.shape[0] < tp.shape[0] or g.shape[1] < tp.shape[1]:
+        return False
+    return float(cv2.matchTemplate(g, tp, cv2.TM_CCOEFF_NORMED).max()) > 0.7

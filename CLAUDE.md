@@ -1,44 +1,59 @@
-# BBO 投球分析：開發說明（給之後接手的 AI／開發者）
+# BBO 投球分析 v2：開發說明（給之後接手的 AI／開發者）
 
-《全民打棒球2》（Windows 視窗模式）即時讀畫面，逐球記錄對手投球落點、球種、球速、結果，網頁顯示分析與下一球預測。使用者：KDBear 與朋友（常玩 2 對 2）。所有回覆用繁體中文。
+《全民打棒球2》懷舊服即時讀畫面，逐球記錄對手投球，跨場累積投手卡資料庫，手機 HUD 即時提示。
+使用者：KDBear。所有回覆用繁體中文；說「好球帶外」不要只說「帶外」；HUD 每頁不能上下捲、左右滑換頁。
+
+v2（2026-12）從頭重寫：舊版（2026-11-10o，PaddleOCR＋0~1 比例座標＋state/tracker.py）已刪除，要參考用 git 歷史（commit 606e810）。
+舊版還留著 `predict/`（numpy 下一球落點 AI＋時間序回測），之後要改寫成「卡片＋玩家」的球種＋位置預測。
 
 ## 執行流程
-- `main.py`：擷取迴圈（前景用 dxcam/mss、背景用 WGC `capture/wgc.py`），每幀縮放成 **1680 寬**後交給 `state/tracker.py`；同時啟動 FastAPI 網頁（`web/app.py` + `web/static/index.html`）。
-- `state/tracker.py` `GameSessionTracker.process_frame()`：核心狀態機。
-  - 記分板（`detect/scoreboard.py`）：局數、上下半、B/S/O、哪一行在打擊。
-  - 打擊畫面判斷（`detect/cursor.py`，好球帶框線亮度）。
-  - 落點標記（`detect/markers.py`：藍 ◎＝好球/界外/擊出、紅 ⊗＝壞球；被標籤蓋住的低球用 `detect/lowball.py` 找 BALL/STRIKE 字樣模板 `detect/templates/`）。
-  - 標籤文字（球種、球速）、投手/打者名、玩家 ID：PaddleOCR（`ocr/engine.py`）。**在獨立程序跑**（`ocr/worker.py` `RemoteOCREngine`，2026-11-10k）：Paddle 推論會鎖住 GIL，放在執行緒裡主迴圈每球卡 2～3 秒（11/10 一場 2 對 2 卡掉 28% 時間）。tracker 仍用背景執行緒呼叫（執行緒只是等結果），讀球種球速優先；`store` 參數換成記號、子程序自己開資料庫；子程序掛掉自動重開。`main.py --ocr-inprocess` 可改回舊做法。
-  - 界外／擊出：先暫記，等記分板球數確認後自動改正（`_hit_check`、`_resolve_hit`）。
-  - 重播防護：鏡頭切回打擊畫面時會重顯上一球標記，不能重複記。
-  - 2 對 2：每隊兩位玩家，**玩家1 投單數局、玩家2 投雙數局**（`_players_for`）。客隊＝記分板上行（先攻）。
-- `store/db.py`：SQLite `data/bbo_pitches.db`。`pitches` 一球一筆；`predictions` 每球的預測與命中；`player_view`、`predict`（落點只分玩家：`predict/habit.py` 的配球習慣＝全部／球數情境／同球數＋打席內第幾球、上一球、上兩球、上一球結果，越具體權重越高，回傳最明顯的一個習慣說明；**球種只看現在這位投手**，名字去空白比對）、`score_prediction`、`prediction_accuracy`。
-- `capture/recorder.py`：飛行記錄器（可疑狀況自動存前後畫面到 `data/feedback/`）、整場錄影（預設關）。
+- `2_啟動.bat` → `.venv\Scripts\python.exe engine\bbo_collector.py`
+- `engine/bbo_collector.py` 主迴圈：找「全民打棒球」視窗、mss 截遊戲畫面（`bbo_core.py`），平常每秒 10 次；◎ 出現後 1.2 秒改每秒 30 次記藍圈路線（tracks.jsonl）。
+  - 燈號（S/B/O 有顏色的像素）變了 → 讀記分板（`sbreader.py`）。
+  - ◎／⊗ 標記 → 找字卡（`cardreader.py`：STRIKE/BALL、球種、球速）。
+  - 右下面板名字條 → 投手卡 P0001…（`pitcherdb.py` PitcherTracker，白字形狀比對，不讀中文）。
+  - 2v2／3v3 左右隊伍欄（`teams.py`）：守備方投的人名字變黃、進攻方打的人「nP」標籤變黃；玩家 U0001…（db/players）。
+  - 1v1 記分板雙方 ID（`sbnames.py`）：玩家 S0001…（db/players1v1）。
+  - 打者左右打（`stance.py`，頭盔在好球帶左＝右打）。
+  - 開著連打好幾場：GameSplitter（0-0-0、總分變少或回到 1 上 0:0）。
+  - 結束（關遊戲 15 秒／F10／手機按更新）：fill_multi、電腦場不進資料庫、寫 report.html、db/report.html、zip。
+- `engine/hud_server.py`＋`hud_live.html`：0.0.0.0:8765，/state 每秒輪詢（沒變只回版本號）、/update、POST /update/apply。
+- `engine/reprocess.py`：用存下來的截圖（count/ 裡燈號變化時的畫面）重新整理一場。v0.6.2 以後的紀錄：即時記的誰投／誰打／投手卡有值就保留，只補空白（即時每 0.5～1 秒看面板，比重播準）。
 
-## 座標
-全部用 0~1 正規化座標，相對遊戲畫面（client area）；校正值在 `config/calibration.default.json`（使用者自己的在 `config/calibration.json`，不進版控）。好球帶 x 0.4516–0.5381、y 0.6935–0.8426。
+## 遊戲畫面的事實（踩過的坑）
+- 遊戲 UI 是**固定像素大小**，不跟解析度等比例縮放。樣板都在 1360×768 原尺寸做（使用者筆電全螢幕 1360×768）。
+  直播／1920 截圖縮下來的位置是錯的（v0.4.2 的 2v2 座標就是這樣錯）。
+- 字也是固定像素畫的：認對的相似度都 ≥0.95。球種門檻 0.88，不夠像就叫「新球種N」（db/new_pitch_names.npz），不要硬套（KJ曲球 曾被認成 S-曲球 0.78）。
+- 球種名常是「選手縮寫＋球種」：DW＝崔東原、KJ＝曹圭帝、HH＝韓賢熙、CMW＝王鏡銘、PN＝尼克羅。
+- 筆電左上有效能監控字（FPS／CPU）會蓋到記分板：局數比對不看最上面 6 行；1v1 名字範圍避開。
+- 2v2 記分板兩行寫 Away Team／Home Team（team_label，不是玩家）。換投手規則：**失分後才換玩家**；隊友會共用同一張投手卡。
+- 卡色看名字條顏色：黑卡是深藍黑（V≈61，V<100＝黑）。
+- 藍圈在球還在飛時就出現，不是最後落點；字卡約在藍圈後 0.8 秒出現；被打到的球沒有字卡。
+- 好球帶 (864,751)-(1057,901)（1920 基準）；球心超出 5% 內算擦邊、10% 以上才算追打。
 
-## 版本與更新
-- 版本號三處要一致：`version.json`、`state/tracker.py` 的 `APP_VERSION`、`web/static/index.html` 的 `VERSION`。
-- 使用者端 `tools/updater.py` 從本 repo `main` 分支下載 zip，只覆蓋程式檔（不動 `data/`、`.venv/`、`config/calibration.json`）；requirements 變了會自動 pip install。網頁偵測到新版會顯示「更新並重新啟動」。
-- 發新版：改程式 → 三處版本號 +1 → `version.json` 的 notes 寫一句改了什麼 → commit、push 到 main。
+## 樣板
+- 內建樣板在 `engine/*.npz`（跟著程式更新）。使用者電腦上新加的球種樣板在 `data/learned/card_names.npz`（更新不會蓋掉），`cardreader` 兩邊合併讀。
+- 加球種：`python engine/add_name_samples.py 字卡圖.png=球種名`（預設存 learned；`--base` 加進內建樣板，發版用）。
+- 記分板數字：`sb_templates.npz`（score|d|…、inn|d|…）。
 
-## 已知限制／待辦
-- 投手名錯字／截斷：`_canon_pitcher` 跟資料庫裡出現過 ≥2 次的名字比對（同背號、前綴、相似度 ≥0.6），以出現較多的為準。
-- 比賽環境（`detect/environment.py`，2026-11-10e）：右上角天氣框（晴／雨／陰／雪用顏色判斷；風向箭頭用「朝上箭頭」模板 `templates/wind_arrow_up.png` 旋轉比對；風速數字有變才 OCR）、右下角投手／打者卡片的天氣圓圖示。每球存進 pitches 的 weather、wind_dir、wind_angle、wind_speed、pitcher_attr、batter_attr。畫面從本壘看外野：箭頭往外野＝順風、往本壘＝逆風、左右＝側風，風速 ≥5 的順風＝大順風（網頁判斷）。投手能量條在投手頭上（ENERGY_BAR），只在投球前短暫出現，投出前 10 秒內讀到才記進 energy（0~1）。
-- 名字色條（`ocr/engine.py` `_has_name_bar`）：打者、投手色條顏色依卡片不同且左右並排，要左右分開判斷；TAB 大頭像蓋住時不讀。2026-11-10f 前後攻半局常讀不到名字就是這個原因。
-- 名字讀取（2026-11-10h）：`PLAYER_NAME_RE` 接受「·」（傑米·羅麥）和夾在兩個中文字中間的數字／問號（小字被讀錯，如「鄭7哲」，之後由 `_canon_pitcher` 合併）。`read_info_panel` 畫面換了但讀不出名字時回傳空字串，**不可沿用上一個名字**：以前沿用上半局對方投手 → 被 tracker 的「舊畫面」防護擋掉、打者一起清空，自己防守的半局整局沒名字。勝敗場數「0W 0L」的清除不能吃掉「L. Webb」這種縮寫。
-- 背景 OCR 排程（2026-11-10i）：`_submit` 非標籤工作只排進 `_wants`，`_dispatch_bg` 一次放一件（順序 newgame→teams→info→inning→wind→tab，兩件之間空 0.4 秒），`_pitch_quiet`（有落點／判定中／標籤 OCR 在跑／能量條 1.5 秒內出現過）時暫停。原因：開場一次排 4 個 ID＋名字＋局數，PaddleOCR 吃滿 CPU，主迴圈卡 4～7 秒，前幾球整顆漏掉。名字強制重讀失敗會放慢（1 秒、2 秒），連續 3 次就改回「畫面有變才讀」。
-- 先記錄再補球種（2026-11-10i）：⊗ 不等 OCR；◎ 的標籤用 `find_label_text`（BALL/STRIKE 字樣模板）認出就直接記，OCR 讀完由 `_poll_label_fill` 用 `update_pitch(speed_kmh=…)` 補球種球速。模板認不出才照舊等 OCR（最多 6 秒）。
-- 換邊名字（2026-11-10j）：右下角名字面板比 `stable_batting_row` 早換人。info 工作帶「擷取當下記分板的打擊方」（`_read_info_tagged`），跟目前認定的打擊方不同、或記分板正在換邊 → 結果丟掉。舊畫面防護擋到同一投手 3 次且換邊超過 5 秒 → 視為之前記錯隊，刪掉錯的 `_pitcher_by_side` 並採用。11/10 12:48 那場就是這樣整場兩隊投手對調、打者全空、強制重讀卡 CPU 44%、漏記 47%。
-- 擊出／界外（2026-11-10k）：鏡頭離開打擊畫面改看秒數 `fielding_cut_sec`（舊的張數在主迴圈卡住時會算少 → 打出去先被判界外）。
-- 追打壞球（2026-11-10k）：結果照規則記好球（球數才對得上），網頁 `isChase`（好球且位置在帶外）顯示橘色「追打壞球」。
-- 比賽結束判定（2026-11-10l）：`has_confirm_box_button` 要連續 3 次檢查（每 15 幀一次）都看到才進 game_over，並 `_emit("比賽結束")` 存畫面。game_over 中 newgame OCR 帶「當時是否打擊畫面」，打擊畫面且不是 1 局上 0:0 連續兩次 → 誤判，`game_over=False` 繼續同一場。11/10 19:08 一場真人 1 對 1 在 4 局下被單幀誤判，後半整個沒記到。
-- 電腦／真人（2026-11-10m）：pitches.controller＝'cpu'／'human'／NULL（當真人）。`_controller_for`：設定 cpu_mode（電腦對戰）→ cpu；2 對 2 → human（使用者：多對多都是真人）；1 對 1 我方 ID → 看 my_auto（使用者 1 對 1 習慣自動投球，預設 True）；其他 → human。`_model_rows`、`prediction_accuracy` 排除 cpu（電腦配球規律，會讓 AI 學偏、命中率虛高）；軌跡片段仍用全部。網頁設定可切換，切換時這一場已記的球一起改標（`set_play_mode`）。畫面上找不到能自動分辨電腦／真人的標示。`_label_20261110` 一次性補標使用者確認過的 11/10 場次並刪掉 5 筆「對手1」（meta 表記錄做過）。
-- 開局 ID 修正（2026-11-10o）：新的一場開頭可能讀到上一場的 ID，之後讀到正確 ID 時以前會判「全部換人＝新的一場」把開頭幾球拆成另一場、記錯玩家。現在這場球數 ≤25 且局數 ≤2 時改成修正 ID＋`_retag_current_game`（`store.retag_game` 依上半局＝主隊投、下半局＝客隊投、2 對 2 單雙數局重新對應，刪掉那些球的舊預測）；第一次讀到 ID 也重新對應（「對手1」）。`_fix_20261111` 一次性修好 11/10 晚兩場。
-- 已做（2026-11-10d）：換場清空 ID、每 15 秒與攻守交換時重讀 ID，任一隊全部換人＝自動開新場；即時數據跟玩家＋總球數；九宮格「壞球率」（原名帶外比例，x_norm/y_norm 超出 0~1，使用者要求改名）＋追打率；記分板逐球審核（好壞球判反自動改、漏記補一筆 zone="0" 不計入九宮格）；低優先權、執行緒上限、非打擊畫面降到 10 fps。
-- 待做：輕量化進階（只截需要區域、OCR 標籤改 mobile 模型——改前先用錄影比對錯字率）；軌跡辨識球種／球速（先做可行性測試，用 NVIDIA 60fps 錄影；天氣、屬性相剋、投手能量條會影響軌跡，畫面上讀得到就一起記）；修正之前記錯對手 ID 的場次（要讀使用者電腦的 DB）。
-- 下一球預測 AI（`predict/model.py`，2026-11-10g；n 版 MODEL_VERSION 2 加入配球習慣機率＋打席第幾球）：numpy 多類別邏輯回歸，特徵＝玩家歷史分布（全部／球數情境／同球數／上一球轉移）、配球習慣、球數、出局、上一球、天氣風能量。回測的「統計」基準也改成配球習慣版。11/10 晚只有 265 球真人資料，AI 輸給統計，先用統計。啟動時與每場結束（`start_new_game`）自動重訓，模型存 `data/zone_model.npy/.json`；時間序回測（後 25%）AI 第一名＋前三名命中率加總贏過統計才啟用（`store.predict` 的 method＝AI／統計）。11/10 資料 1542 球回測：AI 第一名 29.5%／前三 68.7%，統計 22.0%／65.8%。
-- 軌跡錄影（`tools/record_game.py`、`4_軌跡錄影.bat`）：dxcam 只截遊戲畫面、固定 60fps、縮成 1920x1080、NVENC（失敗用 x264 crf18），存 `data/trajectory/<時間>.mp4` 與每幀時間 `.csv`。Windows 實測平均約 59 fps。最長 2 小時，看到結算畫面（確認BOX）連續 2 秒自動停。
-- 投球片段（`tools/cut_pitch_clips.py`、`5_切投球片段.bat`）：用 csv 寫完時間回推錄影起點，對照 DB 每球 ts，切「記錄前 7 秒～後 1 秒」、畫面 x 0.30–0.70 y 0.25–0.95、原解析度，各球種平均挑 120 球（`--all` 全切），輸出 `data/trajectory/clips/<id>.mp4/.csv` + `index.csv`（含球種球速天氣能量）。給軌跡辨識可行性測試用（每段約 3～4MB）。
-- 測試方式：用 `data/recordings/*.mp4 + .jsonl` 重播，OCR 用假物件取代（`sys.modules['ocr.engine']`）；漏記檢查＝前後球數是否連續。
+## 資料（`engine/paths.py`）
+`data/`（git 不追蹤、更新不動）：`captures/bbo_日期_時間/`、`db/`（pitchers.json、players/、players1v1/、all_pitches.csv、new_pitch_names.npz、report.html）、`learned/`。
+環境變數 `BBO_DATA` 可以指定別的資料夾（測試用）。第一次啟動會從桌面「BBO card」搬舊資料（`engine/import_old.py`）。
+
+## 版本與發佈
+- 版本號只寫在 `version.json`（collector、HUD、updater 都讀它）。
+- 發新版：改程式 → `version.json` 的 version +1、notes 一句話 → commit、push 到 main。
+- 使用者端：手機 HUD 上方「有新版」→ 更新（`tools/updater.py` 下載 main.zip、只換程式檔，不動 data/ 和 .venv/；requirements 變了自動 pip install），收集器收尾後自動重開（`2_啟動.bat --after-update`）。
+- 使用者朋友已不再使用，main 直接發。
+
+## 測試
+- 回歸：把幾場比賽和 db 放到暫存資料夾，`BBO_DATA=暫存 python engine/reprocess.py bbo_xxx`，跟上一版結果比對（pitches.csv、all_pitches.csv 要一樣或只多修正）。
+- 程式在 Linux 也能 import／跑 reprocess、HUD；擷取視窗只能在 Windows。
+
+## 待做（順序已跟使用者確認）
+1. 即時和重新整理合成同一套事件流程（重播＝把存的畫面餵給同一套程式），資料改 SQLite。
+2. 下一球預測（卡片＋玩家＋球數＋上一球 → 球種＋位置），每球自己對答案、每場「先考試再學習」（參考 `predict/`）。
+3. RapidOCR 只當備援：遇到新球種／新玩家名時在背景讀一次，存成樣板（使用者已同意，安裝會多約 100 MB）。
+4. 截圖拆成獨立執行緒；平常只存軌跡數字和小圖，異常才存完整畫面（現在每場 zip 350～470 MB）。
+5. 軌跡學球種與落點（特徵加天氣、風、投手能量條；能量條讀法參考舊版 detect/environment.py）。
+- 使用者想要「壞球時鎖鍵盤」：已提醒可能被當外掛封帳號、對真人對手不公平，等使用者回答前不做。
