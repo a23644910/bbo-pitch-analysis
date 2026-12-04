@@ -7,6 +7,8 @@
 from __future__ import annotations
 import io
 import json
+import re
+import time
 import shutil
 import subprocess
 import sys
@@ -18,6 +20,8 @@ from typing import Callable, Dict, Optional
 REPO = "a23644910/bbo-pitch-analysis"
 BRANCH = "main"
 ROOT = Path(__file__).resolve().parent.parent
+# GitHub API 拿到的是最新的；raw.githubusercontent.com 會快取幾分鐘（剛發版時會拿到舊的），只當備用
+API_URL = f"https://api.github.com/repos/{REPO}/contents/version.json?ref={BRANCH}"
 VERSION_URL = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/version.json"
 ZIP_URL = f"https://codeload.github.com/{REPO}/zip/refs/heads/{BRANCH}"
 
@@ -26,8 +30,11 @@ KEEP_PREFIXES = ("data/", ".venv/", "診斷結果/", "backup")
 KEEP_FILES = {"config/calibration.json"}
 
 
-def _get(url: str, timeout: float = 10.0) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "BBO-updater", "Cache-Control": "no-cache"})
+def _get(url: str, timeout: float = 10.0, accept: Optional[str] = None) -> bytes:
+    headers = {"User-Agent": "BBO-updater", "Cache-Control": "no-cache"}
+    if accept:
+        headers["Accept"] = accept
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
 
@@ -41,19 +48,30 @@ def local_version() -> str:
 
 def remote_info(timeout: float = 5.0) -> Optional[Dict]:
     try:
-        return json.loads(_get(VERSION_URL, timeout).decode("utf-8"))
+        return json.loads(_get(API_URL, timeout, accept="application/vnd.github.raw").decode("utf-8"))
+    except Exception:
+        pass
+    try:
+        return json.loads(_get(f"{VERSION_URL}?t={int(time.time())}", timeout).decode("utf-8"))
     except Exception:
         return None
+
+
+def vtuple(v: str):
+    """「2.0.1」→ (2, 0, 1)；舊版那種「2026-11-10o」當成最舊（不會被當成新版）"""
+    m = re.fullmatch(r"\s*(\d+)\.(\d+)\.(\d+)\s*", v or "")
+    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
 
 
 def check() -> Dict:
     loc = local_version()
     rem = remote_info()
+    rv = (rem or {}).get("version", "")
     return {
         "local": loc,
-        "remote": (rem or {}).get("version", ""),
+        "remote": rv,
         "notes": (rem or {}).get("notes", ""),
-        "available": bool(rem and rem.get("version") and rem.get("version") != loc),
+        "available": bool(rv) and vtuple(rv) > vtuple(loc),
         "reachable": rem is not None,
     }
 
