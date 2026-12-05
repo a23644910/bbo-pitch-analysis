@@ -133,23 +133,19 @@ def pick_game_window(keyword):
 # 擷取來源：只截遊戲視窗
 # ---------------------------------------------------------------
 class GameSource:
-    """截遊戲畫面。Windows 有 dxcam（DXGI 桌面複製）就優先用：12/5 桌機 3360×1890 實測每張 9 ms，
-    mss（GDI）要 45 ms、只截 3 小塊也要 16 ms。遊戲不在主螢幕、或 dxcam 出錯就改回 mss。"""
+    """截遊戲畫面。平常用 mss（筆電全螢幕 1360 一直這樣用）。
+    收集器發現畫面被 Windows 放大（桌機視窗模式 3360×1890）時呼叫 set_fast(True) 改用 dxcam（DXGI 桌面複製）：
+    12/5 桌機實測每張 9 ms，mss 要 45 ms、只截 3 小塊也要 16 ms。遊戲不在主螢幕、dxcam 出錯或一直黑畫面就改回 mss。"""
     name = "mss-window"
 
     def __init__(self, keyword, monitor=0, use_dxcam=True):
         import mss
         self.sct = mss.mss()
+        self.allow_dx = use_dxcam and IS_WIN
+        self.fast = False
         self.dx = None
         self._dx_last = None
-        if use_dxcam and IS_WIN:
-            try:
-                import dxcam
-                self.dx = dxcam.create(output_color="BGR")
-                print("[截圖] 用 dxcam（比較省效能）")
-            except Exception as e:
-                self.dx = None
-                print(f"[截圖] 沒有 dxcam（{type(e).__name__}），用 mss")
+        self._dx_black = 0
         self.keyword = keyword
         self.monitor = monitor
         self.hwnd = None
@@ -190,6 +186,28 @@ class GameSource:
                 print(f"[視窗] 找不到標題含「{self.keyword}」的視窗，等遊戲開起來…（最小化時也會暫停）")
                 self._warned = True
 
+    def set_fast(self, on):
+        """改用 dxcam（只在畫面被 Windows 放大、截圖很貴時開）"""
+        if not on or not self.allow_dx:
+            self.fast = False
+            return
+        if self.dx is None:
+            try:
+                import dxcam
+                self.dx = dxcam.create(output_color="BGR")
+            except Exception as e:
+                self.allow_dx = False
+                print(f"[截圖] 沒辦法用 dxcam（{type(e).__name__}: {e}），繼續用 mss")
+                return
+        if not self.fast:
+            print("[截圖] 改用 dxcam（每張約 9 ms，mss 要 45 ms）")
+        self.fast = True
+
+    def _dx_fail(self, why):
+        print(f"[截圖] dxcam {why}，改回 mss")
+        self.fast = False
+        self.allow_dx = False
+
     def _on_primary(self, x, y, w, h):
         try:
             sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
@@ -202,19 +220,25 @@ class GameSource:
         if self.rect is None:
             return None
         x, y, w, h = self.rect
-        if self.dx is not None and self._on_primary(x, y, w, h):
+        if self.fast and self.dx is not None and self._on_primary(x, y, w, h):
             try:
                 f = self.dx.grab(region=(x, y, x + w, y + h))
                 if f is not None:
-                    self._dx_last = f
-                    self.name = "dxcam-window"
-                    return f
-                last = self._dx_last
-                if last is not None and last.shape[:2] == (h, w):
-                    return last          # 畫面跟上一張一樣（dxcam 沒有新畫面時回傳 None）
+                    if float(f[::64, ::64].mean()) < 2.0:      # 整張黑（例如獨占全螢幕截不到）
+                        self._dx_black += 1
+                        if self._dx_black >= 30:
+                            self._dx_fail("一直是黑畫面")
+                    else:
+                        self._dx_black = 0
+                        self._dx_last = f
+                        self.name = "dxcam-window"
+                        return f
+                else:
+                    last = self._dx_last
+                    if last is not None and last.shape[:2] == (h, w):
+                        return last          # 畫面跟上一張一樣（dxcam 沒有新畫面時回傳 None）
             except Exception as e:
-                print(f"[截圖] dxcam 出錯（{e}），改用 mss")
-                self.dx = None
+                self._dx_fail(f"出錯（{e}）")
         self.name = "mss-window"
         img = np.asarray(self.sct.grab({"left": x, "top": y, "width": w, "height": h}))
         return img[:, :, :3]

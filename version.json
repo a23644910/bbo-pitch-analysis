@@ -1,4 +1,4 @@
 {
-  "version": "2.0.7",
-  "notes": "截圖改用 dxcam（桌機每張 45 ms → 9 ms），沒有 dxcam 或不在主螢幕時照舊用 mss"
+  "version": "2.0.8",
+  "notes": "只有畫面被 Windows 放大時（桌機視窗模式）才改用 dxcam 截圖；筆電照舊用 mss"
 }

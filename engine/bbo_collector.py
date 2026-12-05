@@ -446,6 +446,8 @@ def run(args, source, hotkeys=None):
                     ui_scale = 1.0
                     tracker.ui_scale = team_tracker.ui_scale = ui_scale
                     period, burst_fps, tracker.heavy = base_period, BURST_FPS, False
+                    if hasattr(source, "set_fast"):
+                        source.set_fast(False)
                 if not cal_done and now - cal_last >= 1.0:
                     cal_last = now
                     s_det, s_score = detect_ui_scale(frame, bo_match, hints=(getattr(source, "dpi_scale", None),))
@@ -458,6 +460,8 @@ def run(args, source, hotkeys=None):
                             frame_size = None          # 區域、燈號門檻照新倍率重算
                             # 大畫面截一次很貴：平常每秒 5 次、球在飛每秒 15 次，研究用的軌跡圖先不存（2026-12-05 桌機掉幀）
                             period, burst_fps, tracker.heavy = max(base_period, 0.2), 15, True
+                            if hasattr(source, "set_fast"):
+                                source.set_fast(True)   # 大畫面改用 dxcam（12/5 擷取測試：45 ms → 9 ms）
                             lw, lh = int(round(raw_w / s_det)), int(round(raw_h / s_det))
                             print(f"[畫面] 遊戲畫面被 Windows 放大 {s_det:g} 倍（{raw_w}x{raw_h}，遊戲本身是 {lw}x{lh}），改照 {s_det:g} 倍讀。")
                             print("[畫面] 放大過的畫面字會糊（球速可能讀不到）、截圖多 3 倍資料 → 先降成平常每秒 5 次、球在飛每秒 15 次，"
