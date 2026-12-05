@@ -39,7 +39,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 
 ## 執行流程
 - `2_啟動.bat` → `.venv\Scripts\python.exe engine\bbo_collector.py`
-- `engine/bbo_collector.py` 主迴圈：找「全民打棒球」視窗、mss 截遊戲畫面（`bbo_core.py`），平常每秒 10 次；◎ 出現後 1.2 秒改每秒 30 次記藍圈路線（tracks.jsonl）。`run(args, source, hotkeys)` 吃任何有 `grab()` 的畫面來源（`tools/dev/replay_test.py` 用假時鐘重播）。
+- `engine/bbo_collector.py` 主迴圈：找「全民打棒球」視窗、截遊戲畫面（`bbo_core.GameSource`：v2.0.7 起 Windows 有 dxcam 就用 dxcam，遊戲不在主螢幕或出錯改回 mss；`--no-dxcam` 強制 mss），平常每秒 10 次；◎ 出現後 1.2 秒改每秒 30 次記藍圈路線（tracks.jsonl）。`run(args, source, hotkeys)` 吃任何有 `grab()` 的畫面來源（`tools/dev/replay_test.py` 用假時鐘重播）。
   - 燈號（S/B/O 有顏色的像素）變了 → 讀記分板（`sbreader.py`）。
   - ◎／⊗ 標記 → 找字卡（`cardreader.py`：STRIKE/BALL、球種、球速）。
   - 右下面板名字條 → 投手卡 P0001…（`pitcherdb.py` PitcherTracker，白字形狀比對，不讀中文）。
@@ -59,7 +59,8 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
   - 讀影片：ui_scale ＝ 框寬 ÷ 331（`docs/架構.md` 3.2）。檢查工具：`python tools/dev/layout_check.py 截圖資料夾`。
   - **Windows 顯示縮放**：遊戲不支援高 DPI，桌機螢幕縮放 175% 時「視窗模式」的遊戲被放大成 3360×1890（UI 也是 1.75 倍、字變糊、每次截圖 3 倍資料）。v2.0.5 起每秒用記分板 B、O 字試倍率（`detect_ui_scale`＋`sbreader.bo_match`，1 倍對得上就用 1），對上就照那個倍率讀，存檔在背景縮回原尺寸。不要每張畫面整張縮回去（3360→1920 一張 45 ms）。
     - 使用者 4K 螢幕不能改全螢幕 1920×1080（12/5）→ 程式要在視窗模式下做好。v2.0.6：字卡在放大的解析度直接讀（球種：兩邊都模糊 σ=1 再比，≥0.85 且贏第二名 0.12；球速：大小門檻乘倍率、下半部小點當小數點）；右下面板標題門檻放寬＋模糊比對；記分板讀不到的欄位用小記分板那套補。桌機實際 1.75 倍 9 張字卡：球種 9/9、球速 8/9。原尺寸（筆電、1920）走原本的路，完全不變。
-    - 放大模式截圖很貴：平常每秒 5 次、球在飛每秒 15 次、研究用軌跡圖不存。`5_擷取測試.bat`（tools/dev/capture_probe.py）比較 mss 整張／小區域、PrintWindow（含「不支援高 DPI」身分，可能拿到沒放大的原圖）、dxcam、WGC 的毫秒和清楚度，結果在 `data\captures\probe_*`。
+    - 放大模式截圖很貴：平常每秒 5 次、球在飛每秒 15 次、研究用軌跡圖不存。`5_擷取測試.bat`（tools/dev/capture_probe.py）比較各種截圖方式，結果在 `data\captures\probe_*`。
+    - 12/5 桌機實測（3360×1890）：mss 整張 45.6 ms、mss 只截 3 小塊 16.5 ms（GDI 每次呼叫本身就很貴）、**dxcam 整張 9 ms**（畫面跟 mss 一樣，也是放大過的）、PrintWindow 拿不到畫面、WGC 沒收到畫面。→ v2.0.7 改用 dxcam。2.0.5 那場（13 分鐘）每圈抓圖 45 ms＋處理 22 ms。
 - 視野設定（使用者用「寬的視野」，很多實況主用一般視野）只影響 3D 畫面（球場、球、好球帶位置大小），UI 不變 → 落點用相對好球帶座標（`zone_u`、`zone_v`），軌跡要分視野。
 - 字也是固定像素畫的：認對的相似度都 ≥0.95。球種門檻 0.88，不夠像就叫「新球種N」（db/new_pitch_names.npz），不要硬套（KJ曲球 曾被認成 S-曲球 0.78）。
 - 球種名常是「選手縮寫＋球種」：DW＝崔東原、KJ＝曹圭帝、HH＝韓賢熙、CMW＝王鏡銘、PN＝尼克羅、JF＝J.費南德茲、GC＝G.科爾、巨怪＝巨怪強森、查克火球＝Z.布里頓。

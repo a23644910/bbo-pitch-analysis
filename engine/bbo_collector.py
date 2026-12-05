@@ -690,6 +690,7 @@ def main(argv=None):
     p.add_argument("--no-open", action="store_true", help="結束時不自動打開摘要")
     p.add_argument("--port", type=int, default=8765, help="手機提示網頁的連接埠")
     p.add_argument("--no-hud", action="store_true", help="不開手機提示")
+    p.add_argument("--no-dxcam", action="store_true", help="不用 dxcam 截圖（改回 mss）")
     p.add_argument("--after-update", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     args.restart = False
@@ -706,7 +707,7 @@ def main(argv=None):
     check_update_async()
     set_dpi_aware()
     lower_priority()
-    source = ScreenSource(args.monitor) if args.whole_screen else GameSource(args.title)
+    source = ScreenSource(args.monitor) if args.whole_screen else GameSource(args.title, use_dxcam=not args.no_dxcam)
     hotkeys = Hotkeys()
     hotkeys.source = source
     try:

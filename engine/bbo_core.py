@@ -133,11 +133,23 @@ def pick_game_window(keyword):
 # 擷取來源：只截遊戲視窗
 # ---------------------------------------------------------------
 class GameSource:
+    """截遊戲畫面。Windows 有 dxcam（DXGI 桌面複製）就優先用：12/5 桌機 3360×1890 實測每張 9 ms，
+    mss（GDI）要 45 ms、只截 3 小塊也要 16 ms。遊戲不在主螢幕、或 dxcam 出錯就改回 mss。"""
     name = "mss-window"
 
-    def __init__(self, keyword, monitor=0):
+    def __init__(self, keyword, monitor=0, use_dxcam=True):
         import mss
         self.sct = mss.mss()
+        self.dx = None
+        self._dx_last = None
+        if use_dxcam and IS_WIN:
+            try:
+                import dxcam
+                self.dx = dxcam.create(output_color="BGR")
+                print("[截圖] 用 dxcam（比較省效能）")
+            except Exception as e:
+                self.dx = None
+                print(f"[截圖] 沒有 dxcam（{type(e).__name__}），用 mss")
         self.keyword = keyword
         self.monitor = monitor
         self.hwnd = None
@@ -178,11 +190,32 @@ class GameSource:
                 print(f"[視窗] 找不到標題含「{self.keyword}」的視窗，等遊戲開起來…（最小化時也會暫停）")
                 self._warned = True
 
+    def _on_primary(self, x, y, w, h):
+        try:
+            sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        except Exception:
+            return False
+        return x >= 0 and y >= 0 and x + w <= sw and y + h <= sh
+
     def grab(self):
         self.lookup()
         if self.rect is None:
             return None
         x, y, w, h = self.rect
+        if self.dx is not None and self._on_primary(x, y, w, h):
+            try:
+                f = self.dx.grab(region=(x, y, x + w, y + h))
+                if f is not None:
+                    self._dx_last = f
+                    self.name = "dxcam-window"
+                    return f
+                last = self._dx_last
+                if last is not None and last.shape[:2] == (h, w):
+                    return last          # 畫面跟上一張一樣（dxcam 沒有新畫面時回傳 None）
+            except Exception as e:
+                print(f"[截圖] dxcam 出錯（{e}），改用 mss")
+                self.dx = None
+        self.name = "mss-window"
         img = np.asarray(self.sct.grab({"left": x, "top": y, "width": w, "height": h}))
         return img[:, :, :3]
 
@@ -194,6 +227,11 @@ class GameSource:
     def close(self):
         try:
             self.sct.close()
+        except Exception:
+            pass
+        try:
+            if self.dx is not None:
+                self.dx.release()
         except Exception:
             pass
 
