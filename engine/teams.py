@@ -12,14 +12,17 @@ import os
 import cv2
 import numpy as np
 
+from bbo_core import ui_box
+
 NW, NH = 1360, 768
 SIDES = {
-    'home': {'hdr': (76, 84, 124, 101), 'label': (15, 33), 'name': (34, 160), 'slots': ['1P', '2P', '3P']},
-    'away': {'hdr': (1232, 84, 1283, 101), 'label': (1170, 1189), 'name': (1190, 1318), 'slots': ['4P', '5P', '6P']},
+    'home': {'hdr': (76, 84, 124, 101), 'label': (15, 33), 'name': (34, 160), 'slots': ['1P', '2P', '3P'], 'anchor': 'tl'},
+    'away': {'hdr': (1232, 84, 1283, 101), 'label': (1170, 1189), 'name': (1190, 1318), 'slots': ['4P', '5P', '6P'], 'anchor': 'tr'},
 }
 ROWS = [(111, 128), (134, 151), (157, 174)]
 # 注意：遊戲介面是「固定像素大小」，不會跟著解析度放大縮小。
 # 這裡是筆電 1360x768 實際的位置（12/3 晚上 2v2 截圖）；之前用的截圖其實是 1920 畫面縮小的，位置不對。
+# 其他解析度（例如桌機 1920×1080）：左邊 HOME 貼左上角、右邊 AWAY 貼右上角，原像素裁（2026-12-05；1920 還沒用 2v2 畫面驗證）。
 
 _T = None
 
@@ -32,15 +35,15 @@ def _tpl():
     return _T
 
 
-def _crop(frame, box):
-    """box 是 1360x768 座標；回傳換算成 1360 比例的小圖"""
+def _crop(frame, box, anchor='tl', ui_scale=1.0):
+    """box 是 1360x768 座標；UI 固定像素 → 貼著 anchor 那個角裁，回傳原尺寸（1360 時的大小）的小圖"""
     h, w = frame.shape[:2]
     x1, y1, x2, y2 = box
-    if (w, h) == (NW, NH):
+    if (w, h) == (NW, NH) and ui_scale == 1.0:
         return frame[y1:y2, x1:x2]
-    sx, sy = w / NW, h / NH
-    c = frame[int(y1 * sy):int(round(y2 * sy)), int(x1 * sx):int(round(x2 * sx))]
-    if c.size == 0:
+    X1, Y1, X2, Y2 = ui_box(box, anchor, w, h, ui_scale)
+    c = frame[Y1:Y2, X1:X2]
+    if c.size == 0 or c.shape[:2] == (y2 - y1, x2 - x1):
         return c
     return cv2.resize(c, (x2 - x1, y2 - y1), interpolation=cv2.INTER_AREA)
 
@@ -66,7 +69,7 @@ def _slide(big, t):
     return float(cv2.matchTemplate(big, t, cv2.TM_CCOEFF_NORMED).max())
 
 
-def read_side_panels(frame):
+def read_side_panels(frame, ui_scale=1.0):
     """沒有左右面板（1v1）回傳 None；有的話回傳
        {'home': [row...], 'away': [row...], 'me_side': 'home'/'away'/None}
        row = {slot, is_me, name_yellow, label_yellow, name_img}"""
@@ -74,17 +77,18 @@ def read_side_panels(frame):
     out = {}
     for side, cfg in SIDES.items():
         x1, y1, x2, y2 = cfg['hdr']
-        hdr = _bright(_crop(frame, (x1 - 4, y1 - 3, x2 + 4, y2 + 3)))
+        anc = cfg['anchor']
+        hdr = _bright(_crop(frame, (x1 - 4, y1 - 3, x2 + 4, y2 + 3), anc, ui_scale))
         if _slide(hdr, T['hdr_' + side]) < 0.6:
             return None
         rows = []
         for i, (ry1, ry2) in enumerate(ROWS):
-            name = _crop(frame, (cfg['name'][0], ry1, cfg['name'][1], ry2))
-            label = _crop(frame, (cfg['label'][0], ry1, cfg['label'][1], ry2))
+            name = _crop(frame, (cfg['name'][0], ry1, cfg['name'][1], ry2), anc, ui_scale)
+            label = _crop(frame, (cfg['label'][0], ry1, cfg['label'][1], ry2), anc, ui_scale)
             nb = _bright(name)
             if nb.sum() < 12:
                 continue  # 這一列沒人（2v2 只有兩列）
-            pad = _bright(_crop(frame, (cfg['name'][0] - 3, ry1 - 3, cfg['name'][1] + 3, ry2 + 3)))
+            pad = _bright(_crop(frame, (cfg['name'][0] - 3, ry1 - 3, cfg['name'][1] + 3, ry2 + 3), anc, ui_scale))
             rows.append({'slot': cfg['slots'][i], 'me_score': _slide(pad, T['me']), 'is_me': False,
                          'name_yellow': bool(_is_yellow(name)), 'label_yellow': bool(_is_yellow(label)),
                          'name_img': name.copy(), 'mask': nb.astype(np.uint8), 'mask_pad': pad.astype(np.uint8)})
@@ -137,6 +141,7 @@ class TeamTracker:
         self.pending = {}
         self.miss = {}
         self.mode = None   # 'multi' 或 '1v1'
+        self.ui_scale = 1.0   # UI 放大倍率（即時遊戲＝1；影片由來源決定）
 
     def reset(self):
         """新的一場：位置上的人可能換了"""
@@ -161,7 +166,7 @@ class TeamTracker:
         if now - self.last_read < self.every:
             return self.last
         self.last_read = now
-        p = read_side_panels(frame)
+        p = read_side_panels(frame, self.ui_scale)
         if p is None:
             return self.last
         self.mode = 'multi'

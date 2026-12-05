@@ -53,7 +53,9 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 - `engine/reprocess.py`：用存下來的截圖重新整理一場。v0.6.2 以後：即時記的誰投／誰打／投手卡有值就保留，只補空白。
 
 ## 遊戲畫面的事實（踩過的坑）
-- 遊戲 UI 是**固定像素大小**，不跟解析度等比例縮放。樣板都在 1360×768 原尺寸做（使用者筆電全螢幕 1360×768）。直播／1920 截圖縮下來的位置是錯的。記分板框寬固定 331 px。→ 讀影片要先做「版面校正」：框寬 ÷ 331 ＝ 倍率（`docs/架構.md` 3.2）。
+- 遊戲 UI 是**固定像素大小**，不跟解析度等比例縮放。樣板都在 1360×768 原尺寸做（使用者筆電全螢幕 1360×768）。直播／1920 截圖縮下來的位置是錯的。記分板框寬固定 331 px。
+  - v2.0.4 起程式照這個讀：`bbo_core.layout(w, h, ui_scale)`——UI（記分板、燈號、右下面板）貼角落、原像素裁；字卡 `read_card(z, ui_scale)` 不縮放；隊伍欄左貼左上、右貼右上；TAB「TEAM」字試置中／貼左／貼右。3D（好球帶、◎、打者）照比例。即時遊戲 ui_scale 永遠是 1（筆電 1360、桌機 1920 都一樣），1360 的裁切位置跟以前逐格相同。
+  - 讀影片：ui_scale ＝ 框寬 ÷ 331（`docs/架構.md` 3.2）。檢查工具：`python tools/dev/layout_check.py 截圖資料夾`。
 - 視野設定（使用者用「寬的視野」，很多實況主用一般視野）只影響 3D 畫面（球場、球、好球帶位置大小），UI 不變 → 落點用相對好球帶座標（`zone_u`、`zone_v`），軌跡要分視野。
 - 字也是固定像素畫的：認對的相似度都 ≥0.95。球種門檻 0.88，不夠像就叫「新球種N」（db/new_pitch_names.npz），不要硬套（KJ曲球 曾被認成 S-曲球 0.78）。
 - 球種名常是「選手縮寫＋球種」：DW＝崔東原、KJ＝曹圭帝、HH＝韓賢熙、CMW＝王鏡銘、PN＝尼克羅、JF＝J.費南德茲、GC＝G.科爾、巨怪＝巨怪強森、查克火球＝Z.布里頓。
@@ -73,9 +75,10 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 `data/`（git 不追蹤、更新不動）：`captures/bbo_日期_時間/`、`db/`（pitchers.json、players/、players1v1/、all_pitches.csv、new_pitch_names.npz、report.html）、`learned/`。
 - 環境變數 `BBO_DATA` 可以指定別的資料夾（測試用，這時不看 local_settings.json）。
 - 兩台電腦共用（v2.0.3）：`4_資料放雲端.bat` → `engine/cloud_setup.py`，db、learned 放 Google 雲端硬碟「我的雲端硬碟\BBO投球分析」，設定寫在 `local_settings.json`。captures 留本機。每次寫資料庫都更新 `db/last_writer.json`。
-- 筆電：程式在 `Downloads\bbo-pitch-analysis-main\bbo-pitch-analysis-main`，資料庫 `G:\我的雲端硬碟\BBO投球分析\db`。桌機還沒裝。
+- 筆電：程式在 `Downloads\bbo-pitch-analysis-main\bbo-pitch-analysis-main`，資料庫 `G:\我的雲端硬碟\BBO投球分析\db`，遊戲全螢幕 1360×768。
+- 桌機：程式在 `Desktop\bbo-pitch-analysis-main`，雲端硬碟是 **I:**（`I:\我的雲端硬碟\BBO投球分析`），遊戲 1920×1080、寬的視野；也是直播用的電腦。
 - 改 SQLite 時注意：雲端同步＋資料庫鎖檔 → 同一時間只能一台寫。
-- 影片素材：`我的雲端硬碟\BBO投球分析\影片素材\`（candidates.csv、samples\、摘要.md）。桌機還沒裝雲端硬碟前，暫放桌機桌面 `BBO影片素材`。
+- 影片素材：`我的雲端硬碟\BBO投球分析\影片素材\`（candidates.csv、samples\、摘要.md）。（桌機上是 `I:\我的雲端硬碟\BBO投球分析\影片素材`）
 
 ## 版本與發佈
 - 版本號只寫在 `version.json`，格式 `主.次.修`；updater 用數字比大小，只有遠端比較大才提示；遠端版本用 GitHub API 讀。
@@ -85,6 +88,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 ## 測試
 - 回歸：把幾場比賽和 db 放到暫存資料夾，`BBO_DATA=暫存 python engine/reprocess.py bbo_xxx`，跟上一版比對（pitches.csv、all_pitches.csv 要一樣或只多修正）。
 - 程式在 Linux 也能 import／跑 reprocess、HUD；擷取視窗只能在 Windows。
+- 版面：`python tools/dev/layout_check.py [截圖或資料夾] [--ui-scale N | --auto]`：先確認 1360 裁切位置跟舊做法一樣，再列出每張截圖讀到的記分板、字卡、面板、隊伍欄、TAB。
 - 待做：repo 內放一小組測試截圖＋預期結果，GitHub Actions 每次 push／PR 自動跑（`docs/分工看板.md` P1-6、P2-5）。
 
 ## 待做

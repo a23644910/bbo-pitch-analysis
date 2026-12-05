@@ -60,16 +60,17 @@ def _ncc(a, b):
     return float((a * b).sum() / d) if d > 0 else 0.0
 
 
-def _best(v, group, min_score):
+def _best(v, group, min_score, skip=0):
     best = (None, -1.0)
     for lab, t in _templates().get(group, []):
-        s = _ncc(v, t)
+        s = _ncc(v[skip:], t[skip:])
         if s > best[1]:
             best = (lab, s)
     return best[0] if best[1] >= min_score else None
 
 
 INN_SKIP = 6
+WX_SKIP = 12   # 天氣圖示上面 12 行（記分板 y<26，跟局數 INN_SKIP 一樣避開）不比：樣板是筆電截的，上面混到效能監控字（桌機沒有那些字，整張比只有 0.59）
 
 
 def _best_masked(v, group, min_score):
@@ -389,7 +390,7 @@ def read_scoreboard(sb_img, _compact_try=True):
     out['score_away'] = _read_score(_sub(im, 's_away'))
     out['score_home'] = _read_score(_sub(im, 's_home'))
     gx = cv2.cvtColor(_sub(im, 'wx'), cv2.COLOR_BGR2GRAY).astype(np.float32)
-    out['weather'] = _best(gx, 'wx', 0.6)
+    out['weather'] = _best(gx, 'wx', 0.6, WX_SKIP)
     wd = arrow_dir(_sub(im, 'warrow'))
     out['wind_dir'] = wd
     sp = _best(_white(_sub(im, 'wspd')), 'wspd', 0.7)

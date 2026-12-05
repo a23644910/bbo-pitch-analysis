@@ -2,7 +2,8 @@
 """
 字卡讀取：STRIKE／BALL、球種、球速，以及結果標記（◎／⊗）位置。
 輸入：好球帶區域截圖（基準 1920x1080 的 (580,520)-(1320,1080)）。
-      樣板是在 1360x768 遊戲畫面做的；其他大小會先縮放到同比例。
+      樣板是在 1360x768 遊戲畫面做的。字卡是 UI，固定像素大小：不管遊戲解析度都不縮放，
+      只有影片（實況放大縮小過）才用 ui_scale 縮回原尺寸。
 2026-12-03 用第二次實測 146 顆字卡做樣板。
 內建樣板 card_templates.npz（跟著程式更新）＋ data\\learned\\card_names.npz（使用者電腦上新加的）。
 """
@@ -10,6 +11,8 @@ import os
 import re
 import cv2
 import numpy as np
+
+from bbo_core import ui_box
 
 NATIVE_W = 1360  # 樣板對應的遊戲畫面寬
 
@@ -221,17 +224,18 @@ def find_header(gray):
 MARK_OFFSET = {'STRIKE': (-17, -9), 'BALL': (-25, -32)}  # 標記中心相對標題左上（1360 畫面）
 
 
-def read_card(zone_img):
-    """zone_img：好球帶區域（任何大小，會換算成 1360 比例）。
+def read_card(zone_img, ui_scale=1.0):
+    """zone_img：好球帶附近的畫面（任何大小）。字卡是 UI，固定像素大小，跟遊戲解析度無關：
+    ui_scale＝UI 在這張畫面上的放大倍率（即時遊戲永遠是 1；影片＝記分板框寬 ÷ 331），會先縮回原尺寸。
+    （2026-12-05 以前是照區域寬度縮成 1360 比例，1920 的遊戲畫面字卡會被縮成 0.7 倍而讀不到。）
     回傳 dict(result, pitch, speed, header_xy, mark_xy, mark_found) 或 None；座標是換算前的 zone_img 座標。"""
     h0, w0 = zone_img.shape[:2]
     scale = 1.0
     img = zone_img
-    # 好球帶區域在 1360 畫面時寬約 524
-    target_w = int(round((1320 - 580) / 1920 * NATIVE_W))
-    if abs(w0 - target_w) > 3:
-        scale = target_w / w0
-        img = cv2.resize(zone_img, (target_w, int(round(h0 * scale))), interpolation=cv2.INTER_AREA)
+    if ui_scale and abs(ui_scale - 1.0) > 0.01:
+        scale = 1.0 / ui_scale
+        img = cv2.resize(zone_img, (int(round(w0 * scale)), int(round(h0 * scale))),
+                         interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     f = find_header(g)
     if f is None:
@@ -262,18 +266,36 @@ def read_card(zone_img):
                                               int((x + w + 40) * inv), int((y + 80) * inv))}
 
 
-def is_tab_screen(frame):
-    """整個遊戲畫面：TAB 畫面上方會出現「TEAM 1 2 3 …」的大記分板"""
+TAB_BOX = (334, 20, 436, 58)   # 1360×768 上「TEAM」字的位置
+_tab_anchor = None             # 上次在哪個對齊方式找到（UI 固定像素，但 TAB 大記分板貼左邊還是置中，1920 還沒驗證）
+
+
+def is_tab_screen(frame, ui_scale=1.0):
+    """整個遊戲畫面：TAB 畫面上方會出現「TEAM 1 2 3 …」的大記分板。
+    UI 固定像素：1360 畫面就是 TAB_BOX；其他解析度依序試「置中、貼左、貼右」，找到後記住。"""
+    global _tab_anchor
     tp = _templates()['tab']
     h, w = frame.shape[:2]
-    s = NATIVE_W / w
-    x1, y1, x2, y2 = int(334 / s), int(20 / s), int(436 / s), int(58 / s)
-    win = frame[y1:y2, x1:x2]
-    if win.size == 0:
-        return False
-    g = cv2.cvtColor(win, cv2.COLOR_BGR2GRAY)
-    if abs(s - 1.0) > 0.01:
-        g = cv2.resize(g, (int(g.shape[1] * s), int(g.shape[0] * s)), interpolation=cv2.INTER_AREA)
-    if g.shape[0] < tp.shape[0] or g.shape[1] < tp.shape[1]:
-        return False
-    return float(cv2.matchTemplate(g, tp, cv2.TM_CCOEFF_NORMED).max()) > 0.7
+    s = ui_scale or 1.0
+    order = ['tc', 'tl', 'tr']
+    if _tab_anchor in order:
+        order.remove(_tab_anchor)
+        order.insert(0, _tab_anchor)
+    seen = set()
+    for anc in order:
+        x1, y1, x2, y2 = ui_box(TAB_BOX, anc, w, h, s)
+        if (x1, y1) in seen:
+            continue
+        seen.add((x1, y1))
+        win = frame[y1:y2, x1:x2]
+        if win.size == 0:
+            continue
+        g = cv2.cvtColor(win, cv2.COLOR_BGR2GRAY)
+        if abs(s - 1.0) > 0.01:
+            g = cv2.resize(g, (int(round(g.shape[1] / s)), int(round(g.shape[0] / s))), interpolation=cv2.INTER_AREA)
+        if g.shape[0] < tp.shape[0] or g.shape[1] < tp.shape[1]:
+            continue
+        if float(cv2.matchTemplate(g, tp, cv2.TM_CCOEFF_NORMED).max()) > 0.7:
+            _tab_anchor = anc
+            return True
+    return False

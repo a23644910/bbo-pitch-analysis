@@ -19,8 +19,8 @@ import numpy as np
 import cv2
 
 # ---------------------------------------------------------------
-# 區域設定：以「遊戲畫面 1920x1080」為基準，實際會依遊戲視窗大小等比例縮放
-# (x1, y1, x2, y2)。2026-12-03 用 1360x768 視窗的實測畫面校正過。
+# 區域設定：以「遊戲畫面 1920x1080」為基準 (x1, y1, x2, y2)。2026-12-03 用 1360x768 視窗的實測畫面校正過。
+# 實際位置用 layout()：zone、marker（3D 畫面）照比例；scoreboard、lights、players（UI）固定像素貼角落。
 # ---------------------------------------------------------------
 BASE_W, BASE_H = 1920, 1080
 REGIONS = {
@@ -447,12 +447,67 @@ def beep(kind="ok"):
 
 
 def scale_regions(w, h):
+    """全部照比例換算（舊做法；現在只用在 3D 畫面的區域）"""
     sx, sy = w / BASE_W, h / BASE_H
     out = {}
     for k, (x1, y1, x2, y2) in REGIONS.items():
         out[k] = (int(round(x1 * sx)), int(round(y1 * sy)),
                   int(round(x2 * sx)), int(round(y2 * sy)))
     return out
+
+
+# ---------------------------------------------------------------
+# 版面：UI 固定像素、3D 畫面照比例（2026-12-05）
+#   遊戲 UI（記分板、燈號、右下面板、字卡、隊伍欄、TAB）是固定像素大小，貼著畫面角落畫，
+#   不管遊戲開 1360×768 還是 1920×1080 都一樣大（記分板框寬都是 331 px）。
+#   3D 畫面（球場、好球帶、◎、打者）才會照解析度放大縮小。
+#   樣板都在筆電 1360×768 做 → UI 區域用 1360 的位置，換算成「離哪個角多遠」。
+#   ui_scale：UI 在這張畫面上的放大倍率。即時遊戲永遠是 1（不管解析度）；
+#   影片＝記分板框寬 ÷ 331（實況放大縮小過）。
+# ---------------------------------------------------------------
+NATIVE_W, NATIVE_H = 1360, 768
+UI_ANCHOR = {"scoreboard": "tr", "lights": "tr", "players": "br"}   # t/b＝上/下、l/r＝左/右
+
+
+def native_box(box, base=(BASE_W, BASE_H)):
+    """基準座標的區域 → 1360×768 原尺寸上的位置（跟 scale_regions(1360, 768) 一樣的四捨五入）"""
+    sx, sy = NATIVE_W / base[0], NATIVE_H / base[1]
+    x1, y1, x2, y2 = box
+    return (int(round(x1 * sx)), int(round(y1 * sy)), int(round(x2 * sx)), int(round(y2 * sy)))
+
+
+def ui_box(nbox, anchor, w, h, ui_scale=1.0):
+    """1360×768 原尺寸上的 UI 區域 → 這張畫面上的位置（貼著 anchor 那個角，乘 ui_scale）"""
+    s = ui_scale
+    x1, y1, x2, y2 = nbox
+    if anchor[1] == "r":
+        X1, X2 = w - (NATIVE_W - x1) * s, w - (NATIVE_W - x2) * s
+    elif anchor[1] == "c":
+        X1, X2 = w / 2 - (NATIVE_W / 2 - x1) * s, w / 2 - (NATIVE_W / 2 - x2) * s
+    else:
+        X1, X2 = x1 * s, x2 * s
+    if anchor[0] == "b":
+        Y1, Y2 = h - (NATIVE_H - y1) * s, h - (NATIVE_H - y2) * s
+    else:
+        Y1, Y2 = y1 * s, y2 * s
+    cx = lambda v: min(max(int(round(v)), 0), w)
+    cy = lambda v: min(max(int(round(v)), 0), h)
+    return (cx(X1), cy(Y1), cx(X2), cy(Y2))
+
+
+def layout(w, h, ui_scale=1.0):
+    """這張畫面上各區域的位置：3D（zone、marker）照比例；UI（scoreboard、lights、players）固定像素貼角落。
+    1360×768、ui_scale=1 時跟以前的 scale_regions 完全一樣。"""
+    out = scale_regions(w, h)
+    for k, anchor in UI_ANCHOR.items():
+        out[k] = ui_box(native_box(REGIONS[k]), anchor, w, h, ui_scale)
+    return out
+
+
+def light_min_pixels(ui_scale=1.0):
+    """燈號變化門檻：燈是 UI，大小只跟 ui_scale 有關（1360 時跟以前一樣是 12）"""
+    area = (NATIVE_W * NATIVE_H) / (BASE_W * BASE_H) * ui_scale * ui_scale
+    return max(8, int(LIGHT_MIN_PIXELS * area))
 
 
 def crop(img, r):

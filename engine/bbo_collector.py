@@ -36,10 +36,10 @@ import time
 import cv2
 import numpy as np
 
-from bbo_core import (BASE_W, BASE_H, REGIONS, CONFIRM, LIGHT_MIN_PIXELS, IS_WIN,
+from bbo_core import (BASE_W, BASE_H, REGIONS, CONFIRM, IS_WIN,
                       GameSource, ScreenSource, Writer, ChangeDetector, MarkDetector, Hotkeys,
                       color_mask, find_rings, set_dpi_aware, lower_priority, beep,
-                      scale_regions, crop, half, zip_dir)
+                      layout, light_min_pixels, crop, half, zip_dir)
 from sbreader import read_scoreboard
 from cardreader import read_card, is_tab_screen, set_new_names_path
 from report import make_report
@@ -165,6 +165,7 @@ class PitchTracker:
         self.tf = open(os.path.join(out_dir, 'tracks.jsonl'), 'a', encoding='utf-8')   # 每球藍圈的移動路線
         self.prev_card = None   # (時間, 結果, 球種, 球速)：同一張字卡換鏡頭後又出現，不重複記
         self.duplicates = 0
+        self.ui_scale = 1.0     # UI 放大倍率（即時遊戲＝1；影片由來源決定）
 
     def start(self, now, sb_state, sb_time, tab, pid=None, team=None, names=None, pre=None):
         if self.active is not None:
@@ -207,7 +208,7 @@ class PitchTracker:
             a['pid'] = self.ptrack.current
         if now - a['t0'] >= CARD_START and (a['card'] is None or a['card']['pitch'] is None or a['card']['speed'] is None):
             z = crop(frame, regions['zone'])
-            c = read_card(z)
+            c = read_card(z, self.ui_scale)
             if c is not None:
                 better = a['card'] is None or (c['pitch'] is not None) + (c['speed'] is not None) > \
                     (a['card']['pitch'] is not None) + (a['card']['speed'] is not None)
@@ -368,6 +369,10 @@ def run(args, source, hotkeys=None):
     regions = frame_size = None
     light_det = mark_det = None
     ring_scale = 1.0
+    # UI 放大倍率：即時遊戲不管解析度都是 1（UI 固定像素）；影片來源自己帶 ui_scale（記分板框寬 ÷ 331）
+    ui_scale = float(getattr(source, "ui_scale", 1.0) or 1.0)
+    tracker.ui_scale = ui_scale
+    team_tracker.ui_scale = ui_scale
     sb_state, sb_time, last_sb_read = None, None, 0.0
     tab_on = False
     c_idx = tab_idx = man_idx = per_idx = 0
@@ -422,15 +427,14 @@ def run(args, source, hotkeys=None):
             h, w = frame.shape[:2]
             if frame_size != (w, h):
                 frame_size = (w, h)
-                regions = scale_regions(w, h)
-                area = (w * h) / (BASE_W * BASE_H)
-                light_det = ChangeDetector(max(8, int(LIGHT_MIN_PIXELS * area)))
+                regions = layout(w, h, ui_scale)
+                light_det = ChangeDetector(light_min_pixels(ui_scale))
                 mark_det = MarkDetector(3)
                 ring_scale = w / BASE_W
-                print(f"[紀錄] 遊戲畫面 {w}x{h}")
+                print(f"[紀錄] 遊戲畫面 {w}x{h}（UI 倍率 {ui_scale:g}）")
 
             # ---- TAB（看畫面）
-            tab_now = is_tab_screen(frame)
+            tab_now = is_tab_screen(frame, ui_scale)
             if tab_now and not tab_on:
                 tab_idx += 1
                 writer.put(os.path.join(out_dir, "tab", f"tab{tab_idx:04d}.png"), frame.copy())
@@ -539,6 +543,7 @@ def run(args, source, hotkeys=None):
             "version": VERSION, "source": getattr(source, "name", "?"),
             "window_title": getattr(source, "title", None), "frame_size": frame_size,
             "regions_base_1920x1080": REGIONS, "zone_box_base": ZONE_BOX,
+            "ui_scale": ui_scale, "regions_used": regions,
             "fps_target": args.fps, "fps_actual": round(loops / elapsed, 2) if elapsed > 0 else 0,
             "minutes": round(elapsed / 60, 2), "pitches": tracker.idx, "by_result": tracker.count_by_kind, "duplicates_skipped": tracker.duplicates,
             "count_events": c_idx, "tab": tab_idx, "manual": man_idx,
