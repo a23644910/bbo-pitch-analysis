@@ -21,7 +21,7 @@ Claude（Claude Code）、Gemini（Antigravity）、Jules 都讀這份。這份�
 
 - claude.ai「BBO」專案裡也有這些文件的副本，內容不同時以 GitHub 為準。
 - v2 每次實測的詳細紀錄在 claude.ai 專案「BBO分析系統v2規劃」，重點已整理在這份下面幾節。
-- 這是**公開** repo：不放 API 金鑰、密碼、使用者個人資料。金鑰放 `local_settings.json`（git 不追蹤）或環境變數。
+- 這是**公開** repo：不放 API 金鑰、密碼、使用者個人資料。Gemini API 金鑰放 Windows 使用者環境變數 `BBO_GEMINI_API_KEY`（故意不用 `GEMINI_API_KEY`，免得其他工具改用 API 計費）。
 
 ## 分工（詳見 `docs/架構.md`）
 - **Claude**：架構、核心辨識引擎（engine/）、審 PR、分析賽後報告、維護 `docs/`。
