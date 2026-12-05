@@ -48,6 +48,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
   - 1v1 記分板雙方 ID（`sbnames.py`）：玩家 S0001…（db/players1v1）。1v1 和 2v2 字的大小不同，同一人目前是不同編號。
   - 打者左右打（`stance.py`，頭盔在好球帶左＝右打）。
   - 開著連打好幾場：GameSplitter（0-0-0、總分變少或回到 1 上 0:0）。
+  - 狀態列每 15 秒印「抓圖 ms、處理 ms」（平均）；meta.json 有 grab_ms_avg、proc_ms_avg、capture_size、ui_fix。
   - 結束（關遊戲 15 秒／F10／手機按更新）：fill_multi、電腦場不進資料庫、寫 report.html、db/report.html、zip。
 - `engine/hud_server.py`＋`hud_live.html`：0.0.0.0:8765，/state 每秒輪詢（沒變只回版本號）、/update、POST /update/apply。
 - `engine/reprocess.py`：用存下來的截圖重新整理一場。v0.6.2 以後：即時記的誰投／誰打／投手卡有值就保留，只補空白。
@@ -56,6 +57,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 - 遊戲 UI 是**固定像素大小**，不跟解析度等比例縮放。樣板都在 1360×768 原尺寸做（使用者筆電全螢幕 1360×768）。直播／1920 截圖縮下來的位置是錯的。記分板框寬固定 331 px。
   - v2.0.4 起程式照這個讀：`bbo_core.layout(w, h, ui_scale)`——UI（記分板、燈號、右下面板）貼角落、原像素裁；字卡 `read_card(z, ui_scale)` 不縮放；隊伍欄左貼左上、右貼右上；TAB「TEAM」字試置中／貼左／貼右。3D（好球帶、◎、打者）照比例。即時遊戲 ui_scale 永遠是 1（筆電 1360、桌機 1920 都一樣），1360 的裁切位置跟以前逐格相同。
   - 讀影片：ui_scale ＝ 框寬 ÷ 331（`docs/架構.md` 3.2）。檢查工具：`python tools/dev/layout_check.py 截圖資料夾`。
+  - **Windows 顯示縮放**：遊戲不支援高 DPI，桌機螢幕縮放 175% 時「視窗模式」的遊戲被放大成 3360×1890（UI 也是 1.75 倍、字變糊、每次截圖 3 倍資料）。v2.0.5 起每秒用記分板 B、O 字試倍率（`detect_ui_scale`＋`sbreader.bo_match`，1 倍對得上就用 1），對上就照那個倍率讀，存檔在背景縮回原尺寸。糊掉的球速小字還是可能讀不到 → 建議遊戲用全螢幕 1920×1080。不要每張畫面整張縮回去（3360→1920 一張 45 ms）。
 - 視野設定（使用者用「寬的視野」，很多實況主用一般視野）只影響 3D 畫面（球場、球、好球帶位置大小），UI 不變 → 落點用相對好球帶座標（`zone_u`、`zone_v`），軌跡要分視野。
 - 字也是固定像素畫的：認對的相似度都 ≥0.95。球種門檻 0.88，不夠像就叫「新球種N」（db/new_pitch_names.npz），不要硬套（KJ曲球 曾被認成 S-曲球 0.78）。
 - 球種名常是「選手縮寫＋球種」：DW＝崔東原、KJ＝曹圭帝、HH＝韓賢熙、CMW＝王鏡銘、PN＝尼克羅、JF＝J.費南德茲、GC＝G.科爾、巨怪＝巨怪強森、查克火球＝Z.布里頓。
@@ -76,7 +78,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 - 環境變數 `BBO_DATA` 可以指定別的資料夾（測試用，這時不看 local_settings.json）。
 - 兩台電腦共用（v2.0.3）：`4_資料放雲端.bat` → `engine/cloud_setup.py`，db、learned 放 Google 雲端硬碟「我的雲端硬碟\BBO投球分析」，設定寫在 `local_settings.json`。captures 留本機。每次寫資料庫都更新 `db/last_writer.json`。
 - 筆電：程式在 `Downloads\bbo-pitch-analysis-main\bbo-pitch-analysis-main`，資料庫 `G:\我的雲端硬碟\BBO投球分析\db`，遊戲全螢幕 1360×768。
-- 桌機：程式在 `Desktop\bbo-pitch-analysis-main`，雲端硬碟是 **I:**（`I:\我的雲端硬碟\BBO投球分析`），遊戲 1920×1080、寬的視野；也是直播用的電腦。
+- 桌機：程式在桌面（12/5 重新下載後在 `bbo-pitch-analysis-main (1)\bbo-pitch-analysis-main`），雲端硬碟是 **I:**（`I:\我的雲端硬碟\BBO投球分析`），遊戲 1920×1080、寬的視野；也是直播用的電腦。螢幕縮放 175%，遊戲開視窗模式時被放大成 3360×1890（見上面「Windows 顯示縮放」）。
 - 改 SQLite 時注意：雲端同步＋資料庫鎖檔 → 同一時間只能一台寫。
 - 影片素材：`我的雲端硬碟\BBO投球分析\影片素材\`（candidates.csv、samples\、摘要.md）。（桌機上是 `I:\我的雲端硬碟\BBO投球分析\影片素材`）
 

@@ -39,8 +39,8 @@ import numpy as np
 from bbo_core import (BASE_W, BASE_H, REGIONS, CONFIRM, IS_WIN,
                       GameSource, ScreenSource, Writer, ChangeDetector, MarkDetector, Hotkeys,
                       color_mask, find_rings, set_dpi_aware, lower_priority, beep,
-                      layout, light_min_pixels, crop, half, zip_dir)
-from sbreader import read_scoreboard
+                      layout, light_min_pixels, detect_ui_scale, crop, zip_dir)
+from sbreader import read_scoreboard, bo_match
 from cardreader import read_card, is_tab_screen, set_new_names_path
 from report import make_report
 from pitcherdb import PitcherDB, PitcherTracker, split_games, cpu_players, is_cpu_game
@@ -166,6 +166,7 @@ class PitchTracker:
         self.prev_card = None   # (時間, 結果, 球種, 球速)：同一張字卡換鏡頭後又出現，不重複記
         self.duplicates = 0
         self.ui_scale = 1.0     # UI 放大倍率（即時遊戲＝1；影片由來源決定）
+        self.save_scale = 1.0   # 存圖前縮放（Windows 放大過的畫面存回原本大小）
 
     def start(self, now, sb_state, sb_time, tab, pid=None, team=None, names=None, pre=None):
         if self.active is not None:
@@ -310,7 +311,7 @@ class PitchTracker:
         except (OSError, ValueError):
             pass
         for j, (t, img) in enumerate(a.get('diag_frames', [])):
-            self.writer.put(os.path.join(self.out_dir, 'traj', f'p{self.idx:04d}_{j:02d}.jpg'), img, 75)
+            self.writer.put(os.path.join(self.out_dir, 'traj', f'p{self.idx:04d}_{j:02d}.jpg'), img, 75, scale=self.save_scale)
         self.csv.writerow(row)
         self.f.flush()
         self.rows.append(row)
@@ -319,9 +320,9 @@ class PitchTracker:
             x1, y1, x2, y2 = c['card_box']
             card_img = a['card_zone'][y1:y2, x1:x2]
             if self.save_images and card_img.size:
-                self.writer.put(os.path.join(self.out_dir, 'pitches', f'p{self.idx:04d}_card.png'), card_img.copy())
+                self.writer.put(os.path.join(self.out_dir, 'pitches', f'p{self.idx:04d}_card.png'), card_img.copy(), scale=self.save_scale)
             if (c['pitch'] is None or c['speed'] is None or str(c['pitch']).startswith('新球種')) and card_img.size:
-                self.writer.put(os.path.join(self.out_dir, 'unknown', f'p{self.idx:04d}_card.png'), card_img.copy())
+                self.writer.put(os.path.join(self.out_dir, 'unknown', f'p{self.idx:04d}_card.png'), card_img.copy(), scale=self.save_scale)
 
     def close(self):
         if self.active is not None:
@@ -373,6 +374,15 @@ def run(args, source, hotkeys=None):
     ui_scale = float(getattr(source, "ui_scale", 1.0) or 1.0)
     tracker.ui_scale = ui_scale
     team_tracker.ui_scale = ui_scale
+    # 即時遊戲：遊戲不支援高 DPI 時，Windows 顯示縮放會把整個畫面放大（175% → 1920×1080 變 3360×1890）。
+    # 看記分板對得上哪個倍率，對上了就把每張畫面縮回遊戲原本的大小，後面照 1 倍處理（又省效能）。
+    auto_cal = not hasattr(source, "ui_scale")
+    ui_fix = None
+    cal_size, cal_done, cal_last = None, False, 0.0
+    t_grab = t_proc = 0.0      # 這段時間抓圖、處理花的秒數（狀態列顯示平均）
+    n_timed = 0
+    tot_grab = tot_proc = 0.0
+    tot_n = 0
     sb_state, sb_time, last_sb_read = None, None, 0.0
     tab_on = False
     c_idx = tab_idx = man_idx = per_idx = 0
@@ -407,7 +417,9 @@ def run(args, source, hotkeys=None):
             if hud is not None and hud.restart_requested:
                 print("[更新] 新版已下載，先把這次的紀錄收尾，再自動重開")
                 break
+            tg = time.perf_counter()
             frame = source.grab()
+            grab_dt = time.perf_counter() - tg
             now = time.time()
             if frame is None:
                 # 只有視窗真的不見了才算關遊戲；最小化不算
@@ -424,10 +436,34 @@ def run(args, source, hotkeys=None):
             gone_since = None
             loops += 1
 
+            if auto_cal:
+                raw_h, raw_w = frame.shape[:2]
+                if cal_size != (raw_w, raw_h):
+                    cal_size, cal_done, ui_fix = (raw_w, raw_h), False, None
+                    ui_scale = 1.0
+                    tracker.ui_scale = team_tracker.ui_scale = ui_scale
+                if not cal_done and now - cal_last >= 1.0:
+                    cal_last = now
+                    s_det, s_score = detect_ui_scale(frame, bo_match, hints=(getattr(source, "dpi_scale", None),))
+                    if s_det is not None:
+                        cal_done = True
+                        if s_det > 1.05:
+                            ui_fix = s_det
+                            ui_scale = s_det
+                            tracker.ui_scale = team_tracker.ui_scale = ui_scale
+                            frame_size = None          # 區域、燈號門檻照新倍率重算
+                            lw, lh = int(round(raw_w / s_det)), int(round(raw_h / s_det))
+                            print(f"[畫面] 遊戲畫面被 Windows 放大 {s_det:g} 倍（{raw_w}x{raw_h}，遊戲本身是 {lw}x{lh}），改照 {s_det:g} 倍讀。")
+                            print("[畫面] 提醒：放大過的畫面字會糊（球速可能讀不到），截圖也比平常多 3 倍資料、比較吃效能；"
+                                  f"建議遊戲改「全螢幕 {lw}x{lh}」。")
+                        log("ui_scale", 0, now, f"{s_det:g} ({s_score:.2f})")
+
             h, w = frame.shape[:2]
             if frame_size != (w, h):
                 frame_size = (w, h)
                 regions = layout(w, h, ui_scale)
+                save_scale = 1.0 / ui_scale     # 存檔一律存回遊戲原本的大小（重新整理、樣板都用原尺寸）
+                tracker.save_scale = save_scale
                 light_det = ChangeDetector(light_min_pixels(ui_scale))
                 mark_det = MarkDetector(3)
                 ring_scale = w / BASE_W
@@ -437,7 +473,7 @@ def run(args, source, hotkeys=None):
             tab_now = is_tab_screen(frame, ui_scale)
             if tab_now and not tab_on:
                 tab_idx += 1
-                writer.put(os.path.join(out_dir, "tab", f"tab{tab_idx:04d}.png"), frame.copy())
+                writer.put(os.path.join(out_dir, "tab", f"tab{tab_idx:04d}.png"), frame.copy(), scale=save_scale)
                 log("tab", tab_idx, now)
             tab_on = tab_now
 
@@ -465,7 +501,7 @@ def run(args, source, hotkeys=None):
                     pre = os.path.join(out_dir, "count", f"c{c_idx:04d}")
                     writer.put(pre + "_sb.png", sb_crop.copy())
                     writer.put(pre + "_players.png", crop(frame, regions["players"]).copy())
-                    writer.put(pre + "_full.jpg", frame.copy(), 75)
+                    writer.put(pre + "_full.jpg", frame.copy(), 75, scale=save_scale)
                 st = sb_state or {}
                 log("count", c_idx, now, f"{st.get('inning')}{st.get('half')} B{st.get('balls')}S{st.get('strikes')}O{st.get('outs')}")
 
@@ -501,23 +537,26 @@ def run(args, source, hotkeys=None):
             if hotkeys is not None and hotkeys.manual:
                 hotkeys.manual = False
                 man_idx += 1
-                writer.put(os.path.join(out_dir, "manual", f"m{man_idx:04d}.png"), frame.copy())
+                writer.put(os.path.join(out_dir, "manual", f"m{man_idx:04d}.png"), frame.copy(), scale=save_scale)
                 log("manual", man_idx, now)
                 beep("ok")
 
             if not args.lite and args.periodic > 0 and now - last_periodic >= args.periodic:
                 last_periodic = now
                 per_idx += 1
-                writer.put(os.path.join(out_dir, "periodic", f"p{per_idx:04d}.jpg"), half(frame), 70)
+                writer.put(os.path.join(out_dir, "periodic", f"p{per_idx:04d}.jpg"), frame, 70, scale=0.5 * save_scale)
 
             if now - last_status >= 15:
                 elapsed = now - start
                 k = tracker.count_by_kind
                 st = sb_state or {}
+                tm_txt = f"｜抓圖 {t_grab / n_timed * 1000:.0f} ms、處理 {t_proc / n_timed * 1000:.0f} ms" if n_timed else ""
                 print(f"[狀態] {elapsed / 60:5.1f} 分｜{st.get('inning', '?')}{st.get('half', '')}｜"
                       f"記錄 {tracker.idx} 球（好 {k['STRIKE']} 壞 {k['BALL']} 擊 {k['CONTACT']}）｜TAB {tab_idx}｜"
-                      f"{writer.bytes / 1048576:5.1f} MB｜{loops / elapsed:4.1f} 次/秒")
+                      f"{writer.bytes / 1048576:5.1f} MB｜{loops / elapsed:4.1f} 次/秒{tm_txt}")
                 last_status = now
+                t_grab = t_proc = 0.0
+                n_timed = 0
             if writer.full:
                 print("[紀錄] 到達容量上限，之後只記錄不存圖")
                 args.lite = True
@@ -528,6 +567,12 @@ def run(args, source, hotkeys=None):
                 break
 
             dt = time.perf_counter() - t0
+            t_grab += grab_dt
+            t_proc += max(0.0, dt - grab_dt)
+            n_timed += 1
+            tot_grab += grab_dt
+            tot_proc += max(0.0, dt - grab_dt)
+            tot_n += 1
             act = tracker.active
             p_now = (1.0 / BURST_FPS) if act is not None and now - act['t0'] <= BURST_SEC else period   # 球在飛：讀快一點
             if dt < p_now:
@@ -544,6 +589,9 @@ def run(args, source, hotkeys=None):
             "window_title": getattr(source, "title", None), "frame_size": frame_size,
             "regions_base_1920x1080": REGIONS, "zone_box_base": ZONE_BOX,
             "ui_scale": ui_scale, "regions_used": regions,
+            "capture_size": cal_size, "ui_fix": ui_fix,
+            "grab_ms_avg": round(tot_grab / tot_n * 1000, 1) if tot_n else None,
+            "proc_ms_avg": round(tot_proc / tot_n * 1000, 1) if tot_n else None,
             "fps_target": args.fps, "fps_actual": round(loops / elapsed, 2) if elapsed > 0 else 0,
             "minutes": round(elapsed / 60, 2), "pitches": tracker.idx, "by_result": tracker.count_by_kind, "duplicates_skipped": tracker.duplicates,
             "count_events": c_idx, "tab": tab_idx, "manual": man_idx,

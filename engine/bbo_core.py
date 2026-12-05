@@ -145,6 +145,7 @@ class GameSource:
         self.rect = None
         self._last_lookup = 0.0
         self._warned = False
+        self.dpi_scale = None
         self.lookup(force=True)
 
     def lookup(self, force=False):
@@ -166,7 +167,9 @@ class GameSource:
         c = pick_game_window(self.keyword)
         if c:
             self.hwnd, self.title, self.rect = c
-            print(f"[視窗] 找到「{self.title}」：遊戲畫面 {self.rect[2]}x{self.rect[3]}，位置 ({self.rect[0]},{self.rect[1]})")
+            self.dpi_scale = window_dpi_scale(self.hwnd)
+            extra = f"（Windows 顯示縮放 {self.dpi_scale:g} 倍）" if self.dpi_scale and abs(self.dpi_scale - 1) > 0.01 else ""
+            print(f"[視窗] 找到「{self.title}」：遊戲畫面 {self.rect[2]}x{self.rect[3]}，位置 ({self.rect[0]},{self.rect[1]}){extra}")
             self._warned = False
         else:
             self.hwnd = None
@@ -235,12 +238,13 @@ class Writer(threading.Thread):
     def full(self):
         return self.bytes >= self.max_bytes
 
-    def put(self, path, img, quality=92):
+    def put(self, path, img, quality=92, scale=None):
+        """scale：存之前先縮放（在背景執行緒做，不拖慢主迴圈）。例如 Windows 放大 1.75 倍的畫面存回原本大小。"""
         if self.full:
             self.dropped += 1
             return False
         try:
-            self.q.put_nowait((path, img, quality))
+            self.q.put_nowait((path, img, quality, scale))
             return True
         except queue.Full:
             self.dropped += 1
@@ -251,8 +255,11 @@ class Writer(threading.Thread):
             item = self.q.get()
             if item is None:
                 break
-            path, img, quality = item
+            path, img, quality, scale = item
             ext = os.path.splitext(path)[1].lower()
+            if scale and abs(scale - 1.0) > 0.01:
+                img = cv2.resize(img, (max(1, int(round(img.shape[1] * scale))), max(1, int(round(img.shape[0] * scale)))),
+                                 interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
             params = [cv2.IMWRITE_JPEG_QUALITY, int(quality)] if ext in (".jpg", ".jpeg") else []
             try:
                 ok, buf = cv2.imencode(ext, img, params)
@@ -502,6 +509,49 @@ def layout(w, h, ui_scale=1.0):
     for k, anchor in UI_ANCHOR.items():
         out[k] = ui_box(native_box(REGIONS[k]), anchor, w, h, ui_scale)
     return out
+
+
+UI_SCALES = (1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0)   # Windows 顯示縮放常見的倍率
+
+
+def detect_ui_scale(frame, score_fn, hints=(), min_score=0.8):
+    """看右上記分板在哪個倍率下對得上（score_fn＝sbreader.bo_match）。
+    遊戲不支援高 DPI 時，Windows 會把整個遊戲畫面放大（例如 175% → 1920×1080 變 3360×1890），UI 也跟著變大。
+    回傳 (倍率, 相似度)；記分板還沒出現（大廳）回傳 (None, 最高分)。1 倍對得上就直接用 1。"""
+    h, w = frame.shape[:2]
+    nb = native_box(REGIONS["scoreboard"])
+    best = (None, 0.0)
+    for s in [x for x in hints if x] + list(UI_SCALES):
+        x1, y1, x2, y2 = ui_box(nb, "tr", w, h, s)
+        c = frame[y1:y2, x1:x2]
+        if c.shape[0] < 20 or c.shape[1] < 80:
+            continue
+        sc = score_fn(c)
+        if abs(s - 1.0) < 1e-6 and sc >= min_score:
+            return 1.0, sc
+        if sc > best[1]:
+            best = (s, sc)
+    return best if best[1] >= min_score else (None, best[1])
+
+
+def window_dpi_scale(hwnd):
+    """Windows 顯示縮放把這個視窗放大幾倍（遊戲不支援高 DPI、螢幕設 175% → 1.75）。拿不到回傳 None。"""
+    if not IS_WIN or not hwnd:
+        return None
+    try:
+        user32.GetDpiForWindow.restype = ctypes.c_uint
+        user32.MonitorFromWindow.restype = ctypes.c_void_p
+        user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        wdpi = user32.GetDpiForWindow(hwnd)
+        mon = user32.MonitorFromWindow(hwnd, 2)
+        dx, dy = ctypes.c_uint(), ctypes.c_uint()
+        f = ctypes.windll.shcore.GetDpiForMonitor
+        f.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+        if not mon or wdpi <= 0 or f(mon, 0, ctypes.byref(dx), ctypes.byref(dy)) != 0:
+            return None
+        return round(dx.value / wdpi, 3)
+    except Exception:
+        return None
 
 
 def light_min_pixels(ui_scale=1.0):

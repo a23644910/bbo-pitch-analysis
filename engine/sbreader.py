@@ -414,3 +414,15 @@ def read_scoreboard(sb_img, _compact_try=True):
                         s2 = max(s2, r)
         out['me_row'] = 'away' if s1 > 0.7 and s1 > s2 else ('home' if s2 > 0.7 and s2 > s1 else None)
     return out
+
+
+def bo_match(sb_img):
+    """記分板「B、O」字樣跟樣板的相似度：拿來判斷 UI 倍率對不對（S 那行可能被監控字蓋住，不看）"""
+    im = sb_img
+    if im is None or im.size == 0:
+        return 0.0
+    if im.shape[1] != SB_W or im.shape[0] != SB_H:
+        im = cv2.resize(im, (SB_W, SB_H), interpolation=cv2.INTER_AREA)
+    ref = _templates()['sbo'][0][1]
+    g = cv2.cvtColor(_sub(im, 'sbo'), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return _ncc(g[BO_ROW:], ref[BO_ROW:])
