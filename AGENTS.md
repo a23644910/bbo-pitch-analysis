@@ -1,0 +1,90 @@
+# BBO 投球分析：所有 AI 共用的說明
+
+Claude（Claude Code）、Gemini（Antigravity）、Jules 都讀這份。這份＋`docs/` 就是大家共用的記憶，以 GitHub 上的版本為準。
+
+《全民打棒球2》懷舊服對戰分析：即時讀畫面逐球記錄，跨場累積「對手檔案」，手機 HUD 即時提示；之後也能讀錄影自己學習。
+使用者：KDBear（遊戲 ID）。常跟朋友打 2v2，分數高，常常配到**同一批黑卡課金大戶**（打者數值強、投手特殊姿勢＋特殊球種難打難選）。這套系統的目的就是打贏他們。
+
+## 跟使用者溝通
+- 一律用繁體中文。說「好球帶外」，不要只說「帶外」。
+- 先查程式、`docs/`、知識庫；查不到、而且真的重要，才問。一次只問一個問題。
+- 給具體建議，不要空泛。
+- 手機 HUD：每頁不能上下捲，左右滑換頁；第一頁放最直覺的圖（九宮格）。
+
+## 共用記憶（改東西前先讀相關的）
+| 檔案 | 內容 | 什麼時候要更新 |
+|---|---|---|
+| `docs/架構.md` | v3 自動學習系統架構、AI 分工、階段 | 架構或分工有變 |
+| `docs/分工看板.md` | 每件工作的負責人、狀態 | 開始或做完一件工作 |
+| `docs/決策紀錄.md` | 有日期的決定 | 跟使用者定案任何事 |
+| `docs/遊戲知識庫.md` | 遊戲規則、畫面、策略（每條標來源） | 學到新的遊戲知識 |
+
+- claude.ai「BBO」專案裡也有這些文件的副本，內容不同時以 GitHub 為準。
+- v2 每次實測的詳細紀錄在 claude.ai 專案「BBO分析系統v2規劃」，重點已整理在這份下面幾節。
+- 這是**公開** repo：不放 API 金鑰、密碼、使用者個人資料。金鑰放 `local_settings.json`（git 不追蹤）或環境變數。
+
+## 分工（詳見 `docs/架構.md`）
+- **Claude**：架構、核心辨識引擎（engine/）、審 PR、分析賽後報告、維護 `docs/`。
+- **Gemini／Antigravity**：使用者電腦上的工具和排程（影片下載、批次處理、每晚「報告 → GitHub issue」）、Gemini API 判讀程式。
+- **Jules**：GitHub issue 加上 `jules` 標籤的明確小修改，開 PR 給 Claude 審。
+- **使用者**：打比賽、回答報告裡的問題、同意合併。
+
+## 工作規則
+- 輕量化：即時收集器不能影響遊戲幀數（只截遊戲那塊、只看小區域）。
+- 不動 `data/`（使用者的紀錄）。測試一律 `BBO_DATA=暫存資料夾`。開發用 git clone 的資料夾，不要直接改使用者平常玩的安裝版。
+- 程式**不自己改自己的程式碼**。自動加樣板／標註可以，但要有信心門檻、可以回復、記在報告裡。
+- 改了讀取規則就跑回歸測試（見「測試」），結果寫進 PR。
+- 別人的實況影片：資料標 `source=video_other`，預設不算進 HUD 統計，只拿來練辨識。
+- 「預測壞球時鎖鍵盤」：不做（可能被當外掛封帳號、對真人不公平），等使用者決定。
+
+## 執行流程
+- `2_啟動.bat` → `.venv\Scripts\python.exe engine\bbo_collector.py`
+- `engine/bbo_collector.py` 主迴圈：找「全民打棒球」視窗、mss 截遊戲畫面（`bbo_core.py`），平常每秒 10 次；◎ 出現後 1.2 秒改每秒 30 次記藍圈路線（tracks.jsonl）。`run(args, source, hotkeys)` 吃任何有 `grab()` 的畫面來源（`tools/dev/replay_test.py` 用假時鐘重播）。
+  - 燈號（S/B/O 有顏色的像素）變了 → 讀記分板（`sbreader.py`）。
+  - ◎／⊗ 標記 → 找字卡（`cardreader.py`：STRIKE/BALL、球種、球速）。
+  - 右下面板名字條 → 投手卡 P0001…（`pitcherdb.py` PitcherTracker，白字形狀比對，不讀中文）。
+  - 2v2／3v3 左右隊伍欄（`teams.py`）：守備方投的人名字變黃、進攻方打的人「nP」標籤變黃；玩家 U0001…（db/players）。
+    位置→玩家不能永久記：新的一場 `TeamTracker.reset()`，比賽中每次讀面板都核對名字，連續 3 次對不上就重新認。
+  - 1v1 記分板雙方 ID（`sbnames.py`）：玩家 S0001…（db/players1v1）。1v1 和 2v2 字的大小不同，同一人目前是不同編號。
+  - 打者左右打（`stance.py`，頭盔在好球帶左＝右打）。
+  - 開著連打好幾場：GameSplitter（0-0-0、總分變少或回到 1 上 0:0）。
+  - 結束（關遊戲 15 秒／F10／手機按更新）：fill_multi、電腦場不進資料庫、寫 report.html、db/report.html、zip。
+- `engine/hud_server.py`＋`hud_live.html`：0.0.0.0:8765，/state 每秒輪詢（沒變只回版本號）、/update、POST /update/apply。
+- `engine/reprocess.py`：用存下來的截圖重新整理一場。v0.6.2 以後：即時記的誰投／誰打／投手卡有值就保留，只補空白。
+
+## 遊戲畫面的事實（踩過的坑）
+- 遊戲 UI 是**固定像素大小**，不跟解析度等比例縮放。樣板都在 1360×768 原尺寸做（使用者筆電全螢幕 1360×768）。直播／1920 截圖縮下來的位置是錯的。→ 讀影片要先做「版面校正」（`docs/架構.md` 3.2）。
+- 字也是固定像素畫的：認對的相似度都 ≥0.95。球種門檻 0.88，不夠像就叫「新球種N」（db/new_pitch_names.npz），不要硬套（KJ曲球 曾被認成 S-曲球 0.78）。
+- 球種名常是「選手縮寫＋球種」：DW＝崔東原、KJ＝曹圭帝、HH＝韓賢熙、CMW＝王鏡銘、PN＝尼克羅、JF＝J.費南德茲、GC＝G.科爾、巨怪＝巨怪強森、查克火球＝Z.布里頓。
+- 筆電左上有效能監控字（FPS／CPU）會蓋到記分板：局數比對不看最上面 6 行；1v1 名字範圍避開。
+- 2v2 記分板兩行寫 Away Team／Home Team（team_label，不是玩家）。換投手規則：**失分後才換玩家**；隊友會共用同一張投手卡。
+- 卡色看名字條顏色（`pitcherdb.bar_color`）：黑卡是深藍黑（V<100＝黑）；有的卡條有金色外框，不能取最上面幾行。橙卡 h 10～14。
+- 藍圈在球還在飛時就出現，不是最後落點；字卡約在藍圈後 0.8 秒出現；**被打到的球沒有字卡**；字卡分不出「看著進」和「揮空」。
+- 好球帶 (864,751)-(1057,901)（1920 基準）；球心超出 5% 內算擦邊、10% 以上才算追打。
+- 打擊時球被打出去（界內、界外）才看得到打者的框位置和大小（放框／縮框）。
+
+## 樣板
+- 內建樣板在 `engine/*.npz`（跟著程式更新）。使用者電腦上新加的球種樣板在 `data/learned/card_names.npz`（更新不會蓋掉），`cardreader` 兩邊合併讀。
+- 加球種：`python engine/add_name_samples.py 字卡圖.png=球種名`（預設存 learned；`--base` 加進內建樣板，發版用）。
+- 記分板數字：`sb_templates.npz`（score|d|…、inn|d|…）。
+
+## 資料（`engine/paths.py`）
+`data/`（git 不追蹤、更新不動）：`captures/bbo_日期_時間/`、`db/`（pitchers.json、players/、players1v1/、all_pitches.csv、new_pitch_names.npz、report.html）、`learned/`。
+- 環境變數 `BBO_DATA` 可以指定別的資料夾（測試用，這時不看 local_settings.json）。
+- 兩台電腦共用（v2.0.3）：`4_資料放雲端.bat` → `engine/cloud_setup.py`，db、learned 放 Google 雲端硬碟「我的雲端硬碟\BBO投球分析」，設定寫在 `local_settings.json`。captures 留本機。每次寫資料庫都更新 `db/last_writer.json`。
+- 筆電：程式在 `Downloads\bbo-pitch-analysis-main\bbo-pitch-analysis-main`，資料庫 `G:\我的雲端硬碟\BBO投球分析\db`。桌機還沒裝。
+- 改 SQLite 時注意：雲端同步＋資料庫鎖檔 → 同一時間只能一台寫。
+- 影片素材：`我的雲端硬碟\BBO投球分析\影片素材\`（candidates.csv、samples\）。
+
+## 版本與發佈
+- 版本號只寫在 `version.json`，格式 `主.次.修`；updater 用數字比大小，只有遠端比較大才提示；遠端版本用 GitHub API 讀。
+- 發新版：改程式 → `version.json` 的 version +1、notes 一句話 → commit、push 到 main（使用者朋友已不用，main 直接發）。只改 `docs/`、`AGENTS.md` 不用升版本。
+- 使用者端：手機 HUD「有新版」→ 更新（`tools/updater.py` 下載 main.zip、只換程式檔，不動 data/ 和 .venv/），收集器收尾後自動重開。
+
+## 測試
+- 回歸：把幾場比賽和 db 放到暫存資料夾，`BBO_DATA=暫存 python engine/reprocess.py bbo_xxx`，跟上一版比對（pitches.csv、all_pitches.csv 要一樣或只多修正）。
+- 程式在 Linux 也能 import／跑 reprocess、HUD；擷取視窗只能在 Windows。
+- 待做：repo 內放一小組測試截圖＋預期結果，讓 Jules 的雲端機器也能跑（`docs/分工看板.md` P1-6）。
+
+## 待做
+見 `docs/分工看板.md`（順序和負責人都在那裡）。
