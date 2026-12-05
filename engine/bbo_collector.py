@@ -167,6 +167,7 @@ class PitchTracker:
         self.duplicates = 0
         self.ui_scale = 1.0     # UI 放大倍率（即時遊戲＝1；影片由來源決定）
         self.save_scale = 1.0   # 存圖前縮放（Windows 放大過的畫面存回原本大小）
+        self.heavy = False      # 截圖很吃效能（Windows 放大過的大畫面）：少存研究用的軌跡圖、少看幾次左右打
 
     def start(self, now, sb_state, sb_time, tab, pid=None, team=None, names=None, pre=None):
         if self.active is not None:
@@ -175,7 +176,8 @@ class PitchTracker:
         self.active = {'t0': now, 'sb': dict(sb_state or {}), 'sb_age': (now - sb_time) if sb_time else None,
                        'card': None, 'card_zone': None, 'ring': None, 'ring_frame': None, 'tab': tab,
                        'pid': pid, 'team': team, 'names': dict(names or {}),
-                       'game_no': self.game_no, 'track': [], 'hands': [], 'diag': self.idx < DIAG_PITCHES and self.save_images, 'diag_n': 0}
+                       'game_no': self.game_no, 'track': [], 'hands': [],
+                       'diag': self.idx < DIAG_PITCHES and self.save_images and not self.heavy, 'diag_n': 0}
         # ◎ 出現前的畫面：打者還在打擊區站好 → 判斷左右打；前幾球存下來研究
         for t, fr in (pre or []):
             self._look(t, fr, pre=True)
@@ -184,7 +186,7 @@ class PitchTracker:
         a = self.active
         if a is None:
             return
-        if len(a['hands']) < 12:
+        if len(a['hands']) < (4 if self.heavy else 12):
             k, _ = batter_hand(frame)
             if k:
                 a['hands'].append(k)
@@ -366,7 +368,8 @@ def run(args, source, hotkeys=None):
             print(f"[手機] 手機提示啟動失敗：{e}（照常記錄）")
             hud = None
 
-    period = 1.0 / max(1.0, args.fps)
+    period = base_period = 1.0 / max(1.0, args.fps)
+    burst_fps = BURST_FPS
     regions = frame_size = None
     light_det = mark_det = None
     ring_scale = 1.0
@@ -442,6 +445,7 @@ def run(args, source, hotkeys=None):
                     cal_size, cal_done, ui_fix = (raw_w, raw_h), False, None
                     ui_scale = 1.0
                     tracker.ui_scale = team_tracker.ui_scale = ui_scale
+                    period, burst_fps, tracker.heavy = base_period, BURST_FPS, False
                 if not cal_done and now - cal_last >= 1.0:
                     cal_last = now
                     s_det, s_score = detect_ui_scale(frame, bo_match, hints=(getattr(source, "dpi_scale", None),))
@@ -452,10 +456,12 @@ def run(args, source, hotkeys=None):
                             ui_scale = s_det
                             tracker.ui_scale = team_tracker.ui_scale = ui_scale
                             frame_size = None          # 區域、燈號門檻照新倍率重算
+                            # 大畫面截一次很貴：平常每秒 5 次、球在飛每秒 15 次，研究用的軌跡圖先不存（2026-12-05 桌機掉幀）
+                            period, burst_fps, tracker.heavy = max(base_period, 0.2), 15, True
                             lw, lh = int(round(raw_w / s_det)), int(round(raw_h / s_det))
                             print(f"[畫面] 遊戲畫面被 Windows 放大 {s_det:g} 倍（{raw_w}x{raw_h}，遊戲本身是 {lw}x{lh}），改照 {s_det:g} 倍讀。")
-                            print("[畫面] 提醒：放大過的畫面字會糊（球速可能讀不到），截圖也比平常多 3 倍資料、比較吃效能；"
-                                  f"建議遊戲改「全螢幕 {lw}x{lh}」。")
+                            print("[畫面] 放大過的畫面字會糊（球速可能讀不到）、截圖多 3 倍資料 → 先降成平常每秒 5 次、球在飛每秒 15 次，"
+                                  "研究用軌跡圖不存。可以跑「5_擷取測試.bat」找更省的截圖方式。")
                         log("ui_scale", 0, now, f"{s_det:g} ({s_score:.2f})")
 
             h, w = frame.shape[:2]
@@ -574,7 +580,7 @@ def run(args, source, hotkeys=None):
             tot_proc += max(0.0, dt - grab_dt)
             tot_n += 1
             act = tracker.active
-            p_now = (1.0 / BURST_FPS) if act is not None and now - act['t0'] <= BURST_SEC else period   # 球在飛：讀快一點
+            p_now = (1.0 / burst_fps) if act is not None and now - act['t0'] <= BURST_SEC else period   # 球在飛：讀快一點
             if dt < p_now:
                 time.sleep(p_now - dt)
     except KeyboardInterrupt:

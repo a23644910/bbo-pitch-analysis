@@ -55,14 +55,24 @@ def read_panel(panel_img):
     im = panel_img
     if im is None or im.size == 0:
         return None
-    if im.shape[1] != PANEL_W or im.shape[0] != PANEL_H:
+    # 大小不是原尺寸＝Windows 放大過的畫面（字比較糊）：標題白字門檻放寬、模糊一下再比（12/5 桌機 1.75 倍：0.43 → 0.88）
+    scaled = im.shape[1] != PANEL_W or im.shape[0] != PANEL_H
+    if scaled:
         im = cv2.resize(im, (PANEL_W, PANEL_H), interpolation=cv2.INTER_AREA)
     hb = cv2.cvtColor(_crop(im, HDR_BOX), cv2.COLOR_BGR2HSV)
-    hw = ((hb[..., 2] > 170) & (hb[..., 1] < 70)).astype(np.float32)
     tpl = _hdr_tpl()
     # 只比標題白字（背景會跟著球場變，v0.4 第一版就是被背景騙了）
-    if tpl is None or hw.sum() < 50 or cv2.matchTemplate(hw, tpl, cv2.TM_CCOEFF_NORMED).max() < 0.8:
+    if tpl is None:
         return None
+    if scaled:
+        hw = ((hb[..., 2] > 130) & (hb[..., 1] < 110)).astype(np.float32)
+        if hw.sum() < 50 or cv2.matchTemplate(cv2.GaussianBlur(hw, (0, 0), 1), cv2.GaussianBlur(tpl, (0, 0), 1),
+                                              cv2.TM_CCOEFF_NORMED).max() < 0.8:
+            return None
+    else:
+        hw = ((hb[..., 2] > 170) & (hb[..., 1] < 70)).astype(np.float32)
+        if hw.sum() < 50 or cv2.matchTemplate(hw, tpl, cv2.TM_CCOEFF_NORMED).max() < 0.8:
+            return None
     x1, y1, x2, y2 = NAME_BOX
     P = PAD
     big = im[max(0, y1 - P):y2 + P, max(0, x1 - P):x2 + P]

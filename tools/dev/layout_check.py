@@ -4,7 +4,7 @@
 2. 給截圖（檔案或資料夾）：每張跑一次記分板、燈號、字卡、右下面板、2v2 隊伍欄、TAB，印出讀到什麼。
    用法：python tools/dev/layout_check.py 截圖資料夾 [--ui-scale 1.0]
    - 遊戲內截圖、桌機 1920×1080 截圖：ui_scale 都是 1（UI 固定像素）。
-   - 影片截圖：ui_scale ＝ 記分板框寬 ÷ 331；不給的話用 --auto 粗估（實驗性）。
+   - 影片截圖、Windows 放大過的畫面：ui_scale ＝ 記分板框寬 ÷ 331；--auto 用記分板 B、O 字試常見倍率。
    結果也寫成同資料夾的 layout_check.csv。
 """
 import argparse
@@ -37,16 +37,9 @@ def check_1360():
 
 
 def estimate_ui_scale(frame):
-    """實驗性：右上角找記分板深色框的寬度 ÷ 331"""
-    h, w = frame.shape[:2]
-    top = frame[:int(h * 0.12), int(w * 0.55):]
-    v = cv2.cvtColor(top, cv2.COLOR_BGR2HSV)[..., 2]
-    best = 0
-    for row in (v < 60):
-        xs = np.flatnonzero(row)
-        if len(xs) > 50:
-            best = max(best, xs[-1] - xs[0] + 1)
-    return round(best / SB_BOX_W, 3) if best else None
+    """用記分板 B、O 字試常見倍率（跟收集器同一套 detect_ui_scale）"""
+    s, _ = bc.detect_ui_scale(frame, sb.bo_match)
+    return s
 
 
 def imread(p):

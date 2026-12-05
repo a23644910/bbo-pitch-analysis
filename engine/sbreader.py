@@ -356,7 +356,8 @@ def _read_compact(u):
 def read_scoreboard(sb_img, _compact_try=True):
     global _compact
     im = sb_img
-    if im.shape[1] != SB_W or im.shape[0] != SB_H:
+    scaled = im.shape[1] != SB_W or im.shape[0] != SB_H   # Windows 放大過（或影片）的記分板：字比較糊
+    if scaled:
         im = cv2.resize(im, (SB_W, SB_H), interpolation=cv2.INTER_AREA)
     T = _templates()
     ref = T['sbo'][0][1]
@@ -413,6 +414,12 @@ def read_scoreboard(sb_img, _compact_try=True):
                     else:
                         s2 = max(s2, r)
         out['me_row'] = 'away' if s1 > 0.7 and s1 > s2 else ('home' if s2 > 0.7 and s2 > s1 else None)
+    if scaled:
+        # 糊的畫面：一般樣板讀不到的欄位，用小記分板那套（模糊過的樣板＋局數用上下半推算）補（12/5 桌機 1.75 倍）
+        k = _read_compact(im)
+        for key in ('inning', 'half', 'score_away', 'score_home', 'weather', 'wind_dir', 'wind_speed', 'wind_kind'):
+            if out.get(key) is None and k.get(key) is not None:
+                out[key] = k[key]
     return out
 
 

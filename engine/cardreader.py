@@ -98,10 +98,37 @@ def _clean_name_mask(m):
     return out
 
 
-def read_name(img):
+SCALED_BLUR = 1.0     # 放大過（糊）的畫面：樣板和讀到的字都模糊一下再比
+SCALED_MATCH = 0.85   # 糊的畫面：認對的約 0.88～0.92，第二像的 ≤0.65（12/5 桌機 1.75 倍實際 9 張字卡）
+SCALED_MARGIN = 0.12  # 而且要比第二像的球種高這麼多（避免 KJ曲球／S-曲球 這種很像的認錯）
+
+
+def _read_name_scaled(t, s):
+    """Windows 放大過的畫面：在放大的解析度直接讀（不要先縮小，縮了會再糊一次）"""
+    v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
+    vb = cv2.GaussianBlur(v, (0, 0), SCALED_BLUR)
+    width = t.shape[1] / s
+    by = {}
+    for lab, rep, w in _templates()['name']:
+        if abs(w - width) > 8:
+            continue
+        sc = _ncc(vb, cv2.GaussianBlur(rep, (0, 0), SCALED_BLUR))
+        if sc > by.get(lab, -1):
+            by[lab] = sc
+    ranked = sorted(by.items(), key=lambda x: -x[1])
+    if ranked and ranked[0][1] >= SCALED_MATCH and (len(ranked) < 2 or ranked[0][1] - ranked[1][1] >= SCALED_MARGIN):
+        return ranked[0]
+    best = ranked[0][1] if ranked else 0.0
+    p = provisional(v, width)
+    return (p, best) if p else (None, best)
+
+
+def read_name(img, scale=1.0):
     t = _trim(_clean_name_mask(_blue_text(img)))
-    if t is None or t.shape[1] < 10:
+    if t is None or t.shape[1] < 10 * scale:
         return None, 0.0
+    if abs(scale - 1.0) > 0.01:
+        return _read_name_scaled(t, scale)
     v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
     best = (None, 0.0)
     for lab, rep, w in _templates()['name']:
@@ -165,8 +192,11 @@ def provisional(v, width):
     return lab
 
 
-def read_speed(img):
-    if img.size == 0 or img.shape[0] < 16:
+def read_speed(img, scale=1.0):
+    """scale：Windows 放大過的畫面直接在放大的解析度讀，大小門檻跟著放大（1＝原尺寸，跟以前一樣）"""
+    k = scale
+    scaled = abs(k - 1.0) > 0.01
+    if img.size == 0 or img.shape[0] < 16 * k:
         return None
     m = _white_text(img)
     n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
@@ -176,21 +206,27 @@ def read_speed(img):
         x, y, w, h, a = st[i]
         if x == 0 or x + w >= W:
             continue  # 碰到邊的是卡片邊框或背景碎點
-        if 9 <= h <= 16 and w <= 11:
+        if 9 * k <= h <= 16 * k and w <= 11 * k:
             comps.append((x, w, h, (lab[y:y + h, x:x + w] == i).astype(np.uint8)))
-        elif h <= 4 and w <= 4 and a >= 2 and y >= H * 0.45:
+        elif h <= 4 * k and w <= 4 * k and a >= (2 * k if scaled else 2) and y >= H * 0.45:
             comps.append((x, w, h, (lab[y:y + h, x:x + w] == i).astype(np.uint8)))  # 小數點在下半部
     comps.sort(key=lambda c: c[0])
     s = ''
     last_x = None
     for x, w, h, c in comps:
-        if last_x is not None and x - last_x > 5:
+        if last_x is not None and x - last_x > 5 * k:
             break
+        if scaled and h <= 4 * k:
+            # 糊的畫面小數點形狀不準：下半部的小點就當小數點（不在最前面）
+            if s and '.' not in s:
+                s += '.'
+                last_x = x + w
+            continue
         v = cv2.resize(c.astype(np.float32), (10, 14), interpolation=cv2.INTER_AREA)
         best = (None, 9.0)
         for ch, rep, tw, th in _templates()['digit']:
             # 字卡背景是半透明的，字的高度可能少一兩個像素 → 大小放寬，比形狀
-            if abs(tw - w) > 2 or abs(th - h) > 3:
+            if abs(tw - w / k) > 2 or abs(th - h / k) > 3:
                 continue
             d = float(np.abs(v - rep).mean())
             if d < best[1]:
@@ -242,8 +278,17 @@ def read_card(zone_img, ui_scale=1.0):
         return None
     res, sc, x, y, w = f
     cx = x + w // 2
-    name, ns = read_name(img[y + 34:y + 56, max(0, cx - 62):cx + 62])
-    spd = read_speed(img[y + 55:y + 78, max(0, cx - 62):cx + 62])
+    if scale == 1.0:
+        name, ns = read_name(img[y + 34:y + 56, max(0, cx - 62):cx + 62])
+        spd = read_speed(img[y + 55:y + 78, max(0, cx - 62):cx + 62])
+    else:
+        # 放大過的畫面：標題在縮小圖找，球種、球速回到原本（放大的）圖讀，比較清楚
+        u = ui_scale
+        Y, CX = int(round(y * u)), int(round((x + w / 2) * u))
+        x1 = max(0, CX - int(round(62 * u)))
+        x2 = CX + int(round(62 * u))
+        name, ns = read_name(zone_img[Y + int(round(34 * u)):Y + int(round(56 * u)), x1:x2], u)
+        spd = read_speed(zone_img[Y + int(round(55 * u)):Y + int(round(78 * u)), x1:x2], u)
     # 結果標記：卡片左上方，好球找藍、壞球找紅
     X0, Y0 = max(0, x - 60), max(0, y - 60)
     win = img[Y0:y + 10, X0:x + 20]
