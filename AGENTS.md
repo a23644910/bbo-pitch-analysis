@@ -1,6 +1,6 @@
 # BBO 投球分析：所有 AI 共用的說明
 
-Claude（Claude Code）、Gemini（Antigravity）、Jules 都讀這份。這份＋`docs/` 就是大家共用的記憶，以 GitHub 上的版本為準。
+Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/` 就是大家共用的記憶，以 GitHub 上的版本為準。
 
 《全民打棒球2》懷舊服對戰分析：即時讀畫面逐球記錄，跨場累積「對手檔案」，手機 HUD 即時提示；之後也能讀錄影自己學習。
 使用者：KDBear（遊戲 ID）。常跟朋友打 2v2，分數高，常常配到**同一批黑卡課金大戶**（打者數值強、投手特殊姿勢＋特殊球種難打難選）。這套系統的目的就是打贏他們。
@@ -26,7 +26,7 @@ Claude（Claude Code）、Gemini（Antigravity）、Jules 都讀這份。這份�
 ## 分工（詳見 `docs/架構.md`）
 - **Claude**：架構、核心辨識引擎（engine/）、審 PR、分析賽後報告、維護 `docs/`。
 - **Gemini／Antigravity**：使用者電腦上的工具和排程（影片下載、批次處理、每晚「報告 → GitHub issue」）、Gemini API 判讀程式。
-- **Jules**：GitHub issue 加上 `jules` 標籤的明確小修改，開 PR 給 Claude 審。
+- **GitHub Actions**：每次 push／PR 自動跑回歸測試（公開 repo 免費）。不用 AI。
 - **使用者**：打比賽、回答報告裡的問題、同意合併。
 
 ## 工作規則
@@ -85,7 +85,7 @@ Claude（Claude Code）、Gemini（Antigravity）、Jules 都讀這份。這份�
 ## 測試
 - 回歸：把幾場比賽和 db 放到暫存資料夾，`BBO_DATA=暫存 python engine/reprocess.py bbo_xxx`，跟上一版比對（pitches.csv、all_pitches.csv 要一樣或只多修正）。
 - 程式在 Linux 也能 import／跑 reprocess、HUD；擷取視窗只能在 Windows。
-- 待做：repo 內放一小組測試截圖＋預期結果，讓 Jules 的雲端機器也能跑（`docs/分工看板.md` P1-6）。
+- 待做：repo 內放一小組測試截圖＋預期結果，GitHub Actions 每次 push／PR 自動跑（`docs/分工看板.md` P1-6、P2-5）。
 
 ## 待做
 見 `docs/分工看板.md`（順序和負責人都在那裡）。
