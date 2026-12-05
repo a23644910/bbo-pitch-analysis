@@ -101,6 +101,7 @@ def _clean_name_mask(m):
 SCALED_BLUR = 1.0     # 放大過（糊）的畫面：樣板和讀到的字都模糊一下再比
 SCALED_MATCH = 0.85   # 糊的畫面：認對的約 0.88～0.92，第二像的 ≤0.65（12/5 桌機 1.75 倍實際 9 張字卡）
 SCALED_MARGIN = 0.12  # 而且要比第二像的球種高這麼多（避免 KJ曲球／S-曲球 這種很像的認錯）
+SCALED_SHARP_MARGIN = 0.05  # 差不到 0.12 時：不模糊再比，第一名要贏這麼多
 
 
 def _read_name_scaled(t, s):
@@ -118,16 +119,26 @@ def _read_name_scaled(t, s):
     ranked = sorted(by.items(), key=lambda x: -x[1])
     if ranked and ranked[0][1] >= SCALED_MATCH and (len(ranked) < 2 or ranked[0][1] - ranked[1][1] >= SCALED_MARGIN):
         return ranked[0]
+    if len(ranked) >= 2 and ranked[0][1] >= SCALED_MATCH:
+        # 前兩名只差一個字（H-二縫／V-二縫 模糊後 0.95）：不模糊再比一次，第一名還是它、而且贏 0.05 才算
+        sharp = {}
+        for lab, rep, w in _templates()['name']:
+            if lab in (ranked[0][0], ranked[1][0]) and abs(w - width) <= 8:
+                sharp[lab] = max(sharp.get(lab, -1), _ncc(v, rep))
+        a_, b_ = sharp.get(ranked[0][0], -1), sharp.get(ranked[1][0], -1)
+        if a_ - b_ >= SCALED_SHARP_MARGIN:
+            return ranked[0]
     best = ranked[0][1] if ranked else 0.0
-    p = provisional(v, width)
+    p = provisional(v, width, blur=True)
     return (p, best) if p else (None, best)
 
 
-def read_name(img, scale=1.0):
+def read_name(img, scale=1.0, soft=False):
+    """soft：字是糊的（Windows 放大過的畫面存下來的字卡圖，重新整理時用）→ 跟放大畫面同一套模糊比對"""
     t = _trim(_clean_name_mask(_blue_text(img)))
     if t is None or t.shape[1] < 10 * scale:
         return None, 0.0
-    if abs(scale - 1.0) > 0.01:
+    if soft or abs(scale - 1.0) > 0.01:
         return _read_name_scaled(t, scale)
     v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
     best = (None, 0.0)
@@ -166,15 +177,17 @@ def _new_items():
     return _NEW['items']
 
 
-def provisional(v, width):
+def provisional(v, width, blur=False):
+    """blur：糊的畫面兩邊都模糊再比（12/5 桌機：不模糊的話同一個球種會被拆成兩個「新球種」）"""
     if not _NEW['path'] or width < 20:
         return None
     items = _new_items()
     best = (None, 0.0)
+    vb = cv2.GaussianBlur(v, (0, 0), SCALED_BLUR) if blur else v
     for lab, rep, w in items:
         if abs(w - width) > 4:
             continue
-        s = _ncc(v, rep)
+        s = _ncc(vb, cv2.GaussianBlur(rep, (0, 0), SCALED_BLUR) if blur else rep)
         if s > best[1]:
             best = (lab, s)
     if best[1] >= 0.85:

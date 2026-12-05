@@ -46,11 +46,14 @@ def reprocess(game_dir, db_folder):
     # v0.6.2 以後收集器即時記的「誰投、誰打、哪張卡」比重新整理準（即時每 0.5～1 秒看一次面板，
     # 重新整理只有燈號變化那幾張畫面）→ 有值就保留，只補空白
     trust_live = False
+    soft = False      # Windows 放大過的畫面（桌機視窗模式）：存下來的字卡是糊的 → 球種用模糊比對
     try:
         import json
         with open(os.path.join(game_dir, 'meta.json'), encoding='utf-8') as f:
-            ver = tuple(int(x) for x in str(json.load(f).get('version', '0')).split('.')[:3])
+            meta = json.load(f)
+        ver = tuple(int(x) for x in str(meta.get('version', '0')).split('.')[:3])
         trust_live = ver >= (0, 6, 2)
+        soft = bool(meta.get('ui_fix'))
     except (OSError, ValueError):
         pass
     with open(os.path.join(game_dir, 'events.csv'), encoding='utf-8-sig') as f:
@@ -203,7 +206,7 @@ def reprocess(game_dir, db_folder):
             if h:
                 _, _, x, y, w = h
                 cx = x + w // 2
-                nm, ns = read_name(card[y + 34:y + 56, max(0, cx - 62):cx + 62])
+                nm, ns = read_name(card[y + 34:y + 56, max(0, cx - 62):cx + 62], soft=soft)
                 sp = read_speed(card[y + 55:y + 78, max(0, cx - 62):cx + 62])
                 if nm:
                     r['pitch'], r['name_score'] = nm, ns
