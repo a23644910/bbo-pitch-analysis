@@ -101,7 +101,8 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
   - 目前有：12/5 桌機兩場（175% 放大、糊）156 張字卡、318 張記分板（60 張有答案）。細節、成績、限制見 `tests/baseline/README.md`。
   - 讀取規則變好了：`-v` 確認後跑 `--update`，連 `expected.json` 一起 commit。加新測試圖也要 `--update`。
   - `tests/` 在 `.gitattributes` 設了 export-ignore：使用者更新下載的 main.zip 不含測試圖。
-  - 還沒有：筆電／1920 清晰畫面、投手卡、誰投誰打（隊伍欄有其他玩家 ID，公開 repo 要先決定怎麼放）、漏球。
+  - 投手卡、誰投誰打：答案有其他玩家 ID，**不放 GitHub**，放使用者雲端硬碟 `BBO投球分析\測試資料\`（截圖在 `captures\給Claude\`）；12/7 只做了一次性比對，結果和找到的問題見 `tests/baseline/README.md`「第二階段」。
+  - 還沒有：筆電／1920 清晰畫面、漏球。
 
 ## 待做
 見 `docs/分工看板.md`（順序和負責人都在那裡）。
