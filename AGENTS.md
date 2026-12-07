@@ -34,7 +34,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 - 輕量化：即時收集器不能影響遊戲幀數（只截遊戲那塊、只看小區域）。
 - 不動 `data/`（使用者的紀錄）。測試一律 `BBO_DATA=暫存資料夾`。開發用 git clone 的資料夾，不要直接改使用者平常玩的安裝版。
 - 程式**不自己改自己的程式碼**。自動加樣板／標註可以，但要有信心門檻、可以回復、記在報告裡。
-- 改了讀取規則就跑回歸測試（見「測試」），結果寫進 PR。
+- 改了讀取規則就跑回歸測試（見「測試」，至少 `python tools/dev/accuracy.py --check`），結果寫進 PR。
 - 別人的實況影片：資料標 `source=video_other`，預設不算進 HUD 統計，只拿來練辨識。
 - 「預測壞球時鎖鍵盤」：不做（可能被當外掛封帳號、對真人不公平），等使用者決定。
 
@@ -97,7 +97,11 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 - 回歸：把幾場比賽和 db 放到暫存資料夾，`BBO_DATA=暫存 python engine/reprocess.py bbo_xxx`，跟上一版比對（pitches.csv、all_pitches.csv 要一樣或只多修正）。
 - 程式在 Linux 也能 import／跑 reprocess、HUD；擷取視窗只能在 Windows。
 - 版面：`python tools/dev/layout_check.py [截圖或資料夾] [--ui-scale N | --auto]`：先確認 1360 裁切位置跟舊做法一樣，再列出每張截圖讀到的記分板、字卡、面板、隊伍欄、TAB。
-- 待做：repo 內放一小組測試截圖＋預期結果，GitHub Actions 每次 push／PR 自動跑（`docs/分工看板.md` P1-6、P2-5）。
+- **準確度基準**（2026-12-07）：`python tools/dev/accuracy.py [-v] [--check | --update]`。用 `tests/baseline/` 的截圖＋人工標的答案算各項準確率；`--check` 跟 `expected.json` 比，任何一項退步就失敗。GitHub Actions（`.github/workflows/accuracy.yml`）每次 push／PR 自動跑。
+  - 目前有：12/5 桌機兩場（175% 放大、糊）156 張字卡、318 張記分板（60 張有答案）。細節、成績、限制見 `tests/baseline/README.md`。
+  - 讀取規則變好了：`-v` 確認後跑 `--update`，連 `expected.json` 一起 commit。加新測試圖也要 `--update`。
+  - `tests/` 在 `.gitattributes` 設了 export-ignore：使用者更新下載的 main.zip 不含測試圖。
+  - 還沒有：筆電／1920 清晰畫面、投手卡、誰投誰打（隊伍欄有其他玩家 ID，公開 repo 要先決定怎麼放）、漏球。
 
 ## 待做
 見 `docs/分工看板.md`（順序和負責人都在那裡）。
