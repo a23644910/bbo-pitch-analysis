@@ -86,7 +86,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 - 環境變數 `BBO_DATA` 可以指定別的資料夾（測試用，這時不看 local_settings.json）。
 - 兩台電腦共用（v2.0.3）：`4_資料放雲端.bat` → `engine/cloud_setup.py`，db、learned 放 Google 雲端硬碟「我的雲端硬碟\BBO投球分析」，設定寫在 `local_settings.json`。captures 留本機。每次寫資料庫都更新 `db/last_writer.json`。
 - 筆電：程式在 `Downloads\bbo-pitch-analysis-main\bbo-pitch-analysis-main`，資料庫 `G:\我的雲端硬碟\BBO投球分析\db`，遊戲全螢幕 1360×768。
-- 桌機：程式在桌面（12/5 重新下載後在 `bbo-pitch-analysis-main (1)\bbo-pitch-analysis-main`），雲端硬碟是 **I:**（`I:\我的雲端硬碟\BBO投球分析`），遊戲 1920×1080、寬的視野；也是直播用的電腦。螢幕縮放 175%，遊戲開視窗模式時被放大成 3360×1890（見上面「Windows 顯示縮放」）。
+- 桌機：程式在桌面（12/5 重新下載後在 `bbo-pitch-analysis-main (1)\bbo-pitch-analysis-main`），雲端硬碟是 **I:**（`I:\我的雲端硬碟\BBO投球分析`），遊戲 1920×1080、寬的視野；也是直播用的電腦。螢幕縮放 175%，遊戲開視窗模式時被放大成 3360×1890（見上面「Windows 顯示縮放」）。12/7 試過覆寫高 DPI 縮放（清楚但視窗／字太小），使用者決定維持放大的糊畫面 → 程式要在 1.75 倍下讀好，不要再建議改設定。
 - 改 SQLite 時注意：雲端同步＋資料庫鎖檔 → 同一時間只能一台寫。
 - 影片素材：`我的雲端硬碟\BBO投球分析\影片素材\`（candidates.csv、samples\、摘要.md）。（桌機上是 `I:\我的雲端硬碟\BBO投球分析\影片素材`）
 
