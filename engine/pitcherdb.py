@@ -22,6 +22,14 @@ PAD = 4                            # 比對時允許上下左右偏移幾個像�
 MATCH = 0.85                       # 跟已知投手相似度到這個就算同一張
 COVER = 0.95                       # 特效干擾時：已知投手的名字字樣有 95% 都出現在畫面上，也算同一張
 NEW_AGREE = 0.9                    # 新投手：同一球裡幾次讀到的名字要彼此這麼像
+# 玩家（U 編號）才用：筆電（清楚）存的名字 vs 桌機放大（糊）讀到的，同一個人一般比法只有 0.69～0.82 → 會被當新玩家。
+# 兩邊都模糊一下再比：同一人 ≥0.91（平均 0.96）、不同人最高 0.91（12/5 兩場，準確度基準私人資料）。
+# 只有「一般比法對不到」時才用，而且要夠像、要贏第二名夠多、一般比法也不能太低；對到了就把這次的樣子加成那個玩家的另一個樣板
+SOFT_SIGMA = 1.0
+SOFT_MATCH = 0.93
+SOFT_MARGIN = 0.05
+SOFT_RAW = 0.65
+MAX_ALTS = 4                       # 每個玩家最多再存幾個樣子（不同電腦／解析度）
 
 _hdr = None
 
@@ -136,23 +144,43 @@ class PitcherDB:
         if os.path.exists(self.meta_path):
             with open(self.meta_path, encoding='utf-8') as f:
                 self.meta = json.load(f)
+        self.soft = prefix == 'U'   # 玩家名字：跨電腦／解析度也要認得（見 SOFT_*）
         self.refs = {}
+        self.alts = {}              # pid → [另外存的樣子]（pitchers/<id>_alt<n>_mask.png）
+        self.last_soft = None       # 上一次 match 是不是用模糊比法對到的（identify 用來加樣板）
         for pid in self.meta:
             p = os.path.join(folder, 'pitchers', f'{pid}_mask.png')
             if os.path.exists(p):
                 m = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
                 if m is not None:
                     self.refs[pid] = (m > 127).astype(np.uint8)
+            for n in range(1, MAX_ALTS + 1):
+                p = os.path.join(folder, 'pitchers', f'{pid}_alt{n}_mask.png')
+                if not os.path.exists(p):
+                    break
+                m = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
+                if m is not None:
+                    self.alts.setdefault(pid, []).append((m > 127).astype(np.uint8))
+
+    def _masks(self, pid):
+        return ([self.refs[pid]] if pid in self.refs else []) + self.alts.get(pid, [])
 
     def match(self, reading):
         mp = reading['mask_pad'].astype(np.float32)
+        self.last_soft = None
         best = (None, 0.0)
         cover = []
+        raw = {}
         for pid, ref in self.refs.items():
             r = ref.astype(np.float32)
             if mp.shape[0] < r.shape[0] or mp.shape[1] < r.shape[1] or r.std() == 0:
                 continue
             s = float(cv2.matchTemplate(mp, r, cv2.TM_CCOEFF_NORMED).max())
+            for a in self.alts.get(pid, []):
+                a = a.astype(np.float32)
+                if mp.shape[0] >= a.shape[0] and mp.shape[1] >= a.shape[1] and a.std() > 0:
+                    s = max(s, float(cv2.matchTemplate(mp, a, cv2.TM_CCOEFF_NORMED).max()))
+            raw[pid] = s
             if s > best[1]:
                 best = (pid, s)
             # 名字字樣有沒有「完整出現」（技能特效的光點會多出很多白點，讓相似度掉下去）
@@ -168,7 +196,50 @@ class PitcherDB:
             second = cover[1][0] if len(cover) > 1 else 0.0
             if rec >= COVER and second < 0.7 and extra <= 3.0:
                 return pid, MATCH
+        if best[1] < MATCH and self.soft and raw:
+            sp = self._soft_match(mp, raw)
+            if sp:
+                self.last_soft = sp
+                return sp, MATCH
         return best
+
+    def _soft_match(self, mp, raw):
+        """一般比法對不到時：兩邊都模糊再比（只看一般比法 ≥ SOFT_RAW 的候選）"""
+        mb = cv2.GaussianBlur(mp, (0, 0), SOFT_SIGMA)
+        sc = []
+        for pid, s_raw in raw.items():
+            if s_raw < SOFT_RAW - 0.15:   # 差太多的不用算（省時間）；第二名也要算到，所以門檻放低一點
+                continue
+            best = 0.0
+            for m in self._masks(pid):
+                b = cv2.GaussianBlur(m.astype(np.float32), (0, 0), SOFT_SIGMA)
+                if mb.shape[0] >= b.shape[0] and mb.shape[1] >= b.shape[1] and b.std() > 0:
+                    best = max(best, float(cv2.matchTemplate(mb, b, cv2.TM_CCOEFF_NORMED).max()))
+            sc.append((best, pid))
+        if not sc:
+            return None
+        sc.sort(reverse=True)
+        top, pid = sc[0]
+        second = sc[1][0] if len(sc) > 1 else 0.0
+        if top >= SOFT_MATCH and top - second >= SOFT_MARGIN and raw[pid] >= SOFT_RAW:
+            return pid
+        return None
+
+    def add_alt(self, pid, reading):
+        """模糊比法認出來的：這次的樣子存成這個玩家的另一個樣板（下次一般比法就對得到）。刪掉 _alt 檔就回復"""
+        lst = self.alts.setdefault(pid, [])
+        if len(lst) >= MAX_ALTS:
+            return False
+        m = reading['mask'].astype(np.uint8)
+        lst.append(m)
+        n = len(lst)
+        cv2.imencode('.png', m * 255)[1].tofile(os.path.join(self.folder, 'pitchers', f'{pid}_alt{n}_mask.png'))
+        meta = self.meta.get(pid)
+        if meta is not None:
+            meta.setdefault('alts', []).append(time.strftime('%Y-%m-%d %H:%M'))
+            self.save()
+        print(f'[玩家] {pid} 多存一個樣子（模糊比對認出來的，第 {n} 個）')
+        return True
 
     def add(self, reading):
         n = 1 + max([int(k[1:]) for k in self.meta] or [0])
@@ -187,11 +258,15 @@ class PitcherDB:
         if not readings:
             return None, False
         best = (None, 0.0)
+        soft = None
         for r in readings:
             pid, s = self.match(r)
-            if s > best[1]:
+            if s > best[1] or (s == best[1] and soft and not self.last_soft):
                 best = (pid, s)
+                soft = r if self.last_soft else None
         if best[1] >= MATCH:
+            if soft is not None:
+                self.add_alt(best[0], soft)
             return best[0], False
         if len(readings) >= 2:
             # 找跟其他次最一致的那一次

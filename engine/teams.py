@@ -83,12 +83,16 @@ def read_side_panels(frame, ui_scale=1.0):
             return None
         rows = []
         for i, (ry1, ry2) in enumerate(ROWS):
-            name = _crop(frame, (cfg['name'][0], ry1, cfg['name'][1], ry2), anc, ui_scale)
+            # 名字和「加 3 像素邊」的名字從同一次裁切取：放大畫面（ui_scale≠1）時兩張分開裁、分開縮小會差零點幾像素，
+            # 同一個名字跟自己存的樣子只剩 0.8 左右（門檻 0.85）→ 每次都被當成新玩家（12/5 桌機 KDBear 在 2P）。
+            # 原尺寸時兩種裁法逐格一樣。
+            pad_img = _crop(frame, (cfg['name'][0] - 3, ry1 - 3, cfg['name'][1] + 3, ry2 + 3), anc, ui_scale)
+            name = pad_img[3:-3, 3:-3]
             label = _crop(frame, (cfg['label'][0], ry1, cfg['label'][1], ry2), anc, ui_scale)
             nb = _bright(name)
             if nb.sum() < 12:
                 continue  # 這一列沒人（2v2 只有兩列）
-            pad = _bright(_crop(frame, (cfg['name'][0] - 3, ry1 - 3, cfg['name'][1] + 3, ry2 + 3), anc, ui_scale))
+            pad = _bright(pad_img)
             rows.append({'slot': cfg['slots'][i], 'me_score': _slide(pad, T['me']), 'is_me': False,
                          'name_yellow': bool(_is_yellow(name)), 'label_yellow': bool(_is_yellow(label)),
                          'name_img': name.copy(), 'mask': nb.astype(np.uint8), 'mask_pad': pad.astype(np.uint8)})
@@ -144,10 +148,11 @@ class TeamTracker:
         self.ui_scale = 1.0   # UI 放大倍率（即時遊戲＝1；影片由來源決定）
 
     def reset(self):
-        """新的一場：位置上的人可能換了"""
+        """新的一場：位置上的人可能換了，也可能換成 1v1"""
         self.slot_pid.clear()
         self.pending.clear()
         self.miss.clear()
+        self.mode = None
 
     def _still_same(self, pid, rd):
         ref = self.db.refs.get(pid)

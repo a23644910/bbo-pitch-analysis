@@ -269,7 +269,10 @@ class PitchTracker:
             row['pitcher_id'], row['pitcher_src'] = a['pid'], 'panel'
         # 2v2／3v3：左右面板決定你在哪隊、誰在投（你／隊友／對手哪一位）
         team = a.get('team')
-        row['mode'] = 'multi' if team else '1v1'
+        # 這一場已經看過左右面板＝2v2／3v3。這球剛好沒看到面板（按著 TAB、面板被擋）也不能當 1v1：
+        # 1v1 會去讀記分板的名字，2v2 那裡只寫 Away/Home Team → 記成 S 編號（12/5 桌機 3 球）。誰投誰打留空，收尾 fill_multi 補
+        multi = bool(team) or (self.team_tracker is not None and self.team_tracker.mode == 'multi')
+        row['mode'] = 'multi' if multi else '1v1'
         if team and sb.get('visible'):
             bat = sb.get('batting')
             if team.get('me_side'):
@@ -287,7 +290,7 @@ class PitchTracker:
                     row['pitcher_side'] = 'opp'
                 elif pr:
                     row['pitcher_side'] = 'me' if pr[1]['is_me'] else 'mate'
-        elif sb.get('visible') and sb.get('batting') in ('away', 'home'):
+        elif not multi and sb.get('visible') and sb.get('batting') in ('away', 'home'):
             # 1v1：記分板兩行的 ID（S0001…）→ 誰投、誰打
             names = a.get('names') or {}
             bat = sb['batting']
@@ -495,7 +498,7 @@ def run(args, source, hotkeys=None):
                 s = read_scoreboard(sb_crop)
                 if s.get('visible'):
                     sb_state, sb_time = s, now
-                    if team_tracker.current(now, max_age=30) is None:
+                    if team_tracker.mode != 'multi' and team_tracker.current(now, max_age=30) is None:
                         name_tracker.update(now, sb_crop, s)   # 1v1 才認記分板上的 ID（2v2 那裡只寫 Away/Home Team）
                     if splitter.update(s):
                         tracker.game_no = splitter.no

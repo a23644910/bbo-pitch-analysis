@@ -46,6 +46,8 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
   - 右下面板名字條 → 投手卡 P0001…（`pitcherdb.py` PitcherTracker，白字形狀比對，不讀中文）。
   - 2v2／3v3 左右隊伍欄（`teams.py`）：守備方投的人名字變黃、進攻方打的人「nP」標籤變黃；玩家 U0001…（db/players）。
     位置→玩家不能永久記：新的一場 `TeamTracker.reset()`，比賽中每次讀面板都核對名字，連續 3 次對不上就重新認。
+    v2.0.12（P1-8）：名字和「加 3 像素邊」的名字從同一次裁切取（放大畫面分開裁會差零點幾像素，同一人只剩 0.8 → 一直變新玩家，12/5 KDBear 被建了 100 多個編號）。玩家（U）一般比法對不到時再用模糊比法（`pitcherdb.SOFT_*`：兩邊模糊 σ=1 ≥0.93、贏第二名 0.05、一般比法 ≥0.65），認出來就存成那人的另一個樣子 `<id>_alt<n>_mask.png`（最多 4 個；刪檔就回復）——筆電清楚、桌機糊的同一個人才認得起來。這一場看過左右面板就算 2v2：沒看到面板的球誰投誰打留空（收尾 fill_multi 補），不再讀記分板名字（以前會記成 S 編號）。
+    已經拆開的重複玩家：`6_整理玩家.bat`（`tools/merge_players.py`，先列出來、確定才合併、`--undo` 回復；同一球一投一打或同一場不同位置出現過的不合）。
   - 1v1 記分板雙方 ID（`sbnames.py`）：玩家 S0001…（db/players1v1）。1v1 和 2v2 字的大小不同，同一人目前是不同編號。
   - 打者左右打（`stance.py`，頭盔在好球帶左＝右打）。
   - 開著連打好幾場：GameSplitter（0-0-0、總分變少或回到 1 上 0:0）。
@@ -101,7 +103,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
   - 目前有：12/5 桌機兩場（175% 放大、糊）156 張字卡、318 張記分板（60 張有答案）。細節、成績、限制見 `tests/baseline/README.md`。
   - 讀取規則變好了：`-v` 確認後跑 `--update`，連 `expected.json` 一起 commit。加新測試圖也要 `--update`。
   - `tests/` 在 `.gitattributes` 設了 export-ignore：使用者更新下載的 main.zip 不含測試圖。
-  - 投手卡、誰投誰打：答案有其他玩家 ID，**不放 GitHub**，放使用者雲端硬碟 `BBO投球分析\測試資料\`（截圖在 `captures\給Claude\`）；12/7 只做了一次性比對，結果和找到的問題見 `tests/baseline/README.md`「第二階段」。
+  - 投手卡、誰投誰打：答案有其他玩家 ID，**不放 GitHub**，放使用者雲端硬碟 `BBO投球分析\測試資料\`（截圖在 `captures\給Claude\`）。`python tools/dev/accuracy.py --private 資料夾 [--scale 1.75] [-v] [--check|--update]`：資料夾放 `captures\`（解壓那 25 包）、`who_labels.csv`、`who_players.csv`、`players_start\`（比賽前的玩家資料庫）；基準 `expected_private_x1.json`、`_x1.75.json` 也在雲端硬碟。改認人的程式一定要跑（1 倍和 1.75 倍都跑）。
   - 還沒有：筆電／1920 清晰畫面、漏球。
 
 ## 待做
