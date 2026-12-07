@@ -1,0 +1,74 @@
+# -*- coding: utf-8 -*-
+"""問題紀錄（engine/issues.py）的規則測試：用做出來的小場次，確認每種問題都抓得到、正常的球不會被當問題。
+GitHub Actions 每次 push／PR 跑（python tests/test_issues.py）。讀影片之後也用同一套，改規則要先過這個。"""
+import csv
+import json
+import os
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'engine'))
+import issues  # noqa: E402
+
+FIELDS = ['idx', 'unix_time', 'time', 'inning', 'half', 'balls', 'strikes', 'outs', 'count_age', 'score_away',
+          'score_home', 'result', 'pitch', 'speed', 'name_score', 'pitcher_id', 'mode', 'pitcher_slot', 'pitcher_player',
+          'batter_slot', 'batter_player', 'game_no']
+
+
+def row(i, t, b, s, o, res, pitch='四縫線', speed='150.1', **kw):
+    r = dict(idx=i, unix_time=1000 + t, time=f'00:00:{t:02d}', inning=1, half='上', balls=b, strikes=s, outs=o,
+             count_age=0.2, score_away=0, score_home=0, result=res, pitch=pitch if res != 'CONTACT' else '',
+             speed=speed if res != 'CONTACT' else '', name_score=0.99, pitcher_id='P0001', mode='multi',
+             pitcher_slot='4P', pitcher_player='U0002', batter_slot='1P', batter_player='U0001', game_no=1)
+    r.update(kw)
+    return r
+
+
+def run(rows):
+    d = tempfile.mkdtemp(prefix='bbo_20261207_120000_')
+    gd = os.path.join(d, 'bbo_20261207_120000')
+    os.makedirs(gd)
+    with open(os.path.join(gd, 'pitches.csv'), 'w', newline='', encoding='utf-8-sig') as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    with open(os.path.join(gd, 'events.csv'), 'w', newline='', encoding='utf-8-sig') as f:
+        f.write('type,idx,unix_time,time,info\n')
+    issues.write(gd, None, source='test')
+    with open(os.path.join(gd, 'issues.json'), encoding='utf-8') as f:
+        return json.load(f)
+
+
+def types(res):
+    return sorted(i['type'] for i in res['issues'])
+
+
+# 1. 正常的一個打席：沒有問題
+ok = [row(1, 0, 0, 0, 0, 'BALL'), row(2, 9, 1, 0, 0, 'STRIKE'), row(3, 18, 1, 1, 0, 'CONTACT'),   # 界外
+      row(4, 27, 1, 2, 0, 'CONTACT'), row(5, 36, 1, 2, 0, 'STRIKE'),                                  # 兩好球界外、三振
+      row(6, 45, 0, 0, 1, 'BALL'), row(7, 54, 1, 0, 1, 'CONTACT'),                                    # 打進場 → 下一個打者
+      row(8, 63, 0, 0, 2, 'STRIKE')]
+res = run(ok)
+assert types(res) == [], types(res)
+assert all(c['ok'] == c['total'] for c in res['self_check'] if c['total']), res['self_check']
+
+# 2. 每種問題各一個
+bad = [row(1, 0, 0, 0, 0, 'BALL', pitch='新球種3'),
+       row(2, 9, 1, 0, 0, 'STRIKE', speed=''),
+       row(3, 18, 1, 1, 0, 'STRIKE', speed='58.3'),                       # 少讀一個「1」
+       row(4, 30, 2, 2, 0, 'BALL', pitch=''),                             # 1-1 STRIKE 之後變 2-2：中間漏了一顆壞球
+       row(5, 39, 3, 2, 0, 'CONTACT', pitcher_id=''),
+       row(6, 41, 3, 2, 0, 'CONTACT', pitcher_slot=''),                   # 隔 2 秒球數沒變：同一球記兩次
+       row(7, 50, 0, 0, 1, 'BALL', pitcher_player='S0007', mode='1v1'),   # 2v2 那場記成 1v1 編號
+       row(8, 59, 1, 0, 1, 'BALL', inning='')]
+res = run(bad)
+t = types(res)
+for k in ('new_pitch', 'no_speed', 'odd_speed', 'no_pitch_name', 'count_jump', 'no_pitcher_card', 'no_team',
+          'wrong_player_id', 'no_scoreboard'):
+    assert k in t, (k, t)
+cj = [i for i in res['issues'] if i['type'] == 'count_jump']
+assert any(i['idx'] == 4 for i in cj), cj                                 # 漏球
+assert any(i['idx'] == 6 and '同一球記了兩次' in i['guess'] for i in cj), cj   # 重複
+assert all(i['ask'] and i['answer_keys'] for i in res['issues'])
+print(f'問題紀錄規則測試通過（正常 {len(ok)} 球 0 個問題；故意做錯的 {len(bad)} 球抓到 {len(t)} 個：{", ".join(sorted(set(t)))}）')

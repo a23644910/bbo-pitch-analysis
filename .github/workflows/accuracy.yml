@@ -17,3 +17,5 @@ jobs:
         run: python -m compileall -q engine tools
       - name: 準確度基準
         run: python tools/dev/accuracy.py --check
+      - name: 問題紀錄規則
+        run: python tests/test_issues.py

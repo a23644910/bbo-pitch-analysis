@@ -263,6 +263,11 @@ def reprocess(game_dir, db_folder):
         pass
     rp = make_report(src, db_folder=db_folder, title=f'BBO 賽後摘要（重新整理）{game_id[4:]}')
     dbr = make_db_report(db_folder)
+    try:   # 問題報告（issues.md／json）：重新整理後也重寫一份
+        import issues
+        issues.write(game_dir, db_folder, source='reprocess')
+    except Exception as e:
+        print(f'（問題報告沒寫出來：{e}）')
     return out, rp, dbr
 
 

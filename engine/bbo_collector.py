@@ -669,6 +669,12 @@ def run(args, source, hotkeys=None):
                 os.startfile(rp)
         except Exception as e:
             print(f"[紀錄] 摘要產生失敗：{e}")
+        try:   # 問題報告（P2-1／P2-2）：比賽結束後只讀存下來的東西，不影響比賽中的幀數
+            import issues
+            ip = issues.write(out_dir, db.folder, source='live')
+            print(f"[紀錄] 問題報告：{ip}")
+        except Exception as e:
+            print(f"[紀錄] 問題報告產生失敗：{e}")
         if not args.no_zip:
             print("[紀錄] 打包中…")
             zip_dir(out_dir, out_dir + ".zip")

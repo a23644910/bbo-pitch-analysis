@@ -52,7 +52,8 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
   - 打者左右打（`stance.py`，頭盔在好球帶左＝右打）。
   - 開著連打好幾場：GameSplitter（0-0-0、總分變少或回到 1 上 0:0）。
   - 狀態列每 15 秒印「抓圖 ms、處理 ms」（平均）；meta.json 有 grab_ms_avg、proc_ms_avg、capture_size、ui_fix。
-  - 結束（關遊戲 15 秒／F10／手機按更新）：fill_multi、電腦場不進資料庫、寫 report.html、db/report.html、zip。
+  - 結束（關遊戲 15 秒／F10／手機按更新）：fill_multi、電腦場不進資料庫、寫 report.html、db/report.html、問題報告、zip。
+- **問題紀錄＋賽後問題報告**（v2.0.13，P2-1／P2-2）：`engine/issues.py`。比賽結束後（即時、重新整理都會；之後讀影片也用同一個）只讀這場存下來的東西（pitches.csv、events.csv、存下來的圖、資料庫），寫 `issues.jsonl`、`issues.json`、`issues.md`（＋`issues\` 新玩家／新投手卡的名字圖）。每個問題有 type、severity、idx、guess、conf、img（場次資料夾裡的相對路徑）、ask（要問的事）、answer_keys（回答欄位）——Gemini 判讀（P2-3）照這個回答。類型：new_pitch、no_pitch_name、no_speed、odd_speed（<100 或 >175）、no_pitcher_card、no_team、wrong_player_id、no_scoreboard、count_jump（一球一球跟球數：接不起來＝漏球或讀錯；兩球隔 <4 秒球數沒變＝同一球記了兩次）、new_player、new_pitcher_card。規則測試 `python tests/test_issues.py`（GitHub Actions 每次跑）。手動重寫一場：`python engine/issues.py 場次`。
 - `engine/hud_server.py`＋`hud_live.html`：0.0.0.0:8765，/state 每秒輪詢（沒變只回版本號）、/update、POST /update/apply。
 - `engine/reprocess.py`：用存下來的截圖重新整理一場。v0.6.2 以後：即時記的誰投／誰打／投手卡有值就保留，只補空白。
 
