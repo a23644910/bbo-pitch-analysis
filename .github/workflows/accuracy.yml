@@ -1,0 +1,19 @@
+# 準確度基準：每次 push／PR 自動跑，有任何一項比 tests/baseline/expected.json 退步就失敗
+name: 準確度基準
+on:
+  push:
+  pull_request:
+jobs:
+  accuracy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 安裝（只裝辨識要用的，不裝截圖、鍵盤那些 Windows 套件）
+        run: pip install "numpy>=2.0" opencv-python-headless
+      - name: 程式都能編譯
+        run: python -m compileall -q engine tools
+      - name: 準確度基準
+        run: python tools/dev/accuracy.py --check
