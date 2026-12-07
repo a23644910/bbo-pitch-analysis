@@ -21,7 +21,9 @@ from bbo_core import REGIONS, NATIVE_W, native_box, ui_box
 
 SEEK_GAP = 3.0            # 往後跳超過幾秒才 seek（短距離一格一格解比較快也比較準）
 CAL_STEP = 2.0            # 版面校正：每幾秒看一張
-CAL_MAX = 600.0           # 最多找幾秒（大廳、選單很長的話）
+CAL_MAX = 6 * 3600.0      # 最多找幾秒（整部都可以找）
+CAL_STEP_LONG = 10.0      # 找了 1 分鐘還沒看到記分板：改每 10 秒看一張（跳過去用 seek，不用每格解碼）
+CAL_ANY_EVERY = 30.0      # 有黑邊／側欄的找法（約 1 秒）多久試一次
 CAL_NEED = 3              # 幾張的結果一致才算數
 CAL_MIN_SCORE = 0.80      # 記分板 B、O 字的相似度門檻（跟即時 detect_ui_scale 一樣）
 SCALE_LO, SCALE_HI = 0.6, 2.2
@@ -160,12 +162,15 @@ def find_ui_anywhere(frame):
     return round(s, 3), rect, sc
 
 
-def calibrate_frame(frame):
-    """一張畫面 → (倍率, 遊戲範圍 (x1,y1,x2,y2), 相似度)；找不到記分板回傳 (None, None, 相似度)"""
+def calibrate_frame(frame, anywhere=True):
+    """一張畫面 → (倍率, 遊戲範圍 (x1,y1,x2,y2), 相似度)；找不到記分板回傳 (None, None, 相似度)
+    anywhere=False：只試「填滿畫面」（快，約 40 ms）；有黑邊／側欄的找法約 1 秒，大廳很長時不要每張都做"""
     h, w = frame.shape[:2]
     s, sc = find_ui_fill(frame)
     if s is not None and sc >= CAL_MIN_SCORE:
         return s, (0, 0, w, h), sc
+    if not anywhere:
+        return None, None, sc
     s2, rect, sc2 = find_ui_anywhere(frame)
     if s2 is not None and sc2 >= CAL_MIN_SCORE:
         # 用找到的範圍裁下來再貼右上角確認一次（右緣、上緣差一兩格字就對不準 → 附近都試）
@@ -254,14 +259,22 @@ class VideoSource:
         return fr
 
     def calibrate(self):
-        """前段每 2 秒看一張，找到記分板、連續 3 張倍率一致就定案"""
+        """找到記分板、3 張倍率一致就定案。前 1 分鐘每 2 秒看一張，之後每 10 秒（直播開頭常在大廳十幾分鐘：
+        11/30 那部前 17 分鐘都在大廳，以前只找前 10 分鐘就放棄）；有黑邊／側欄的找法每 30 秒才試一次"""
         t, hits, best = self.start, [], 0.0
+        last_any, last_log = -1e9, self.start
         stop = min(self.end, self.start + CAL_MAX)
         while t < stop:
             fr = self._read_at(t)
             if fr is None:
                 break
-            s, rect, sc = calibrate_frame(fr)
+            anywhere = t - last_any >= CAL_ANY_EVERY or bool(hits)
+            if anywhere:
+                last_any = t
+            s, rect, sc = calibrate_frame(fr, anywhere)
+            if t - last_log >= 300:
+                last_log = t
+                self.log(f'[影片] 找記分板中…（{fmt_time(t)}，大廳、選單先跳過）')
             best = max(best, sc)
             if s is not None:
                 hits.append((s, rect, sc, t))
@@ -275,7 +288,7 @@ class VideoSource:
                     if out['ui_scale'] < 0.95:
                         self.log('[影片] 注意：倍率小於 1（影片比遊戲小），球速小字可能讀錯')
                     return out
-            t += CAL_STEP
+            t += CAL_STEP if (t - self.start < 60 or hits) else CAL_STEP_LONG
         raise RuntimeError(f'找不到記分板，沒辦法校正版面（看了 {fmt_time(self.start)}～{fmt_time(t)}，最高相似度 {best:.2f}）。'
                            f'可以用 --start 指到比賽中的時間，或用 --ui-scale、--rect 手動指定。')
 

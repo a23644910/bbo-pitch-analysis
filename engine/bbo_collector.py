@@ -101,9 +101,9 @@ def pitcher_player_now(sb, team, team_tracker, name_tracker):
 
 class GameSplitter:
     """開著不關、連打好幾場：看記分板判斷「新的一場開始了」。
-    條件（連續兩次讀到才算）：0 好 0 壞 0 出局，而且
-      - 總分比這場最高分還少（換場分數會歸零），或
-      - 回到 1 局上、0:0，但這場已經打到 2 局以上。"""
+    條件（連續兩次讀到才算）：0 好 0 壞 0 出局、局數是 1 上（或讀不到），而且
+      - 比分回到 0:0（這場之前有過分數），或
+      - 回到 1 局上、0:0（或比分讀不到），但這場已經打到 2 局以上。"""
 
     def __init__(self):
         self.no = 1
@@ -117,8 +117,11 @@ class GameSplitter:
         sa, sh, inn = sb.get('score_away'), sb.get('score_home'), sb.get('inning')
         tot = sa + sh if sa is not None and sh is not None else None
         fresh = sb.get('balls') == 0 and sb.get('strikes') == 0 and sb.get('outs') == 0
-        reset = fresh and ((tot is not None and tot < self.max_total) or
-                           (inn == 1 and sb.get('half') == '上' and tot in (None, 0) and self.max_inn >= 2))
+        # 新的一場一定是 1 局上、0:0。以前「總分變少」就算新的一場：比分讀錯（7 讀成 1）就被切開
+        # （11/30 整部直播 3 場被切成 11 場，都是局數 3～7、比分讀錯）→ 局數讀得到又不是 1 上，就不算
+        start = inn in (None, 1) and sb.get('half') in (None, '上')
+        reset = fresh and start and ((tot == 0 and self.max_total > 0) or
+                                     (inn == 1 and sb.get('half') == '上' and tot in (None, 0) and self.max_inn >= 2))
         if reset:
             self.cand += 1
             if self.cand >= 2:
@@ -371,6 +374,8 @@ def run(args, source, hotkeys=None):
     writer.block = video
     writer.start()
     db = PitcherDB(args.db or paths.DB)
+    if video:
+        db.set_lossy(True)      # 影片：投手名字用亮度分、門檻 0.92（壓縮過的金色名字條原本會被拆成好幾張卡）
     tracker = PitchTracker(out_dir, writer, db, save_images=not args.lite)
     tracker.lossy = video
     ptrack = PitcherTracker(db)

@@ -62,11 +62,15 @@ for scale, size, rect in [(1.75, (3360, 1890), (0, 0, 3360, 1890)),
 print('版面校正 OK（1.75／1／1.5／1.2 倍填滿畫面、0.8 倍有黑邊）')
 
 # 2. 假影片（1920×1080、每張記分板停 2 秒）跑完整個流程
-fps, hold = 10, 2.0
+fps, hold, lobby = 10, 2.0, 75
 vid = os.path.join(TMP, 'fake_20261205_2300.avi')
 wr = cv2.VideoWriter(vid, cv2.VideoWriter_fourcc(*'MJPG'), fps, (1920, 1080))
 assert wr.isOpened(), '這台電腦的 OpenCV 寫不了 MJPG 影片'
 frames = [frame_with(c, 1.0, (1920, 1080), (0, 0, 1920, 1080)) for c in crops]
+hall = np.zeros((1080, 1920, 3), np.uint8)
+hall[:] = (120, 90, 60)
+for _ in range(int(fps * lobby)):      # 開頭先在大廳 75 秒（版面校正要跳過去找，大廳每秒只看 2 格）
+    wr.write(hall)
 for f in frames:
     for _ in range(int(fps * hold)):
         wr.write(f)
@@ -81,7 +85,8 @@ gd = os.path.join(caps, dirs[0])
 meta = json.load(open(os.path.join(gd, 'meta.json'), encoding='utf-8'))
 v = meta['video']
 assert v['kind'] == 'other' and abs(v['ui_scale'] - 1.0) <= 0.02, v
-assert abs(meta['minutes'] - len(frames) * hold / 60) < 0.05, meta['minutes']     # 影片時間，不是跑了多久
+assert abs(meta['minutes'] - (lobby + len(frames) * hold) / 60) < 0.05, meta['minutes']     # 影片時間，不是跑了多久
+assert v['calibration']['at'][0] >= lobby, v['calibration']        # 記分板是大廳之後才出現的
 ev = [r for r in csv.DictReader(open(os.path.join(gd, 'events.csv'), encoding='utf-8-sig')) if r['type'] == 'count']
 assert len(ev) >= len(frames) - 2, (len(ev), len(frames))   # 燈號每換一次就記一次
 # 只比上下半＋球數（局數在糊的記分板是用上下半交替推的，這段假影片中間跳過幾個半局，推不準是正常的）
@@ -92,4 +97,4 @@ assert hit >= len(want) - 2, (got, want)
 iss = json.load(open(os.path.join(gd, 'issues.json'), encoding='utf-8'))
 assert iss['summary']['source'] == 'video_other', iss['summary']
 assert not os.path.exists(os.path.join(os.environ['BBO_DATA'], 'db')), '影片不能寫進平常比賽的資料庫'
-print(f'讀影片測試通過（假影片 {len(frames) * hold:.0f} 秒、記到 {len(ev)} 次燈號變化，對上答案 {hit}/{len(want)}）')
+print(f'讀影片測試通過（假影片：大廳 {lobby} 秒＋記分板 {len(frames) * hold:.0f} 秒、記到 {len(ev)} 次燈號變化，對上答案 {hit}/{len(want)}）')

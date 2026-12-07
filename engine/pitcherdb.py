@@ -58,8 +58,25 @@ def _crop(img, box):
     return img[y1:y2, x1:x2]
 
 
-def read_panel(panel_img):
-    """回傳 None（面板沒出現）或 dict(mask, bar, color)"""
+LOSSY_MATCH = 0.92                 # 影片：同一張卡 156/157 次 ≥0.92；只差年份的不同卡（22／24 E.菲利浦斯）0.89
+
+
+def _lossy_name_mask(big, inner_box):
+    """影片（壓縮過）：名字用亮度分（比名字條底色亮一截的就是字）。
+    原本「V>200、S<70」在金色條（P.尼克羅：奶油色字）會斷成碎片，每次形狀都不一樣 → 11/30 整部直播 30 張卡被拆成 191 個編號。"""
+    g = cv2.cvtColor(big, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    x1, y1, x2, y2 = inner_box
+    inner = g[y1:y2, x1:x2]
+    bg = float(np.median(inner))
+    hi = float(np.percentile(inner, 99))
+    if hi - bg < 40:
+        return None
+    return (g > bg + 0.45 * (hi - bg)).astype(np.uint8)
+
+
+def read_panel(panel_img, lossy=False):
+    """回傳 None（面板沒出現）或 dict(mask, bar, color)
+    lossy：影片（壓縮過）→ 標題用寬鬆的門檻，名字用亮度分"""
     im = panel_img
     if im is None or im.size == 0:
         return None
@@ -72,7 +89,7 @@ def read_panel(panel_img):
     # 只比標題白字（背景會跟著球場變，v0.4 第一版就是被背景騙了）
     if tpl is None:
         return None
-    if scaled:
+    if scaled or lossy:
         hw = ((hb[..., 2] > 130) & (hb[..., 1] < 110)).astype(np.float32)
         if hw.sum() < 50 or cv2.matchTemplate(cv2.GaussianBlur(hw, (0, 0), 1), cv2.GaussianBlur(tpl, (0, 0), 1),
                                               cv2.TM_CCOEFF_NORMED).max() < 0.8:
@@ -84,9 +101,14 @@ def read_panel(panel_img):
     x1, y1, x2, y2 = NAME_BOX
     P = PAD
     big = im[max(0, y1 - P):y2 + P, max(0, x1 - P):x2 + P]
-    hsv = cv2.cvtColor(big, cv2.COLOR_BGR2HSV)
-    mask_pad = ((hsv[..., 2] > 200) & (hsv[..., 1] < 70)).astype(np.uint8)
     oy, ox = y1 - max(0, y1 - P), x1 - max(0, x1 - P)
+    if lossy:
+        mask_pad = _lossy_name_mask(big, (ox, oy, ox + (x2 - x1), oy + (y2 - y1)))
+        if mask_pad is None:
+            return None
+    else:
+        hsv = cv2.cvtColor(big, cv2.COLOR_BGR2HSV)
+        mask_pad = ((hsv[..., 2] > 200) & (hsv[..., 1] < 70)).astype(np.uint8)
     mask = mask_pad[oy:oy + (y2 - y1), ox:ox + (x2 - x1)]
     if mask.sum() < 10:
         return None
@@ -145,6 +167,8 @@ class PitcherDB:
             with open(self.meta_path, encoding='utf-8') as f:
                 self.meta = json.load(f)
         self.soft = prefix == 'U'   # 玩家名字：跨電腦／解析度也要認得（見 SOFT_*）
+        self.lossy = False          # 影片：名字用亮度分、門檻 LOSSY_MATCH（set_lossy）
+        self.match_th = MATCH
         self.refs = {}
         self.alts = {}              # pid → [另外存的樣子]（pitchers/<id>_alt<n>_mask.png）
         self.last_soft = None       # 上一次 match 是不是用模糊比法對到的（identify 用來加樣板）
@@ -161,6 +185,11 @@ class PitcherDB:
                 m = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
                 if m is not None:
                     self.alts.setdefault(pid, []).append((m > 127).astype(np.uint8))
+
+    def set_lossy(self, on=True):
+        """影片的投手卡資料庫：名字遮罩用亮度分（read_panel lossy），同一張卡的門檻提高到 0.92"""
+        self.lossy = bool(on)
+        self.match_th = LOSSY_MATCH if on and self.prefix == 'P' else MATCH
 
     def _masks(self, pid):
         return ([self.refs[pid]] if pid in self.refs else []) + self.alts.get(pid, [])
@@ -190,17 +219,17 @@ class PitcherDB:
             n = float(r.sum())
             if n >= 40:
                 cover.append((float(ov[i]) / n, float(cnt[i]) / n, pid))
-        if best[1] < MATCH and cover:
+        if best[1] < self.match_th and cover:
             cover.sort(reverse=True)
             rec, extra, pid = cover[0]
             second = cover[1][0] if len(cover) > 1 else 0.0
             if rec >= COVER and second < 0.7 and extra <= 3.0:
-                return pid, MATCH
-        if best[1] < MATCH and self.soft and raw:
+                return pid, self.match_th
+        if best[1] < self.match_th and self.soft and raw:
             sp = self._soft_match(mp, raw)
             if sp:
                 self.last_soft = sp
-                return sp, MATCH
+                return sp, self.match_th
         return best
 
     def _soft_match(self, mp, raw):
@@ -264,7 +293,7 @@ class PitcherDB:
             if s > best[1] or (s == best[1] and soft and not self.last_soft):
                 best = (pid, s)
                 soft = r if self.last_soft else None
-        if best[1] >= MATCH:
+        if best[1] >= self.match_th:
             if soft is not None:
                 self.add_alt(best[0], soft)
             return best[0], False
@@ -381,13 +410,14 @@ class PitcherTracker:
         if now - self.last_read < self.every:
             return self.current
         self.last_read = now
-        r = read_panel(panel_img)
+        r = read_panel(panel_img, lossy=self.db.lossy)
         if r is None:
             return self.current
         pid, s = self.db.match(r)
-        if s >= MATCH and pid == self.prev and now - self.changed_at < self.STALE:
+        th = self.db.match_th
+        if s >= th and pid == self.prev and now - self.changed_at < self.STALE:
             return self.current  # 還是上半局的投手，先不算
-        if s >= MATCH:
+        if s >= th:
             self.current = pid
             self.pending = []
             return pid

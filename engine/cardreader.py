@@ -104,31 +104,16 @@ SCALED_MARGIN = 0.12  # 而且要比第二像的球種高這麼多（避免 KJ�
 SCALED_SHARP_MARGIN = 0.05  # 差不到 0.12 時：不模糊再比，第一名要贏這麼多
 
 
-def _read_name_scaled(t, s, allow_new=True, lossy=False):
-    """Windows 放大過的畫面：在放大的解析度直接讀（不要先縮小，縮了會再糊一次）
-    lossy（影片）：最左或最右的筆畫常被壓縮抹掉 → 遮罩比樣板窄時，左邊／右邊／兩邊補空白到樣板寬再比，取最高
-    （11/30 直播「卡特球」左邊「卜」的橫線不見：寬 39 比樣板 43，0.33 → 補了之後認得）"""
+def _read_name_scaled(t, s, allow_new=True):
+    """Windows 放大過的畫面：在放大的解析度直接讀（不要先縮小，縮了會再糊一次）"""
     v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
     vb = cv2.GaussianBlur(v, (0, 0), SCALED_BLUR)
     width = t.shape[1] / s
-    cache = {}
-
-    def padded(w):
-        d = int(round(w * s)) - t.shape[1]
-        if not lossy or d <= 0:
-            return [vb]
-        if d not in cache:
-            cache[d] = [vb] + [cv2.GaussianBlur(cv2.resize(np.pad(t, ((0, 0), (k, d - k))).astype(np.float32), (96, 20),
-                                                           interpolation=cv2.INTER_AREA), (0, 0), SCALED_BLUR)
-                               for k in sorted({0, d // 2, d})]
-        return cache[d]
-
     by = {}
     for lab, rep, w in _templates()['name']:
         if abs(w - width) > 8:
             continue
-        rb = cv2.GaussianBlur(rep, (0, 0), SCALED_BLUR)
-        sc = max(_ncc(x, rb) for x in padded(w))
+        sc = _ncc(vb, cv2.GaussianBlur(rep, (0, 0), SCALED_BLUR))
         if sc > by.get(lab, -1):
             by[lab] = sc
     ranked = sorted(by.items(), key=lambda x: -x[1])
@@ -155,7 +140,96 @@ def _luma_blue_text(img):
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     _, m = cv2.threshold(g, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     bl = cv2.GaussianBlur(img, (0, 0), 1.5).astype(np.int16)
-    return (m.astype(bool) & ((bl[..., 0] - bl[..., 2]) > 25)).astype(np.uint8)
+    m = (m.astype(bool) & ((bl[..., 0] - bl[..., 2]) > 25)).astype(np.uint8)
+    # 從上通到下的直線（好球帶的淺藍框線剛好經過字卡旁邊）不是字：字只有十幾格高（11/30 直播「R-速球」被框線拉寬認不出來）
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
+    H = m.shape[0]
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if y == 0 and y + h >= H:
+            m[lab == i] = 0
+    return m
+
+
+LOSSY_MATCH = 0.80    # 影片：認對的大多 0.9 以上；BALL 圓卡、細的「-」被抹掉的 0.83～0.85（11/30 直播 522 張字卡）
+LOSSY_MARGIN = 0.10   # 第一名要贏第二名這麼多
+LOSSY_NEW = 0.85      # 沒看過的球種：跟已經暫時命名的「新球種N」這麼像就算同一個
+
+
+def _norm96(a, blur=True):
+    v = cv2.resize(a.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
+    return cv2.GaussianBlur(v, (0, 0), SCALED_BLUR) if blur else v
+
+
+def _pads(a, W):
+    """窄的那邊補空白到寬 W：靠左、置中、靠右三種"""
+    d = W - a.shape[1]
+    if d <= 0:
+        return [a]
+    return [np.pad(a, ((0, 0), (k, d - k))) for k in sorted({0, d // 2, d})]
+
+
+class _LossyMatcher:
+    """影片：這次的字（遮罩 t，畫面像素）跟樣板（96×20＋原尺寸寬）比。
+    壓縮會把最左／右的筆畫抹掉（變窄），或多黏一點雜點（變寬）→ 窄的那邊補空白（靠左、置中、靠右）到一樣寬再比，取最高。"""
+
+    def __init__(self, t, s):
+        self.t, self.s = t, s
+        self.width = t.shape[1] / s
+        self.cache = {}
+
+    def score(self, rep, w, blur=True):
+        """blur=False：不模糊再比（前兩名只差一個字時用）"""
+        t = self.t
+        wt, wr = t.shape[1], max(1, int(round(w * self.s)))
+        rb = cv2.GaussianBlur(rep, (0, 0), SCALED_BLUR) if blur else rep
+        if wt <= wr:
+            k = (wr, blur)
+            if k not in self.cache:
+                self.cache[k] = [_norm96(x, blur) for x in _pads(t, wr)]
+            return max(_ncc(x, rb) for x in self.cache[k])
+        k = ('self', blur)
+        if k not in self.cache:
+            self.cache[k] = _norm96(t, blur)
+        b = cv2.resize(rep, (wr, t.shape[0]), interpolation=cv2.INTER_LINEAR)
+        return max(_ncc(self.cache[k], _norm96(x, blur)) for x in _pads(b, wt))
+
+
+def _read_name_lossy(t, s, allow_new=True):
+    m = _LossyMatcher(t, s)
+    by = {}
+    for lab, rep, w in _templates()['name']:
+        if abs(w - m.width) > 8:
+            continue
+        sc = m.score(rep, w)
+        if sc > by.get(lab, -1):
+            by[lab] = sc
+    ranked = sorted(by.items(), key=lambda x: -x[1])
+    if ranked and ranked[0][1] >= LOSSY_MATCH and (len(ranked) < 2 or ranked[0][1] - ranked[1][1] >= LOSSY_MARGIN):
+        return ranked[0]
+    if len(ranked) >= 2 and ranked[0][1] >= LOSSY_MATCH:
+        # 前兩名只差一個字（H-二縫 0.95／V-二縫 0.90）：不模糊再比，第一名還是它、而且贏 0.05 才算（跟放大畫面同一招）
+        sharp = {}
+        for lab, rep, w in _templates()['name']:
+            if lab in (ranked[0][0], ranked[1][0]) and abs(w - m.width) <= 8:
+                sharp[lab] = max(sharp.get(lab, -1), m.score(rep, w, blur=False))
+        if sharp.get(ranked[0][0], -1) - sharp.get(ranked[1][0], -1) >= SCALED_SHARP_MARGIN:
+            return ranked[0]
+    best = ranked[0][1] if ranked else 0.0
+    if not allow_new or not _NEW['path'] or m.width < 20:
+        return None, best
+    # 沒看過的球種：跟已經暫時命名的比（同一套補空白比法，寬度差 8 以內），都不像才給新名字
+    items = _new_items()
+    nb = (None, 0.0)
+    for lab, rep, w in items:
+        if abs(w - m.width) > 8:
+            continue
+        sc = m.score(rep, w)
+        if sc > nb[1]:
+            nb = (lab, sc)
+    if nb[1] >= LOSSY_NEW:
+        return nb[0], best
+    return _add_new(cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA), m.width), best
 
 
 def read_name(img, scale=1.0, soft=False, lossy=False, allow_new=True):
@@ -165,8 +239,10 @@ def read_name(img, scale=1.0, soft=False, lossy=False, allow_new=True):
     t = _trim(_clean_name_mask(_luma_blue_text(img) if lossy else _blue_text(img)))
     if t is None or t.shape[1] < 10 * scale:
         return None, 0.0
-    if soft or lossy or abs(scale - 1.0) > 0.01:
-        return _read_name_scaled(t, scale, allow_new, lossy)
+    if lossy:
+        return _read_name_lossy(t, scale, allow_new)
+    if soft or abs(scale - 1.0) > 0.01:
+        return _read_name_scaled(t, scale, allow_new)
     v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
     best = (None, 0.0)
     for lab, rep, w in _templates()['name']:
@@ -219,6 +295,12 @@ def provisional(v, width, blur=False):
             best = (lab, s)
     if best[1] >= 0.85:
         return best[0]
+    return _add_new(v, width)
+
+
+def _add_new(v, width):
+    """給一個新的暫時名字「新球種N」，存進 db\\new_pitch_names.npz"""
+    items = _new_items()
     lab = f'新球種{len(items) + 1}'
     items.append((lab, v.astype(np.float32), float(width)))
     try:

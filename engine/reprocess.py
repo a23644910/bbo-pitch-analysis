@@ -63,6 +63,8 @@ def reprocess(game_dir, db_folder):
 
     # 記分板與面板，照時間順序跑一遍
     db = PitcherDB(db_folder)
+    if lossy:
+        db.set_lossy(True)
     set_new_names_path(os.path.join(db_folder, "new_pitch_names.npz"))
     tr = PitcherTracker(db, every=0)
     nt = NameTracker(PitcherDB(os.path.join(db_folder, 'players1v1'), prefix='S'), every=0)
