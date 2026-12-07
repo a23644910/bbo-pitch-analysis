@@ -295,6 +295,7 @@ class Writer(threading.Thread):
         self.bytes = 0
         self.files = 0
         self.dropped = 0
+        self.block = False      # 影片：處理比存檔快的時候等存檔，不要丟圖（即時遊戲不能等，滿了就丟）
 
     @property
     def full(self):
@@ -306,7 +307,10 @@ class Writer(threading.Thread):
             self.dropped += 1
             return False
         try:
-            self.q.put_nowait((path, img, quality, scale))
+            if self.block:
+                self.q.put((path, img, quality, scale))
+            else:
+                self.q.put_nowait((path, img, quality, scale))
             return True
         except queue.Full:
             self.dropped += 1

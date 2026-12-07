@@ -54,6 +54,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
   - 狀態列每 15 秒印「抓圖 ms、處理 ms」（平均）；meta.json 有 grab_ms_avg、proc_ms_avg、capture_size、ui_fix。
   - 結束（關遊戲 15 秒／F10／手機按更新）：fill_multi、電腦場不進資料庫、寫 report.html、db/report.html、問題報告、zip。
 - **問題紀錄＋賽後問題報告**（v2.0.13，P2-1／P2-2）：`engine/issues.py`。比賽結束後（即時、重新整理都會；之後讀影片也用同一個）只讀這場存下來的東西（pitches.csv、events.csv、存下來的圖、資料庫），寫 `issues.jsonl`、`issues.json`、`issues.md`（＋`issues\` 新玩家／新投手卡的名字圖）。每個問題有 type、severity、idx、guess、conf、img（場次資料夾裡的相對路徑）、ask（要問的事）、answer_keys（回答欄位）——Gemini 判讀（P2-3）照這個回答。類型：new_pitch、no_pitch_name、no_speed、odd_speed（<100 或 >175）、no_pitcher_card、no_team、wrong_player_id、no_scoreboard、count_jump（一球一球跟球數：接不起來＝漏球或讀錯；兩球隔 <4 秒球數沒變＝同一球記了兩次）、new_player、new_pitcher_card。規則測試 `python tests/test_issues.py`（GitHub Actions 每次跑）。手動重寫一場：`python engine/issues.py 場次`。
+- **讀影片**（v2.0.14，P1-1／P1-3／P1-4）：`python engine/video_run.py 影片 [--kind own|other] [--start 1:49:30 --end … --epoch "2026-11-30 20:00"]`（`7_讀影片.bat`：拖自己的直播檔，`--kind own`）。`video_source.VideoSource` 當畫面來源、影片時間當時鐘（`source.clock`：sleep 只是往後看，不真的等），`run()` 跟即時同一套（平常每秒 10 格、球在飛 30 格；30 秒沒記分板也沒 TAB＝大廳、選單，每秒 2 格）。開頭版面校正：每 2 秒一張，記分板 B、O 字貼右上角試倍率（0.6～2.2）；對不到（有黑邊、旁邊有欄位）就在畫面右上找 B、O 字的位置推回遊戲範圍（假設 16:9、上下黑邊一樣寬）；3 張一致才定案。影片是壓縮過的（`lossy`，只有影片走這條，即時完全不變）：球種用亮度抓字（顏色只有一半解析度）＋模糊比對＋最左／右筆畫不見時補空白再比；字卡每格都讀、留最清楚那格，對不到樣板收尾才暫時命名「新球種N」；球速黏在一起的兩個數字切開；記分板讀不到的欄位用模糊那套補；tab 存 jpg、不存研究用軌跡圖；存檔不丟圖（等存完）。結果在 `data\video\captures\bbo_影片裡的時間\`，資料庫 `data\video\db_own`／`db_other`（不進平常比賽的資料庫；`reprocess.py` 看到 meta.json 的 `video` 也自動用影片的資料庫）。11/30 直播 3 段片段（5 分半、29 球）：球種 26/26（含 3 種新球種）、球速 26/26、記分板、誰投誰打都有；1 球盜壘時鏡頭切走、字卡不在好球帶 → 記成擊到（問題報告的 count_jump 有抓到）。速度：這裡 2 核心約 3.5 倍速。還沒做：別人一般視野影片的好球帶擬合、`view` 欄位、SQLite（P1-2）、批次工具（P1-5）。
 - `engine/hud_server.py`＋`hud_live.html`：0.0.0.0:8765，/state 每秒輪詢（沒變只回版本號）、/update、POST /update/apply。
 - `engine/reprocess.py`：用存下來的截圖重新整理一場。v0.6.2 以後：即時記的誰投／誰打／投手卡有值就保留，只補空白。
 
@@ -89,7 +90,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 - 筆電：程式在 `Downloads\bbo-pitch-analysis-main\bbo-pitch-analysis-main`，資料庫 `G:\我的雲端硬碟\BBO投球分析\db`，遊戲全螢幕 1360×768。
 - 桌機：程式在桌面（12/5 重新下載後在 `bbo-pitch-analysis-main (1)\bbo-pitch-analysis-main`），雲端硬碟是 **I:**（`I:\我的雲端硬碟\BBO投球分析`），遊戲 1920×1080、寬的視野；也是直播用的電腦。螢幕縮放 175%，遊戲開視窗模式時被放大成 3360×1890（見上面「Windows 顯示縮放」）。12/7 試過覆寫高 DPI 縮放（清楚但視窗／字太小），使用者決定維持放大的糊畫面 → 程式要在 1.75 倍下讀好，不要再建議改設定。
 - 改 SQLite 時注意：雲端同步＋資料庫鎖檔 → 同一時間只能一台寫。
-- 影片素材：`我的雲端硬碟\BBO投球分析\影片素材\`（candidates.csv、samples\、摘要.md）。（桌機上是 `I:\我的雲端硬碟\BBO投球分析\影片素材`）
+- 影片素材：`我的雲端硬碟\BBO投球分析\影片素材\`（candidates.csv、samples\、摘要.md、clips\：11/30 直播 3 段測試片段，切成 9 MB 分割檔，有其他玩家 ID → 不放 GitHub）。整部直播留在桌機 `%USERPROFILE%\Videos\BBO\`。（桌機上是 `I:\我的雲端硬碟\BBO投球分析\影片素材`）
 
 ## 版本與發佈
 - 版本號只寫在 `version.json`，格式 `主.次.修`；updater 用數字比大小，只有遠端比較大才提示；遠端版本用 GitHub API 讀。
@@ -106,6 +107,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
   - `tests/` 在 `.gitattributes` 設了 export-ignore：使用者更新下載的 main.zip 不含測試圖。
   - 投手卡、誰投誰打：答案有其他玩家 ID，**不放 GitHub**，放使用者雲端硬碟 `BBO投球分析\測試資料\`（截圖在 `captures\給Claude\`）。`python tools/dev/accuracy.py --private 資料夾 [--scale 1.75] [-v] [--check|--update]`：資料夾放 `captures\`（解壓那 25 包）、`who_labels.csv`、`who_players.csv`、`players_start\`（比賽前的玩家資料庫）；基準 `expected_private_x1.json`、`_x1.75.json` 也在雲端硬碟。改認人的程式一定要跑（1 倍和 1.75 倍都跑）。
   - 還沒有：筆電／1920 清晰畫面、漏球。
+- 讀影片：`python tests/test_issues.py`、`python tests/test_video.py`（假影片：版面校正 1.75／1／1.5／1.2／0.8 倍＋黑邊、整個流程跑完、燈號變化對答案、不寫進平常資料庫）。GitHub Actions 每次跑。
 
 ## 待做
 見 `docs/分工看板.md`（順序和負責人都在那裡）。

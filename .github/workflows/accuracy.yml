@@ -19,3 +19,5 @@ jobs:
         run: python tools/dev/accuracy.py --check
       - name: 問題紀錄規則
         run: python tests/test_issues.py
+      - name: 讀影片（假影片跑完整個流程）
+        run: python tests/test_video.py

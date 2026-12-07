@@ -47,6 +47,7 @@ def reprocess(game_dir, db_folder):
     # 重新整理只有燈號變化那幾張畫面）→ 有值就保留，只補空白
     trust_live = False
     soft = False      # Windows 放大過的畫面（桌機視窗模式）：存下來的字卡是糊的 → 球種用模糊比對
+    lossy = False     # 影片（壓縮過）：球種用亮度抓字、記分板讀不到的欄位用模糊那套補
     try:
         import json
         with open(os.path.join(game_dir, 'meta.json'), encoding='utf-8') as f:
@@ -54,6 +55,7 @@ def reprocess(game_dir, db_folder):
         ver = tuple(int(x) for x in str(meta.get('version', '0')).split('.')[:3])
         trust_live = ver >= (0, 6, 2)
         soft = bool(meta.get('ui_fix'))
+        lossy = bool(meta.get('video'))
     except (OSError, ValueError):
         pass
     with open(os.path.join(game_dir, 'events.csv'), encoding='utf-8-sig') as f:
@@ -72,7 +74,7 @@ def reprocess(game_dir, db_folder):
     for t, i in events:
         sb = imread(os.path.join(game_dir, 'count', f'c{i:04d}_sb.png'))
         if sb is not None:
-            s = read_scoreboard(sb)
+            s = read_scoreboard(sb, lossy=lossy)
             if s.get('visible'):
                 sb_last, sb_t = s, t
                 if tt.mode != 'multi':
@@ -206,10 +208,10 @@ def reprocess(game_dir, db_folder):
             if h:
                 _, _, x, y, w = h
                 cx = x + w // 2
-                nm, ns = read_name(card[y + 34:y + 56, max(0, cx - 62):cx + 62], soft=soft)
+                nm, ns = read_name(card[y + 34:y + 56, max(0, cx - 62):cx + 62], soft=soft, lossy=lossy)
                 # 放大過的場次（soft）：球速用即時讀的，不重讀。存下來的字卡縮回原尺寸後很糊，
                 # 開頭的「1」常讀不到（12/5 桌機兩場 18 球變成 43.5、55.4 這種）；即時是在放大的解析度讀，準
-                sp = None if soft else read_speed(card[y + 55:y + 78, max(0, cx - 62):cx + 62])
+                sp = None if soft else read_speed(card[y + 55:y + 78, max(0, cx - 62):cx + 62], lossy=lossy)
                 if nm:
                     r['pitch'], r['name_score'] = nm, ns
                 if sp:
@@ -278,5 +280,17 @@ if __name__ == '__main__':
         sys.exit(1)
     dbf = sys.argv[2] if len(sys.argv) > 2 else paths.DB
     for game in sys.argv[1:2]:
-        rows, rp, dbr = reprocess(paths.game_dir(game), dbf)
+        gd = paths.game_dir(game)
+        if len(sys.argv) <= 2:
+            # 讀影片產生的場次：預設用影片自己的資料庫（data\video\db_own／db_other），不要寫進平常比賽的資料庫
+            try:
+                import json
+                with open(os.path.join(gd, 'meta.json'), encoding='utf-8') as f:
+                    v = json.load(f).get('video')
+                if v:
+                    dbf = os.path.join(paths.DATA, 'video', f"db_{v.get('kind', 'other')}")
+                    print(f'（影片的場次：用影片的資料庫 {dbf}）')
+            except (OSError, ValueError):
+                pass
+        rows, rp, dbr = reprocess(gd, dbf)
         print(f'{len(rows)} 球；摘要 {rp}；資料庫 {dbr}')

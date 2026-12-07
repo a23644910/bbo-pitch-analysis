@@ -353,7 +353,9 @@ def _read_compact(u):
     return out
 
 
-def read_scoreboard(sb_img, _compact_try=True):
+def read_scoreboard(sb_img, _compact_try=True, lossy=False):
+    """lossy：影片（壓縮過）→ 一般樣板讀不到的欄位跟放大畫面一樣用模糊的那套補
+    （11/30 直播片段：主隊比分 15/50 → 47/50，黃色數字被壓縮抹開）"""
     global _compact
     im = sb_img
     scaled = im.shape[1] != SB_W or im.shape[0] != SB_H   # Windows 放大過（或影片）的記分板：字比較糊
@@ -414,7 +416,7 @@ def read_scoreboard(sb_img, _compact_try=True):
                     else:
                         s2 = max(s2, r)
         out['me_row'] = 'away' if s1 > 0.7 and s1 > s2 else ('home' if s2 > 0.7 and s2 > s1 else None)
-    if scaled:
+    if scaled or lossy:
         # 糊的畫面：一般樣板讀不到的欄位，用小記分板那套（模糊過的樣板＋局數用上下半推算）補（12/5 桌機 1.75 倍）
         k = _read_compact(im)
         for key in ('inning', 'half', 'score_away', 'score_home', 'weather', 'wind_dir', 'wind_speed', 'wind_kind'):

@@ -1,0 +1,95 @@
+# -*- coding: utf-8 -*-
+"""讀影片（engine/video_source.py、video_run.py）的測試：用準確度基準的記分板圖做一段假影片，
+確認版面校正量得到倍率、影片時鐘跑得完、燈號變化有記到、場次資料夾（meta.video、問題報告）都有寫。
+GitHub Actions 每次 push／PR 跑（python tests/test_video.py）。真的直播片段有其他玩家 ID，不放 GitHub。"""
+import csv
+import json
+import os
+import sys
+import tempfile
+
+import cv2
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = tempfile.mkdtemp(prefix='bbo_video_test_')
+os.environ['BBO_DATA'] = os.path.join(TMP, 'data')        # 不碰使用者的資料
+sys.path.insert(0, os.path.join(ROOT, 'engine'))
+import video_source as vs  # noqa: E402
+import video_run  # noqa: E402
+
+BASE = os.path.join(ROOT, 'tests', 'baseline')
+GAME = 'bbo_20261205_232805'
+SRC_SCALE = 1.75          # 基準的記分板圖是桌機 1.75 倍畫面裁的（632×149）
+
+# 記分板有答案、球數一直在變的幾張（照時間順序）
+labels = [r for r in csv.DictReader(open(os.path.join(BASE, 'scoreboards.csv'), encoding='utf-8-sig'))
+          if r['game'] == GAME and r['visible'] == '1']
+picked, last = [], None
+for r in labels:
+    key = (r['balls'], r['strikes'], r['outs'])
+    if key != last:
+        picked.append(r)
+        last = key
+    if len(picked) >= 8:
+        break
+assert len(picked) >= 6, len(picked)
+crops = [cv2.imread(os.path.join(BASE, 'scoreboards', GAME, f"c{int(r['idx']):04d}.png")) for r in picked]
+
+
+def frame_with(sb, scale, size, rect):
+    """假畫面：草地色背景＋記分板貼在遊戲範圍 rect 的右上角（照 scale 縮放）"""
+    W, H = size
+    img = np.zeros((H, W, 3), np.uint8)
+    img[:] = (30, 30, 30)
+    x1, y1, x2, y2 = rect
+    img[y1:y2, x1:x2] = (40, 110, 50)
+    s = cv2.resize(sb, (int(round(sb.shape[1] * scale / SRC_SCALE)), int(round(sb.shape[0] * scale / SRC_SCALE))),
+                   interpolation=cv2.INTER_AREA if scale < SRC_SCALE else cv2.INTER_CUBIC)
+    img[y1:y1 + s.shape[0], x2 - s.shape[1]:x2] = s
+    return img
+
+
+# 1. 版面校正：填滿畫面（各種倍率）、有黑邊／旁邊有欄位
+for scale, size, rect in [(1.75, (3360, 1890), (0, 0, 3360, 1890)),
+                          (1.0, (1920, 1080), (0, 0, 1920, 1080)),
+                          (1.5, (1920, 1080), (0, 0, 1920, 1080)),
+                          (1.2, (1920, 1080), (0, 0, 1920, 1080)),
+                          (0.8, (1920, 1080), (0, 108, 1536, 972))]:
+    s, r, sc = vs.calibrate_frame(frame_with(crops[0], scale, size, rect))
+    assert s is not None and abs(s - scale) <= 0.03, (scale, s, sc)
+    assert abs(r[2] - rect[2]) <= 6 and abs(r[1] - rect[1]) <= 6, (scale, rect, r)
+print('版面校正 OK（1.75／1／1.5／1.2 倍填滿畫面、0.8 倍有黑邊）')
+
+# 2. 假影片（1920×1080、每張記分板停 2 秒）跑完整個流程
+fps, hold = 10, 2.0
+vid = os.path.join(TMP, 'fake_20261205_2300.avi')
+wr = cv2.VideoWriter(vid, cv2.VideoWriter_fourcc(*'MJPG'), fps, (1920, 1080))
+assert wr.isOpened(), '這台電腦的 OpenCV 寫不了 MJPG 影片'
+frames = [frame_with(c, 1.0, (1920, 1080), (0, 0, 1920, 1080)) for c in crops]
+for f in frames:
+    for _ in range(int(fps * hold)):
+        wr.write(f)
+wr.release()
+
+rc = video_run.main([vid, '--epoch', '2026-12-05 23:00', '--fps', '10'])
+assert rc == 0, rc
+caps = os.path.join(os.environ['BBO_DATA'], 'video', 'captures')
+dirs = sorted(os.listdir(caps))
+assert dirs == ['bbo_20261205_230000'], dirs          # 資料夾名字＝影片裡的時間
+gd = os.path.join(caps, dirs[0])
+meta = json.load(open(os.path.join(gd, 'meta.json'), encoding='utf-8'))
+v = meta['video']
+assert v['kind'] == 'other' and abs(v['ui_scale'] - 1.0) <= 0.02, v
+assert abs(meta['minutes'] - len(frames) * hold / 60) < 0.05, meta['minutes']     # 影片時間，不是跑了多久
+ev = [r for r in csv.DictReader(open(os.path.join(gd, 'events.csv'), encoding='utf-8-sig')) if r['type'] == 'count']
+assert len(ev) >= len(frames) - 2, (len(ev), len(frames))   # 燈號每換一次就記一次
+# 只比上下半＋球數（局數在糊的記分板是用上下半交替推的，這段假影片中間跳過幾個半局，推不準是正常的）
+got = [e['info'].lstrip('0123456789') for e in ev]
+want = [f"{r['half']} B{r['balls']}S{r['strikes']}O{r['outs']}" for r in picked[1:]]
+hit = sum(w in got for w in want)
+assert hit >= len(want) - 2, (got, want)
+iss = json.load(open(os.path.join(gd, 'issues.json'), encoding='utf-8'))
+assert iss['summary']['source'] == 'video_other', iss['summary']
+assert not os.path.exists(os.path.join(os.environ['BBO_DATA'], 'db')), '影片不能寫進平常比賽的資料庫'
+print(f'讀影片測試通過（假影片 {len(frames) * hold:.0f} 秒、記到 {len(ev)} 次燈號變化，對上答案 {hit}/{len(want)}）')

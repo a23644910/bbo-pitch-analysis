@@ -64,6 +64,8 @@ DIAG_PITCHES = 15       # 每場前幾球把投球過程的畫面存下來（給
 DIAG_BOX = (480, 300, 1440, 1080)   # 存的範圍（1920x1080 座標）：投手到本壘
 SB_EVERY = 1.0          # 每幾秒讀一次記分板（燈號一變也會讀）
 GAME_GONE_STOP = 15     # 遊戲視窗消失幾秒後自動收尾
+IDLE_AFTER = 30.0       # 影片：這麼久沒看到記分板也沒有 TAB → 當作在大廳、選單
+IDLE_PERIOD = 0.5       # 那時每幾秒看一格
 
 
 def to_base(x, y, w, h):
@@ -133,6 +135,12 @@ class GameSplitter:
         return False
 
 
+def _card_rank(c):
+    """影片：同一球讀到好幾格字卡時挑哪格（讀到的欄位多 → 球種分數高 → 標題對得清楚）"""
+    return ((c['pitch'] is not None) + (c['speed'] is not None),
+            c['name_score'] if c['pitch'] else 0.0, c.get('header_score', 0.0))
+
+
 class PitchTracker:
     """◎ 出現 → 開一球；之後 2.6 秒內找字卡、記最後的 ◎ 位置；時間到就寫一筆。"""
 
@@ -168,6 +176,7 @@ class PitchTracker:
         self.ui_scale = 1.0     # UI 放大倍率（即時遊戲＝1；影片由來源決定）
         self.save_scale = 1.0   # 存圖前縮放（Windows 放大過的畫面存回原本大小）
         self.heavy = False      # 截圖很吃效能（Windows 放大過的大畫面）：少存研究用的軌跡圖、少看幾次左右打
+        self.lossy = False      # 影片（壓縮過）：字卡每格都讀、留最清楚的
 
     def start(self, now, sb_state, sb_time, tab, pid=None, team=None, names=None, pre=None):
         if self.active is not None:
@@ -177,7 +186,8 @@ class PitchTracker:
                        'card': None, 'card_zone': None, 'ring': None, 'ring_frame': None, 'tab': tab,
                        'pid': pid, 'team': team, 'names': dict(names or {}),
                        'game_no': self.game_no, 'track': [], 'hands': [],
-                       'diag': self.idx < DIAG_PITCHES and self.save_images and not self.heavy, 'diag_n': 0}
+                       'diag': self.idx < DIAG_PITCHES and self.save_images and not self.heavy and not self.lossy,
+                       'diag_n': 0}   # 研究用的投球過程圖：影片本身就有，不存
         # ◎ 出現前的畫面：打者還在打擊區站好 → 判斷左右打；前幾球存下來研究
         for t, fr in (pre or []):
             self._look(t, fr, pre=True)
@@ -209,12 +219,17 @@ class PitchTracker:
             self._look(now, frame)
         if a['pid'] is None and self.ptrack is not None and self.ptrack.current:
             a['pid'] = self.ptrack.current
-        if now - a['t0'] >= CARD_START and (a['card'] is None or a['card']['pitch'] is None or a['card']['speed'] is None):
+        need = a['card'] is None or a['card']['pitch'] is None or a['card']['speed'] is None
+        if now - a['t0'] >= CARD_START and (need or self.lossy):
             z = crop(frame, regions['zone'])
-            c = read_card(z, self.ui_scale)
+            # 影片（壓縮過）：字卡淡入時字不清楚 → 每格都讀，留最清楚的那格；對不到樣板先不命名，收尾再用最清楚那格命名
+            c = read_card(z, self.ui_scale, lossy=self.lossy, allow_new=not self.lossy)
             if c is not None:
-                better = a['card'] is None or (c['pitch'] is not None) + (c['speed'] is not None) > \
-                    (a['card']['pitch'] is not None) + (a['card']['speed'] is not None)
+                if self.lossy:
+                    better = a['card'] is None or _card_rank(c) > _card_rank(a['card'])
+                else:
+                    better = a['card'] is None or (c['pitch'] is not None) + (c['speed'] is not None) > \
+                        (a['card']['pitch'] is not None) + (a['card']['speed'] is not None)
                 if better:
                     a['card'] = c
                     a['card_zone'] = z.copy()
@@ -230,6 +245,10 @@ class PitchTracker:
             return
         sb = a['sb']
         c = a['card']
+        if c is not None and self.lossy and c['pitch'] is None and a['card_zone'] is not None:
+            c2 = read_card(a['card_zone'], self.ui_scale, lossy=True, allow_new=True)   # 最清楚那格：沒看過的球種暫時命名
+            if c2 is not None and c2['pitch']:
+                c['pitch'], c['name_score'] = c2['pitch'], c2['name_score']
         if c is not None:
             key = (c['result'], c['pitch'], c['speed'])
             if self.prev_card and a['t0'] - self.prev_card[0] < 6.0 and self.prev_card[1:] == key:
@@ -337,15 +356,23 @@ class PitchTracker:
 
 
 def run(args, source, hotkeys=None):
-    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    # 影片來源（video_source.VideoSource）帶自己的時鐘：影片時間，sleep 只是往後看，不真的等。即時遊戲用真的時間。
+    clk = getattr(source, "clock", None)
+    video = clk is not None
+    if clk is None:
+        clk = time
+    wall_start = time.time()
+    stamp = getattr(source, "stamp", None) or datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = os.path.join(args.out or paths.CAPTURES, f"bbo_{stamp}")
     for sub in ("count", "tab", "manual", "periodic", "traj"):
         os.makedirs(os.path.join(out_dir, sub), exist_ok=True)
 
     writer = Writer(int(args.max_mb * 1024 * 1024))
+    writer.block = video
     writer.start()
     db = PitcherDB(args.db or paths.DB)
     tracker = PitchTracker(out_dir, writer, db, save_images=not args.lite)
+    tracker.lossy = video
     ptrack = PitcherTracker(db)
     tracker.ptrack = ptrack
     team_tracker = TeamTracker(PitcherDB(os.path.join(db.folder, 'players'), prefix='U'))
@@ -393,11 +420,13 @@ def run(args, source, hotkeys=None):
     tab_on = False
     c_idx = tab_idx = man_idx = per_idx = 0
     last_count = last_periodic = 0.0
-    last_status = time.time()
+    last_status = clk.time()
+    status_every = 60 if video else 15
     loops = 0
-    start = time.time()
+    start = clk.time()
     seen_game = False
     gone_since = None
+    in_game_t = start          # 最後一次看到記分板或 TAB 的時間（影片：大廳、選單看少一點）
 
     ev_file = open(os.path.join(out_dir, "events.csv"), "w", newline="", encoding="utf-8-sig")
     ev_csv = csv.writer(ev_file)
@@ -407,7 +436,8 @@ def run(args, source, hotkeys=None):
         ev_csv.writerow([kind, idx, f"{t:.3f}", datetime.datetime.fromtimestamp(t).strftime("%H:%M:%S.%f")[:-3], info])
 
     print(f"[紀錄] 開始，存到：{out_dir}")
-    print("[紀錄] 打完把遊戲關掉，程式會自己收尾（或切回這裡按 F10／Ctrl+C）")
+    if not video:
+        print("[紀錄] 打完把遊戲關掉，程式會自己收尾（或切回這裡按 F10／Ctrl+C）")
     beep("ok")
 
     pre_buf = collections.deque(maxlen=PRE_FRAMES)   # ◎ 出現前的幾張畫面
@@ -426,7 +456,9 @@ def run(args, source, hotkeys=None):
             tg = time.perf_counter()
             frame = source.grab()
             grab_dt = time.perf_counter() - tg
-            now = time.time()
+            now = clk.time()
+            if frame is None and getattr(source, "ended", False):
+                break           # 影片看完了
             if frame is None:
                 # 只有視窗真的不見了才算關遊戲；最小化不算
                 if seen_game and getattr(source, "hwnd", 1) is None:
@@ -436,7 +468,7 @@ def run(args, source, hotkeys=None):
                         break
                 else:
                     gone_since = None
-                time.sleep(0.5)
+                clk.sleep(0.5)
                 continue
             seen_game = True
             gone_since = None
@@ -486,18 +518,24 @@ def run(args, source, hotkeys=None):
             tab_now = is_tab_screen(frame, ui_scale)
             if tab_now and not tab_on:
                 tab_idx += 1
-                writer.put(os.path.join(out_dir, "tab", f"tab{tab_idx:04d}.png"), frame.copy(), scale=save_scale)
+                if video:   # 影片隨時可以重看：存 jpg 就好（png 一張 2 MB）
+                    writer.put(os.path.join(out_dir, "tab", f"tab{tab_idx:04d}.jpg"), frame.copy(), 80, scale=save_scale)
+                else:
+                    writer.put(os.path.join(out_dir, "tab", f"tab{tab_idx:04d}.png"), frame.copy(), scale=save_scale)
                 log("tab", tab_idx, now)
             tab_on = tab_now
+            if tab_on:
+                in_game_t = now
 
             # ---- 記分板
             sb_crop = crop(frame, regions["scoreboard"])
             lights_changed = light_det.update(color_mask(crop(frame, regions["lights"])))
             if lights_changed or now - last_sb_read >= SB_EVERY:
                 last_sb_read = now
-                s = read_scoreboard(sb_crop)
+                s = read_scoreboard(sb_crop, lossy=video)
                 if s.get('visible'):
                     sb_state, sb_time = s, now
+                    in_game_t = now
                     if team_tracker.mode != 'multi' and team_tracker.current(now, max_age=30) is None:
                         name_tracker.update(now, sb_crop, s)   # 1v1 才認記分板上的 ID（2v2 那裡只寫 Away/Home Team）
                     if splitter.update(s):
@@ -559,11 +597,14 @@ def run(args, source, hotkeys=None):
                 per_idx += 1
                 writer.put(os.path.join(out_dir, "periodic", f"p{per_idx:04d}.jpg"), frame, 70, scale=0.5 * save_scale)
 
-            if now - last_status >= 15:
+            if now - last_status >= status_every:
                 elapsed = now - start
                 k = tracker.count_by_kind
                 st = sb_state or {}
                 tm_txt = f"｜抓圖 {t_grab / n_timed * 1000:.0f} ms、處理 {t_proc / n_timed * 1000:.0f} ms" if n_timed else ""
+                if video:
+                    wall = time.time() - wall_start
+                    tm_txt += f"｜{source.status()}（{elapsed / max(wall, 1e-6):.1f} 倍速）"
                 print(f"[狀態] {elapsed / 60:5.1f} 分｜{st.get('inning', '?')}{st.get('half', '')}｜"
                       f"記錄 {tracker.idx} 球（好 {k['STRIKE']} 壞 {k['BALL']} 擊 {k['CONTACT']}）｜TAB {tab_idx}｜"
                       f"{writer.bytes / 1048576:5.1f} MB｜{loops / elapsed:4.1f} 次/秒{tm_txt}")
@@ -588,7 +629,11 @@ def run(args, source, hotkeys=None):
             tot_n += 1
             act = tracker.active
             p_now = (1.0 / burst_fps) if act is not None and now - act['t0'] <= BURST_SEC else period   # 球在飛：讀快一點
-            if dt < p_now:
+            if video and act is None and now - in_game_t > IDLE_AFTER:
+                p_now = IDLE_PERIOD     # 影片：大廳、選單（30 秒沒看到記分板也沒有 TAB）→ 每秒看 2 格就好
+            if video:
+                clk.sleep(p_now)        # 影片：處理多久都一樣，下一圈看 p_now 秒後那一格
+            elif dt < p_now:
                 time.sleep(p_now - dt)
     except KeyboardInterrupt:
         print("[紀錄] Ctrl+C，停止")
@@ -596,7 +641,9 @@ def run(args, source, hotkeys=None):
         tracker.close()
         ev_file.close()
         writer.close()
-        elapsed = time.time() - start
+        elapsed = clk.time() - start
+        if video and ui_fix is None and abs(ui_scale - 1.0) > 0.01:
+            ui_fix = ui_scale       # 影片放大／縮小過：重新整理時字卡要用模糊比對（reprocess 看 ui_fix）
         meta = {
             "version": VERSION, "source": getattr(source, "name", "?"),
             "window_title": getattr(source, "title", None), "frame_size": frame_size,
@@ -610,6 +657,9 @@ def run(args, source, hotkeys=None):
             "count_events": c_idx, "tab": tab_idx, "manual": man_idx,
             "files": writer.files, "mb": round(writer.bytes / 1048576, 1), "dropped": writer.dropped,
         }
+        if video:
+            meta["video"] = source.info()
+            meta["wall_minutes"] = round((time.time() - wall_start) / 60, 2)
         with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
         print(f"[紀錄] 共 {tracker.idx} 球、TAB {tab_idx} 次、{writer.files} 個檔、{writer.bytes / 1048576:.1f} MB，"
@@ -671,7 +721,7 @@ def run(args, source, hotkeys=None):
             print(f"[紀錄] 摘要產生失敗：{e}")
         try:   # 問題報告（P2-1／P2-2）：比賽結束後只讀存下來的東西，不影響比賽中的幀數
             import issues
-            ip = issues.write(out_dir, db.folder, source='live')
+            ip = issues.write(out_dir, db.folder, source=f"video_{source.kind}" if video else 'live')
             print(f"[紀錄] 問題報告：{ip}")
         except Exception as e:
             print(f"[紀錄] 問題報告產生失敗：{e}")

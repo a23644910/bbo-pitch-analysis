@@ -104,16 +104,31 @@ SCALED_MARGIN = 0.12  # 而且要比第二像的球種高這麼多（避免 KJ�
 SCALED_SHARP_MARGIN = 0.05  # 差不到 0.12 時：不模糊再比，第一名要贏這麼多
 
 
-def _read_name_scaled(t, s):
-    """Windows 放大過的畫面：在放大的解析度直接讀（不要先縮小，縮了會再糊一次）"""
+def _read_name_scaled(t, s, allow_new=True, lossy=False):
+    """Windows 放大過的畫面：在放大的解析度直接讀（不要先縮小，縮了會再糊一次）
+    lossy（影片）：最左或最右的筆畫常被壓縮抹掉 → 遮罩比樣板窄時，左邊／右邊／兩邊補空白到樣板寬再比，取最高
+    （11/30 直播「卡特球」左邊「卜」的橫線不見：寬 39 比樣板 43，0.33 → 補了之後認得）"""
     v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
     vb = cv2.GaussianBlur(v, (0, 0), SCALED_BLUR)
     width = t.shape[1] / s
+    cache = {}
+
+    def padded(w):
+        d = int(round(w * s)) - t.shape[1]
+        if not lossy or d <= 0:
+            return [vb]
+        if d not in cache:
+            cache[d] = [vb] + [cv2.GaussianBlur(cv2.resize(np.pad(t, ((0, 0), (k, d - k))).astype(np.float32), (96, 20),
+                                                           interpolation=cv2.INTER_AREA), (0, 0), SCALED_BLUR)
+                               for k in sorted({0, d // 2, d})]
+        return cache[d]
+
     by = {}
     for lab, rep, w in _templates()['name']:
         if abs(w - width) > 8:
             continue
-        sc = _ncc(vb, cv2.GaussianBlur(rep, (0, 0), SCALED_BLUR))
+        rb = cv2.GaussianBlur(rep, (0, 0), SCALED_BLUR)
+        sc = max(_ncc(x, rb) for x in padded(w))
         if sc > by.get(lab, -1):
             by[lab] = sc
     ranked = sorted(by.items(), key=lambda x: -x[1])
@@ -129,17 +144,29 @@ def _read_name_scaled(t, s):
         if a_ - b_ >= SCALED_SHARP_MARGIN:
             return ranked[0]
     best = ranked[0][1] if ranked else 0.0
-    p = provisional(v, width, blur=True)
+    p = provisional(v, width, blur=True) if allow_new else None
     return (p, best) if p else (None, best)
 
 
-def read_name(img, scale=1.0, soft=False):
-    """soft：字是糊的（Windows 放大過的畫面存下來的字卡圖，重新整理時用）→ 跟放大畫面同一套模糊比對"""
-    t = _trim(_clean_name_mask(_blue_text(img)))
+def _luma_blue_text(img):
+    """影片（YouTube 壓縮）：顏色只有一半解析度、還被抹開，藍字用顏色門檻抓會斷成碎片。
+    改用亮度（全解析度）分出字（Otsu），再用模糊過的顏色確認是藍的（排除白字、背景）。
+    12/5→11/30 直播片段：強化chag 0.43 → 0.89、V-二縫 0.82 → 0.90（不模糊比）。"""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    _, m = cv2.threshold(g, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    bl = cv2.GaussianBlur(img, (0, 0), 1.5).astype(np.int16)
+    return (m.astype(bool) & ((bl[..., 0] - bl[..., 2]) > 25)).astype(np.uint8)
+
+
+def read_name(img, scale=1.0, soft=False, lossy=False, allow_new=True):
+    """soft：字是糊的（Windows 放大過的畫面存下來的字卡圖，重新整理時用）→ 跟放大畫面同一套模糊比對
+    lossy：影片（壓縮過）→ 用亮度抓字，再用模糊比對。allow_new=False：對不到樣板就回傳 None，不暫時命名
+    （影片一球會讀很多格，最後挑最清楚的那格才命名，免得同一個球種被拆成好幾個「新球種」）"""
+    t = _trim(_clean_name_mask(_luma_blue_text(img) if lossy else _blue_text(img)))
     if t is None or t.shape[1] < 10 * scale:
         return None, 0.0
-    if soft or abs(scale - 1.0) > 0.01:
-        return _read_name_scaled(t, scale)
+    if soft or lossy or abs(scale - 1.0) > 0.01:
+        return _read_name_scaled(t, scale, allow_new, lossy)
     v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
     best = (None, 0.0)
     for lab, rep, w in _templates()['name']:
@@ -205,8 +232,55 @@ def provisional(v, width, blur=False):
     return lab
 
 
-def read_speed(img, scale=1.0):
-    """scale：Windows 放大過的畫面直接在放大的解析度讀，大小門檻跟著放大（1＝原尺寸，跟以前一樣）"""
+def _digit_best(c, k):
+    """一塊字 → (數字, 差距)；大小跟樣板差太多的不比"""
+    h, w = c.shape
+    v = cv2.resize(c.astype(np.float32), (10, 14), interpolation=cv2.INTER_AREA)
+    best = (None, 9.0)
+    for ch, rep, tw, th in _templates()['digit']:
+        if abs(tw - w / k) > 2 or abs(th - h / k) > 3:
+            continue
+        d = float(np.abs(v - rep).mean())
+        if d < best[1]:
+            best = (ch, d)
+    return best
+
+
+def _bbox(part):
+    xs = np.nonzero(part.sum(axis=0))[0]
+    ys = np.nonzero(part.sum(axis=1))[0]
+    if not len(xs) or not len(ys):
+        return None
+    return xs[0], part[ys[0]:ys[-1] + 1, xs[0]:xs[-1] + 1]
+
+
+def _split_wide(c, k=1.0):
+    """影片：兩個數字被壓縮黏在一起（11/30 直播「144.8」的兩個 4 被橫線連成一塊寬 17）→
+    中間每個位置都試著切開（兩邊再各去掉 0～2 行連接的細線），兩塊都像數字、加起來最像的那種切法"""
+    w = c.shape[1]
+    best = None
+    for cut in range(max(1, int(w * 0.3)), min(w - 1, int(w * 0.7)) + 1):
+        for tl in (0, 1, 2):
+            for tr in (0, 1, 2):
+                if cut - tl <= 0 or cut + tr >= w:
+                    continue
+                L, R = _bbox(c[:, :cut - tl]), _bbox(c[:, cut + tr:])
+                if L is None or R is None:
+                    continue
+                a, b = _digit_best(L[1], k), _digit_best(R[1], k)
+                if a[0] is None or b[0] is None or a[0] == '.' or b[0] == '.':
+                    continue
+                sc = a[1] + b[1]
+                if best is None or sc < best[0]:
+                    best = (sc, [(L[0], L[1]), (cut + tr + R[0], R[1])], max(a[1], b[1]))
+    if best is None or best[2] > 0.2:
+        return []
+    return best[1]
+
+
+def read_speed(img, scale=1.0, lossy=False):
+    """scale：Windows 放大過的畫面直接在放大的解析度讀，大小門檻跟著放大（1＝原尺寸，跟以前一樣）
+    lossy：影片 → 黏在一起的兩個數字先切開"""
     k = scale
     scaled = abs(k - 1.0) > 0.01
     if img.size == 0 or img.shape[0] < 16 * k:
@@ -219,6 +293,10 @@ def read_speed(img, scale=1.0):
         x, y, w, h, a = st[i]
         if x == 0 or x + w >= W:
             continue  # 碰到邊的是卡片邊框或背景碎點
+        if lossy and 9 * k <= h <= 16 * k and 11 * k < w <= 24 * k:
+            for dx, c in _split_wide((lab[y:y + h, x:x + w] == i).astype(np.uint8), k):
+                comps.append((x + dx, c.shape[1], c.shape[0], c))
+            continue
         if 9 * k <= h <= 16 * k and w <= 11 * k:
             comps.append((x, w, h, (lab[y:y + h, x:x + w] == i).astype(np.uint8)))
         elif h <= 4 * k and w <= 4 * k and a >= (2 * k if scaled else 2) and y >= H * 0.45:
@@ -273,10 +351,11 @@ def find_header(gray):
 MARK_OFFSET = {'STRIKE': (-17, -9), 'BALL': (-25, -32)}  # 標記中心相對標題左上（1360 畫面）
 
 
-def read_card(zone_img, ui_scale=1.0):
+def read_card(zone_img, ui_scale=1.0, lossy=False, allow_new=True):
     """zone_img：好球帶附近的畫面（任何大小）。字卡是 UI，固定像素大小，跟遊戲解析度無關：
     ui_scale＝UI 在這張畫面上的放大倍率（即時遊戲永遠是 1；影片＝記分板框寬 ÷ 331），會先縮回原尺寸。
     （2026-12-05 以前是照區域寬度縮成 1360 比例，1920 的遊戲畫面字卡會被縮成 0.7 倍而讀不到。）
+    lossy：影片（壓縮過）→ 球種用亮度抓字＋模糊比對；allow_new：對不到樣板要不要暫時命名「新球種N」。
     回傳 dict(result, pitch, speed, header_xy, mark_xy, mark_found) 或 None；座標是換算前的 zone_img 座標。"""
     h0, w0 = zone_img.shape[:2]
     scale = 1.0
@@ -292,16 +371,17 @@ def read_card(zone_img, ui_scale=1.0):
     res, sc, x, y, w = f
     cx = x + w // 2
     if scale == 1.0:
-        name, ns = read_name(img[y + 34:y + 56, max(0, cx - 62):cx + 62])
-        spd = read_speed(img[y + 55:y + 78, max(0, cx - 62):cx + 62])
+        name, ns = read_name(img[y + 34:y + 56, max(0, cx - 62):cx + 62], lossy=lossy, allow_new=allow_new)
+        spd = read_speed(img[y + 55:y + 78, max(0, cx - 62):cx + 62], lossy=lossy)
     else:
         # 放大過的畫面：標題在縮小圖找，球種、球速回到原本（放大的）圖讀，比較清楚
         u = ui_scale
         Y, CX = int(round(y * u)), int(round((x + w / 2) * u))
         x1 = max(0, CX - int(round(62 * u)))
         x2 = CX + int(round(62 * u))
-        name, ns = read_name(zone_img[Y + int(round(34 * u)):Y + int(round(56 * u)), x1:x2], u)
-        spd = read_speed(zone_img[Y + int(round(55 * u)):Y + int(round(78 * u)), x1:x2], u)
+        name, ns = read_name(zone_img[Y + int(round(34 * u)):Y + int(round(56 * u)), x1:x2], u,
+                             lossy=lossy, allow_new=allow_new)
+        spd = read_speed(zone_img[Y + int(round(55 * u)):Y + int(round(78 * u)), x1:x2], u, lossy=lossy)
     # 結果標記：卡片左上方，好球找藍、壞球找紅
     X0, Y0 = max(0, x - 60), max(0, y - 60)
     win = img[Y0:y + 10, X0:x + 20]
