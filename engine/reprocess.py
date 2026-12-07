@@ -207,7 +207,9 @@ def reprocess(game_dir, db_folder):
                 _, _, x, y, w = h
                 cx = x + w // 2
                 nm, ns = read_name(card[y + 34:y + 56, max(0, cx - 62):cx + 62], soft=soft)
-                sp = read_speed(card[y + 55:y + 78, max(0, cx - 62):cx + 62])
+                # 放大過的場次（soft）：球速用即時讀的，不重讀。存下來的字卡縮回原尺寸後很糊，
+                # 開頭的「1」常讀不到（12/5 桌機兩場 18 球變成 43.5、55.4 這種）；即時是在放大的解析度讀，準
+                sp = None if soft else read_speed(card[y + 55:y + 78, max(0, cx - 62):cx + 62])
                 if nm:
                     r['pitch'], r['name_score'] = nm, ns
                 if sp:
