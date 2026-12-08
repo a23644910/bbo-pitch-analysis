@@ -59,6 +59,27 @@ def _crop(img, box):
 
 
 LOSSY_MATCH = 0.92                 # 影片：同一張卡 156/157 次 ≥0.92；只差年份的不同卡（22／24 E.菲利浦斯）0.89
+# 糊的影片（12/6 直播：桌機 175% 放大再縮成 1080p 錄的）同一張卡只有 0.82～0.92 → 整條像到 0.82，
+# 而且最左邊的年份數字那塊（22 格）也像（≥0.78）才算同一張：同卡 ≥0.75～0.8 以上，22／24 E.菲利浦斯 0.72、07／11 R.貝坦克特 0.48
+# 12/6 名字條 79 → 43 張（真的 34 張，其他是滑鼠游標、技能特效擋住），沒有合錯；11/30 只差年份的卡還是分開
+LOSSY_LOW = 0.82
+LOSSY_YEAR = 0.78
+YEAR_W = 22
+
+
+def _year_sim(mp, ref, loc):
+    """名字最左邊 YEAR_W 格（年份數字）在對齊的位置像不像"""
+    xs = np.nonzero(ref.sum(axis=0))[0]
+    if len(xs) == 0:
+        return 0.0
+    c0 = int(xs[0])
+    lx, ly = loc
+    A = mp[ly:ly + ref.shape[0], lx + c0:lx + c0 + YEAR_W].astype(np.float32)
+    B = ref[:, c0:c0 + YEAR_W].astype(np.float32)
+    if A.shape != B.shape or A.std() == 0 or B.std() == 0:
+        return 0.0
+    a, b = A - A.mean(), B - B.mean()
+    return float((a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum()))
 
 
 def _lossy_name_mask(big, inner_box):
@@ -198,13 +219,18 @@ class PitcherDB:
         mp = reading['mask_pad'].astype(np.float32)
         self.last_soft = None
         best = (None, 0.0)
+        best_loc = None
         cover = []
         raw = {}
         for pid, ref in self.refs.items():
             r = ref.astype(np.float32)
             if mp.shape[0] < r.shape[0] or mp.shape[1] < r.shape[1] or r.std() == 0:
                 continue
-            s = float(cv2.matchTemplate(mp, r, cv2.TM_CCOEFF_NORMED).max())
+            res = cv2.matchTemplate(mp, r, cv2.TM_CCOEFF_NORMED)
+            _, s, _, loc = cv2.minMaxLoc(res)
+            s = float(s)
+            if s > best[1]:
+                best_loc = (pid, r, loc)
             for a in self.alts.get(pid, []):
                 a = a.astype(np.float32)
                 if mp.shape[0] >= a.shape[0] and mp.shape[1] >= a.shape[1] and a.std() > 0:
@@ -219,6 +245,9 @@ class PitcherDB:
             n = float(r.sum())
             if n >= 40:
                 cover.append((float(ov[i]) / n, float(cnt[i]) / n, pid))
+        if self.lossy and self.prefix == 'P' and LOSSY_LOW <= best[1] < self.match_th and best_loc and best_loc[0] == best[0]:
+            if _year_sim(mp, best_loc[1], best_loc[2]) >= LOSSY_YEAR:
+                return best[0], self.match_th
         if best[1] < self.match_th and cover:
             cover.sort(reverse=True)
             rec, extra, pid = cover[0]

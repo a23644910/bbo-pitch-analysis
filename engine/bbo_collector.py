@@ -101,19 +101,26 @@ def pitcher_player_now(sb, team, team_tracker, name_tracker):
 
 class GameSplitter:
     """開著不關、連打好幾場：看記分板判斷「新的一場開始了」。
-    條件（連續兩次讀到才算）：0 好 0 壞 0 出局、局數是 1 上（或讀不到），而且
+    條件（連續兩次讀到才算；超過 1 分鐘沒看到記分板之後，一次就算）：0 好 0 壞 0 出局、局數是 1 上（或讀不到），而且
       - 比分回到 0:0（這場之前有過分數），或
       - 回到 1 局上、0:0（或比分讀不到），但這場已經打到 2 局以上。"""
+
+    GAP = 60.0      # 這麼久沒看到記分板（大廳、選單）之後第一次看到「1 局上 0:0、0-0-0」：一次就算新的一場
 
     def __init__(self):
         self.no = 1
         self.max_total = 0
         self.max_inn = 0
         self.cand = 0
+        self.last_seen = None
 
-    def update(self, sb):
+    def update(self, sb, now=None):
         if not sb or not sb.get('visible'):
             return False
+        # 12/6 直播：開場按著 TAB（記分板被蓋住），第一次看到記分板時已經投了一球 → 0-0-0 只讀到一次，第 4 場被併進第 3 場
+        gap = (now - self.last_seen) if (now is not None and self.last_seen is not None) else 0.0
+        if now is not None:
+            self.last_seen = now
         sa, sh, inn = sb.get('score_away'), sb.get('score_home'), sb.get('inning')
         tot = sa + sh if sa is not None and sh is not None else None
         fresh = sb.get('balls') == 0 and sb.get('strikes') == 0 and sb.get('outs') == 0
@@ -124,7 +131,7 @@ class GameSplitter:
                                      (inn == 1 and sb.get('half') == '上' and tot in (None, 0) and self.max_inn >= 2))
         if reset:
             self.cand += 1
-            if self.cand >= 2:
+            if self.cand >= 2 or gap >= self.GAP:
                 self.no += 1
                 self.cand = 0
                 self.max_total, self.max_inn = tot or 0, inn or 0
@@ -543,14 +550,16 @@ def run(args, source, hotkeys=None):
                     in_game_t = now
                     if team_tracker.mode != 'multi' and team_tracker.current(now, max_age=30) is None:
                         name_tracker.update(now, sb_crop, s)   # 1v1 才認記分板上的 ID（2v2 那裡只寫 Away/Home Team）
-                    if splitter.update(s):
+                    if splitter.update(s, now):
                         tracker.game_no = splitter.no
                         team_tracker.reset()   # 新的一場：位置上的人可能換了
                         if hud is not None:
                             hud.game_no = splitter.no
                         print(f"[紀錄] 第 {splitter.no} 場開始")
                         log("game", splitter.no, now)
-            if lights_changed and now - last_count >= args.min_gap and not writer.full:
+            # 記分板剛剛有讀到才算球數變了：大廳、選單畫面那一塊也有會變的顏色（12/6 直播大廳 9 分鐘記了 120 次、存了 360 張沒用的圖）
+            if lights_changed and now - last_count >= args.min_gap and not writer.full and \
+                    sb_time is not None and now - sb_time <= 2.0:
                 last_count = now
                 c_idx += 1
                 if not args.lite:

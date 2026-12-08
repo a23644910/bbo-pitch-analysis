@@ -153,12 +153,14 @@ def _luma_blue_text(img):
 
 LOSSY_MATCH = 0.80    # 影片：認對的大多 0.9 以上；BALL 圓卡、細的「-」被抹掉的 0.83～0.85（11/30 直播 522 張字卡）
 LOSSY_MARGIN = 0.10   # 第一名要贏第二名這麼多
-LOSSY_NEW = 0.85      # 沒看過的球種：跟已經暫時命名的「新球種N」這麼像就算同一個
+LOSSY_NEW = 0.80      # 沒看過的球種：跟已經暫時命名的「新球種N」這麼像就算同一個
+LOSSY_BLUR = 1.5      # 影片比對前兩邊都模糊這麼多（12/6 直播是 175% 放大再縮小錄的，比 11/30 糊）：
+#                       616 張字卡 σ1.0 → 1.5：已知球種 435 → 457／475、0 張認錯；新球種同名 p10 0.82、不同名最高 0.77
 
 
 def _norm96(a, blur=True):
     v = cv2.resize(a.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
-    return cv2.GaussianBlur(v, (0, 0), SCALED_BLUR) if blur else v
+    return cv2.GaussianBlur(v, (0, 0), LOSSY_BLUR) if blur else v
 
 
 def _pads(a, W):
@@ -182,7 +184,7 @@ class _LossyMatcher:
         """blur=False：不模糊再比（前兩名只差一個字時用）"""
         t = self.t
         wt, wr = t.shape[1], max(1, int(round(w * self.s)))
-        rb = cv2.GaussianBlur(rep, (0, 0), SCALED_BLUR) if blur else rep
+        rb = cv2.GaussianBlur(rep, (0, 0), LOSSY_BLUR) if blur else rep
         if wt <= wr:
             k = (wr, blur)
             if k not in self.cache:
@@ -360,14 +362,40 @@ def _split_wide(c, k=1.0):
     return best[1]
 
 
+LOSSY_DIGIT = 0.26   # 影片：數字形狀差距門檻（糊的「1」0.19～0.20、「8」0.20；「K」0.41 以上）
+
+
+def _luma_white_text(img):
+    """影片：白字用亮度分（比字卡底色亮一半以上的就是字）。
+    12/6 直播是桌機 175% 放大後再縮成 1080p 錄的，字很糊：「V>170、S<70」會把細的「1」整個吃掉
+    （162.8 讀成 62.8、144.2 讀成 44.2，616 球只讀到 283 球）"""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    bg, hi = float(np.median(g)), float(np.percentile(g, 99))
+    if hi - bg < 60:
+        return np.zeros(g.shape, np.uint8)
+    return (g > bg + 0.5 * (hi - bg)).astype(np.uint8)
+
+
 def read_speed(img, scale=1.0, lossy=False):
     """scale：Windows 放大過的畫面直接在放大的解析度讀，大小門檻跟著放大（1＝原尺寸，跟以前一樣）
-    lossy：影片 → 黏在一起的兩個數字先切開"""
+    lossy：影片 → 白字用亮度分、黏在一起的兩個數字先切開"""
     k = scale
-    scaled = abs(k - 1.0) > 0.01
     if img.size == 0 or img.shape[0] < 16 * k:
         return None
-    m = _white_text(img)
+    if not lossy:
+        return _read_speed_mask(_white_text(img), k, False)
+    # 影片：先用亮度分的字讀；讀不到或不合理（不在 100～175）再用原本的顏色門檻讀一次
+    first = _read_speed_mask(_luma_white_text(img), k, True)
+    if first is not None and 100 <= first <= 175:
+        return first
+    second = _read_speed_mask(_white_text(img), k, True)
+    if second is not None and 100 <= second <= 175:
+        return second
+    return first if first is not None else second
+
+
+def _read_speed_mask(m, k, lossy):
+    scaled = abs(k - 1.0) > 0.01
     n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
     comps = []
     H, W = m.shape
@@ -389,7 +417,7 @@ def read_speed(img, scale=1.0, lossy=False):
     for x, w, h, c in comps:
         if last_x is not None and x - last_x > 5 * k:
             break
-        if scaled and h <= 4 * k:
+        if (scaled or lossy) and h <= 4 * k:
             # 糊的畫面小數點形狀不準：下半部的小點就當小數點（不在最前面）
             if s and '.' not in s:
                 s += '.'
@@ -404,7 +432,7 @@ def read_speed(img, scale=1.0, lossy=False):
             d = float(np.abs(v - rep).mean())
             if d < best[1]:
                 best = (ch, d)
-        if best[0] is None or best[1] > 0.2:
+        if best[0] is None or best[1] > (LOSSY_DIGIT if lossy else 0.2):
             if h <= 4:
                 continue  # 小雜點（不是小數點）跳過就好，不要因為它停下來
             if s:
