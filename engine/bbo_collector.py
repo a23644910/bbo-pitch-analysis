@@ -662,7 +662,7 @@ def run(args, source, hotkeys=None):
             "version": VERSION, "source": getattr(source, "name", "?"),
             "window_title": getattr(source, "title", None), "frame_size": frame_size,
             "regions_base_1920x1080": REGIONS, "zone_box_base": ZONE_BOX,
-            "ui_scale": ui_scale, "regions_used": regions,
+            "ui_scale": ui_scale, "regions_used": regions, "db_folder": os.path.abspath(db.folder),
             "capture_size": cal_size, "ui_fix": ui_fix,
             "grab_ms_avg": round(tot_grab / tot_n * 1000, 1) if tot_n else None,
             "proc_ms_avg": round(tot_proc / tot_n * 1000, 1) if tot_n else None,

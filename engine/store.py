@@ -1,0 +1,506 @@
+# -*- coding: utf-8 -*-
+"""比賽紀錄的 SQLite 資料庫（P1-2）：比賽當下記的、讀影片讀出來的放在一起查，每一球標來源。
+
+放哪裡：平常比賽的資料庫資料夾（db\\，兩台電腦共用時在雲端硬碟）裡的 store\\bbo_<電腦名稱>.sqlite。
+  - 每台電腦只寫自己的那個檔（雲端單一寫入：雲端硬碟同步時不會兩台搶同一個檔）；讀的時候把所有電腦的檔合起來，
+    同一場在不同電腦都有的話用最後匯入的那份。
+  - 同一台電腦兩個程式同時寫（例如邊打球邊讀影片），SQLite 自己會排隊（timeout 30 秒）。
+存什麼：
+  - games：每一場（來源 source：live／video_own／video_other；space＝這場的投手卡、玩家編號是哪個資料庫的）
+  - pitches：每一球（常用欄位＋整筆 JSON）
+  - links：影片資料庫的編號 → 平常比賽資料庫的編號（同一張投手卡、同一個玩家）。影片和比賽當下各自有編號，
+    靠這張表把同一個人、同一張卡接起來（對手檔案才能合在一起算）。
+平常比賽（source=live）的每一球還是以 db\\all_pitches.csv 為準（手機 HUD、報告、整理玩家都用它），
+讀的時候直接從那裡讀，不另外存一份；影片的場次才存進 SQLite。
+
+用法：
+  python engine/store.py import 場次資料夾…   把讀影片的場次放進資料庫（video_run 跑完會自動做）
+  python engine/store.py rebuild             data\\video\\captures 裡全部重新放一次＋重新接編號
+  python engine/store.py link                重新接編號（影片的投手卡、玩家 → 平常比賽的）
+  python engine/store.py stats [--other]     各來源幾場幾球、接上幾個編號
+"""
+import csv
+import glob
+import json
+import os
+import platform
+import re
+import sqlite3
+import sys
+import time
+import uuid
+
+import paths
+
+SCHEMA_VERSION = 1
+KEY_COLS = ['unix_time', 'inning', 'half', 'balls', 'strikes', 'outs', 'result', 'pitch', 'speed', 'cell',
+            'zone_u', 'zone_v', 'pitcher_id', 'pitcher_player', 'batter_player', 'pitcher_side', 'batter_hand', 'mode']
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS info (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS games (
+  game_id TEXT PRIMARY KEY, source TEXT, space TEXT, folder TEXT, started REAL, pitches INTEGER,
+  version TEXT, video TEXT, video_start REAL, imported_at REAL, computer TEXT);
+CREATE TABLE IF NOT EXISTS pitches (
+  game_id TEXT, idx INTEGER, %s, data TEXT, PRIMARY KEY (game_id, idx));
+CREATE TABLE IF NOT EXISTS links (
+  kind TEXT, space TEXT, src TEXT, dst TEXT, score REAL, method TEXT, at REAL, PRIMARY KEY (kind, space, src));
+""" % ', '.join(f'{c} TEXT' for c in KEY_COLS)
+
+
+def computer():
+    return re.sub(r'[^A-Za-z0-9_-]', '_', platform.node() or 'pc')
+
+
+def store_dir(db_folder=None):
+    return os.path.join(db_folder or paths.DB, 'store')
+
+
+def store_path(db_folder=None):
+    return os.path.join(store_dir(db_folder), f'bbo_{computer()}.sqlite')
+
+
+def connect(db_folder=None):
+    """這台電腦自己的資料庫檔（寫的時候用）"""
+    p = store_path(db_folder)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    con = sqlite3.connect(p, timeout=30)
+    con.execute('PRAGMA journal_mode=DELETE')     # 不用 WAL：雲端硬碟同步 -wal／-shm 檔會出事
+    con.executescript(SCHEMA)
+    con.execute("INSERT OR REPLACE INTO info VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
+    con.commit()
+    return con
+
+
+# ---------------------------------------------------------------
+# 編號空間：每個投手卡／玩家資料庫一個名字（平常比賽的＝main；影片的資料庫第一次用時給一個隨機名字）
+# ---------------------------------------------------------------
+def space_of(db_folder):
+    if os.path.normcase(os.path.abspath(db_folder)) == os.path.normcase(os.path.abspath(paths.DB)):
+        return 'main'
+    p = os.path.join(db_folder, 'space.json')
+    try:
+        with open(p, encoding='utf-8') as f:
+            return json.load(f)['space']
+    except (OSError, ValueError, KeyError):
+        pass
+    kind = os.path.basename(os.path.normpath(db_folder)).replace('db_', '') or 'db'
+    sp = f'{kind}-{uuid.uuid4().hex[:8]}'
+    os.makedirs(db_folder, exist_ok=True)
+    with open(p, 'w', encoding='utf-8') as f:
+        json.dump({'space': sp, 'created': time.strftime('%Y-%m-%d %H:%M'), 'computer': computer()}, f)
+    return sp
+
+
+# ---------------------------------------------------------------
+# 放進資料庫
+# ---------------------------------------------------------------
+def _meta(game_dir):
+    try:
+        with open(os.path.join(game_dir, 'meta.json'), encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def video_db_folder(game_dir, meta=None):
+    """讀影片的場次用的投手卡／玩家資料庫（meta.json 有記就用記的，舊的場次用預設位置）"""
+    meta = meta if meta is not None else _meta(game_dir)
+    if meta.get('db_folder') and os.path.isdir(meta['db_folder']):
+        return meta['db_folder']
+    kind = (meta.get('video') or {}).get('kind', 'other')
+    return os.path.join(paths.DATA, 'video', f'db_{kind}')
+
+
+def import_game(game_dir, db_folder=None, con=None):
+    """一個場次資料夾（讀影片的）→ 資料庫。同一場再放一次會整個換掉（重新整理過的場次）。回傳放進去的場次編號"""
+    from pitcherdb import split_games
+    meta = _meta(game_dir)
+    v = meta.get('video')
+    if not v:
+        raise ValueError(f'{game_dir} 不是讀影片的場次（比賽當下的紀錄在 all_pitches.csv，不用放）')
+    source = f"video_{v.get('kind', 'other')}"
+    space = space_of(video_db_folder(game_dir, meta))
+    with open(os.path.join(game_dir, 'pitches.csv'), encoding='utf-8-sig') as f:
+        rows = list(csv.DictReader(f))
+    base = os.path.basename(os.path.normpath(game_dir))
+    own = con is None
+    con = con or connect(db_folder)
+    ids = []
+    try:
+        with con:
+            like = base.replace('_', '\\_') + '\\_%'      # 同一個資料夾分成好幾場：bbo_xxx_1、bbo_xxx_2…
+            con.execute("DELETE FROM pitches WHERE game_id = ? OR game_id LIKE ? ESCAPE '\\'", (base, like))
+            con.execute("DELETE FROM games WHERE game_id = ? OR game_id LIKE ? ESCAPE '\\'", (base, like))
+            for gid, rs in split_games(rows, base):
+                t0 = min((float(r['unix_time']) for r in rs if r.get('unix_time')), default=None)
+                vs = None
+                if t0 is not None and v.get('epoch') is not None:
+                    vs = round(t0 - float(v['epoch']), 1)
+                con.execute('INSERT INTO games VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                            (gid, source, space, os.path.abspath(game_dir), t0, len(rs), meta.get('version'),
+                             v.get('file'), vs, time.time(), computer()))
+                for r in rs:
+                    con.execute(f'INSERT OR REPLACE INTO pitches VALUES (?,?,{",".join("?" * len(KEY_COLS))},?)',
+                                [gid, int(r['idx'])] + [r.get(c, '') for c in KEY_COLS] +
+                                [json.dumps(r, ensure_ascii=False)])
+                ids.append(gid)
+    finally:
+        if own:
+            con.close()
+    return ids
+
+
+# ---------------------------------------------------------------
+# 接編號：影片資料庫的投手卡／玩家 → 平常比賽資料庫的
+# ---------------------------------------------------------------
+CARD_LINK = 0.97      # 名字條灰階（兩邊都模糊 σ=1）：同一張卡 0.976～0.997；只差名字的「94 陳毅信／94 曹圭帝」0.94、
+#                       「04 潘威倫／94 陳毅信」0.96（12/6 直播 79 張對 12/4～5 的資料庫：27 張接上、0 張接錯）
+GRAY_SIGMA = 1.0
+# 年份要一樣：同一個選手不同年份的卡很多（22／23／24 E.菲利浦斯、18／19 黃子鵬、25／26 陳冠宇），名字條灰階都 0.98 以上，
+# 只差第二個數字。→ 年份兩個數字用「平常比賽資料庫裡有取名字的卡」當 0～9 樣板讀出來（12/6 糊的直播 62 張讀對 61 張，
+# 讀錯那張分數 0.44），兩邊年份讀得出來而且一樣才接；讀不出來（分數 < 0.6）就不接。
+DIGIT_MIN = 0.6
+
+
+def _bar_masks(db_folder):
+    """資料庫裡每張投手卡的名字條圖 → (加邊的遮罩, 名字遮罩, 卡色)。兩邊都用同一套方法重算，才比得起來"""
+    import cv2
+    import numpy as np
+    import pitcherdb as P
+    x1, y1, x2, y2 = P.NAME_BOX
+    bx, by = P.BAR_BOX[:2]
+    pad = P.PAD
+    out = {}
+    for p in sorted(glob.glob(os.path.join(db_folder, 'pitchers', 'P*_bar.png'))):
+        bar = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_COLOR)
+        if bar is None or bar.shape[0] < y2 - by or bar.shape[1] < x2 + pad - bx:
+            continue
+        big = bar[max(0, y1 - pad - by):y2 + pad - by, x1 - pad - bx:x2 + pad - bx]
+        oy, ox = (y1 - by) - max(0, y1 - pad - by), pad
+        mp = P._lossy_name_mask(big, (ox, oy, ox + (x2 - x1), oy + (y2 - y1)))
+        if mp is None:
+            continue
+        out[os.path.basename(p)[:5]] = (mp, mp[oy:oy + (y2 - y1), ox:ox + (x2 - x1)], P.color_name(P.bar_color(bar)))
+    return out
+
+
+def _bar_grays(db_folder):
+    """名字條的灰階（模糊過）：(加邊, 名字)。兩邊清楚程度不同（比賽當下 vs 影片）時比二值遮罩穩"""
+    import cv2
+    import numpy as np
+    import pitcherdb as P
+    x1, y1, x2, y2 = P.NAME_BOX
+    bx, by = P.BAR_BOX[:2]
+    pad = P.PAD
+    out = {}
+    for p in sorted(glob.glob(os.path.join(db_folder, 'pitchers', 'P*_bar.png'))):
+        bar = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_COLOR)
+        if bar is None or bar.shape[0] < y2 - by or bar.shape[1] < x2 + pad - bx:
+            continue
+        g = cv2.cvtColor(bar, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        big = g[max(0, y1 - pad - by):y2 + pad - by, x1 - pad - bx:x2 + pad - bx]
+        oy, ox = (y1 - by) - max(0, y1 - pad - by), pad
+        out[os.path.basename(p)[:5]] = (cv2.GaussianBlur(big, (0, 0), GRAY_SIGMA),
+                                        cv2.GaussianBlur(big[oy:oy + (y2 - y1), ox:ox + (x2 - x1)], (0, 0), GRAY_SIGMA))
+    return out
+
+
+def _gray_score(a, b):
+    import cv2
+    s = 0.0
+    for big, ref in ((a[0], b[1]), (b[0], a[1])):
+        if ref.std() > 0 and big.shape[0] >= ref.shape[0] and big.shape[1] >= ref.shape[1]:
+            s = max(s, float(cv2.matchTemplate(big, ref, cv2.TM_CCOEFF_NORMED).max()))
+    return s
+
+
+def _segs(mask, n=3):
+    col = mask.sum(axis=0)
+    out, x = [], 0
+    while x < mask.shape[1] and len(out) < n:
+        if col[x] > 0:
+            st = x
+            while x < mask.shape[1] and col[x] > 0:
+                x += 1
+            out.append((st, x))
+        x += 1
+    return out
+
+
+def _glyph(mask, seg):
+    import cv2
+    import numpy as np
+    g = mask[:, seg[0]:seg[1]].astype(np.float32)
+    ys = np.nonzero(g.sum(axis=1))[0]
+    if len(ys) == 0:
+        return None
+    return cv2.GaussianBlur(cv2.resize(g[ys[0]:ys[-1] + 1], (8, 12), interpolation=cv2.INTER_AREA), (0, 0), 0.7)
+
+
+def _year_glyphs(name_mask):
+    """名字最前面是不是「兩個數字＋空白」（年份）→ 兩個數字的樣子；不是回傳 None"""
+    sg = _segs(name_mask)
+    if len(sg) < 3:
+        return None
+    (a0, a1), (b0, b1), (c0, c1) = sg[:3]
+    if not (3 <= a1 - a0 <= 8 and 3 <= b1 - b0 <= 8 and c0 - b1 >= 2):
+        return None
+    ga, gb = _glyph(name_mask, (a0, a1)), _glyph(name_mask, (b0, b1))
+    return (ga, gb) if ga is not None and gb is not None else None
+
+
+def _ncc(a, b):
+    import numpy as np
+    a = a - a.mean()
+    b = b - b.mean()
+    d = np.sqrt((a * a).sum() * (b * b).sum())
+    return float((a * b).sum() / d) if d else 0.0
+
+
+def _digit_lib(masks, names):
+    """有取名字、名字開頭是年份的卡 → 0～9 每個數字的樣子"""
+    lib = []
+    for pid, m in masks.items():
+        nm = names.get(pid, '')
+        if len(nm) >= 3 and nm[:2].isdigit() and nm[2] == ' ':
+            yg = _year_glyphs(m[1])
+            if yg:
+                lib += [(nm[0], yg[0]), (nm[1], yg[1])]
+    return lib
+
+
+def _read_year(m, lib):
+    """名字條的年份：'' 沒有年份；'17' 讀到；None 有年份但讀不出來"""
+    yg = _year_glyphs(m[1])
+    if yg is None:
+        return ''
+    if not lib:
+        return None
+    out = ''
+    for g in yg:
+        by = {}
+        for lab, t in lib:
+            by[lab] = max(by.get(lab, -1.0), _ncc(g, t))
+        lab, sc = max(by.items(), key=lambda x: x[1])
+        if sc < DIGIT_MIN:
+            return None
+        out += lab
+    return out
+
+
+def link_cards(src_folder, main_folder):
+    """影片資料庫的每張投手卡 → 平常比賽資料庫裡同一張（卡色一樣、名字條灰階夠像、年份數字也像）。回傳 [(src, dst, 分數)]"""
+    src, dst = _bar_masks(src_folder), _bar_masks(main_folder)
+    gsrc, gdst = _bar_grays(src_folder), _bar_grays(main_folder)
+    try:
+        with open(os.path.join(main_folder, 'pitchers.json'), encoding='utf-8') as f:
+            names = {k: v.get('name', '') for k, v in json.load(f).items()}
+    except (OSError, ValueError):
+        names = {}
+    named = {k for k, v in names.items() if v}
+    lib = _digit_lib(dst, names)
+    out = []
+    for sid, a in src.items():
+        cands = []
+        if sid not in gsrc:
+            continue
+        ya = None
+        for did, b in dst.items():
+            if a[2] != b[2] or did not in gdst:
+                continue
+            s = _gray_score(gsrc[sid], gdst[did])
+            if s < CARD_LINK:
+                continue
+            if ya is None:
+                ya = _read_year(a, lib)
+            nm = names.get(did, '')
+            yb = nm[:2] if len(nm) >= 3 and nm[:2].isdigit() and nm[2] == ' ' else _read_year(b, lib)
+            if ya is None or yb is None or ya != yb:
+                continue
+            cands.append((s, did in named, did))
+        if cands:
+            top = max(c[0] for c in cands)
+            # 平常比賽的資料庫自己也有重複的（同一張卡兩個編號）：差不多像的話接到有名字的那個
+            s, _, did = max((c for c in cands if c[0] >= top - 0.005), key=lambda c: (c[1], c[0]))
+            out.append((sid, did, round(s, 3)))
+    return out
+
+
+def link_players(src_folder, main_folder):
+    """影片資料庫的玩家 → 平常比賽資料庫的（用認人那套比法，含模糊比法）。回傳 [(src, dst, 分數)]"""
+    import cv2
+    import numpy as np
+    import pitcherdb as P
+    if not os.path.isdir(os.path.join(src_folder, 'players')) or not os.path.isdir(os.path.join(main_folder, 'players')):
+        return []
+    main = P.PitcherDB(os.path.join(main_folder, 'players'), prefix='U')
+    out = []
+    for p in sorted(glob.glob(os.path.join(src_folder, 'players', 'pitchers', 'U*_mask.png'))):
+        if '_alt' in os.path.basename(p):
+            continue
+        m = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
+        if m is None:
+            continue
+        m = (m > 127).astype(np.uint8)
+        pid, s = main.match({'mask': m, 'mask_pad': np.pad(m, 3), 'bar': None, 'color': [0, 0, 0]})
+        if pid and s >= main.match_th:
+            out.append((os.path.basename(p)[:5], pid, round(float(s), 3)))
+    return out
+
+
+def link(src_folder, main_folder=None, con=None):
+    """接一個影片資料庫的編號，寫進 links（同一個編號重接會換成新的結果）。回傳 (投手卡接上幾張／共幾張, 玩家…)"""
+    main_folder = main_folder or paths.DB
+    space = space_of(src_folder)
+    cards = link_cards(src_folder, main_folder)
+    players = link_players(src_folder, main_folder)
+    own = con is None
+    con = con or connect(main_folder)
+    try:
+        with con:
+            con.execute('DELETE FROM links WHERE space = ?', (space,))
+            now = time.time()
+            for kind, lst, method in (('P', cards, 'bar'), ('U', players, 'mask')):
+                for s, d, sc in lst:
+                    con.execute('INSERT OR REPLACE INTO links VALUES (?,?,?,?,?,?,?)', (kind, space, s, d, sc, method, now))
+    finally:
+        if own:
+            con.close()
+    n_cards = len(glob.glob(os.path.join(src_folder, 'pitchers', 'P*_bar.png')))
+    n_players = len([p for p in glob.glob(os.path.join(src_folder, 'players', 'pitchers', 'U*_mask.png')) if '_alt' not in p])
+    return (len(cards), n_cards), (len(players), n_players)
+
+
+# ---------------------------------------------------------------
+# 讀：所有電腦的檔＋平常比賽的 all_pitches.csv 合起來，編號換成平常比賽資料庫的
+# ---------------------------------------------------------------
+def _read_files(db_folder):
+    games, pitches, links = {}, {}, {}
+    for p in sorted(glob.glob(os.path.join(store_dir(db_folder), 'bbo_*.sqlite'))):
+        try:
+            con = sqlite3.connect(f'file:{p}?mode=ro', uri=True, timeout=10)
+        except sqlite3.Error:
+            continue
+        try:
+            con.row_factory = sqlite3.Row
+            for g in con.execute('SELECT * FROM games'):
+                g = dict(g)
+                if g['game_id'] not in games or (g['imported_at'] or 0) > (games[g['game_id']][0]['imported_at'] or 0):
+                    games[g['game_id']] = (g, p)
+            for k in con.execute('SELECT * FROM links'):
+                k = dict(k)
+                key = (k['kind'], k['space'], k['src'])
+                if key not in links or (k['at'] or 0) > (links[key]['at'] or 0):
+                    links[key] = k
+            pitches[p] = con
+        except sqlite3.Error:
+            con.close()
+    out = []
+    for gid, (g, p) in games.items():
+        con = pitches.get(p)
+        if con is None:
+            continue
+        for r in con.execute('SELECT data FROM pitches WHERE game_id = ? ORDER BY idx', (gid,)):
+            row = json.loads(r[0])
+            row.update(game=gid, source=g['source'], space=g['space'])
+            out.append(row)
+    for con in pitches.values():
+        con.close()
+    return games, out, links
+
+
+def load(db_folder=None, include_other=False, include_live=True):
+    """所有的球（dict），加上 game、source、space，以及接好的編號：
+    card（投手卡）、pitcher_u、batter_u（玩家）——平常比賽的編號；影片裡接不上的寫成「space:編號」，不會跟別的撞。
+    include_other：別人的影片（video_other）預設不算。"""
+    db_folder = db_folder or paths.DB
+    rows = []
+    if include_live:
+        p = os.path.join(db_folder, 'all_pitches.csv')
+        if os.path.exists(p):
+            with open(p, encoding='utf-8-sig') as f:
+                for r in csv.DictReader(f):
+                    r['source'] = r.get('source') or 'live'
+                    r['space'] = 'main'
+                    rows.append(r)
+    _, vrows, links = _read_files(db_folder)
+    rows += [r for r in vrows if include_other or r['source'] != 'video_other']
+
+    def canon(kind, space, v):
+        if not v or space == 'main':
+            return v or ''
+        k = links.get((kind, space, v))
+        return k['dst'] if k else f'{space}:{v}'
+
+    for r in rows:
+        sp = r['space']
+        r['card'] = canon('P', sp, r.get('pitcher_id'))
+        r['pitcher_u'] = canon('U', sp, r.get('pitcher_player'))
+        r['batter_u'] = canon('U', sp, r.get('batter_player'))
+    return rows
+
+
+def video_captures():
+    return sorted(d for d in glob.glob(os.path.join(paths.DATA, 'video', 'captures', 'bbo_*')) if os.path.isdir(d))
+
+
+def stats(db_folder=None, include_other=False):
+    db_folder = db_folder or paths.DB
+    rows = load(db_folder, include_other=include_other)
+    by = {}
+    for r in rows:
+        s = by.setdefault(r['source'], [set(), 0, set(), set()])
+        s[0].add(r.get('game'))
+        s[1] += 1
+        if r.get('card'):
+            s[2].add(r['card'])
+        if r.get('pitcher_u'):
+            s[3].add(r['pitcher_u'])
+    lines = []
+    for src, (g, n, cards, players) in sorted(by.items()):
+        lines.append(f'{src}：{len(g)} 場、{n} 球、投手卡 {len(cards)} 張、投手玩家 {len(players)} 位')
+    _, _, links = _read_files(db_folder)
+    spaces = {}
+    for (kind, sp, _), k in links.items():
+        spaces.setdefault(sp, {'P': 0, 'U': 0})[kind] += 1
+    for sp, d in sorted(spaces.items()):
+        lines.append(f'  {sp}：投手卡接上 {d["P"]} 張、玩家接上 {d["U"]} 位')
+    return lines
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] not in ('import', 'rebuild', 'link', 'stats'):
+        print(__doc__)
+        return 1
+    cmd, rest = argv[0], argv[1:]
+    if cmd == 'import':
+        for d in rest:
+            ids = import_game(paths.game_dir(d))
+            print(f'{d} → {", ".join(ids)}')
+            (c, nc), (u, nu) = link(video_db_folder(paths.game_dir(d)))
+            print(f'  投手卡接上 {c}/{nc}、玩家接上 {u}/{nu}')
+    elif cmd == 'rebuild':
+        folders = set()
+        for d in video_captures():
+            try:
+                ids = import_game(d)
+                folders.add(video_db_folder(d))
+                print(f'{os.path.basename(d)} → {len(ids)} 場')
+            except (OSError, ValueError) as e:
+                print(f'{os.path.basename(d)}：{e}')
+        for f in sorted(folders):
+            (c, nc), (u, nu) = link(f)
+            print(f'{f}：投手卡接上 {c}/{nc}、玩家接上 {u}/{nu}')
+    elif cmd == 'link':
+        for f in sorted({video_db_folder(d) for d in video_captures()}):
+            (c, nc), (u, nu) = link(f)
+            print(f'{f}：投手卡接上 {c}/{nc}、玩家接上 {u}/{nu}')
+    elif cmd == 'stats':
+        for line in stats(include_other='--other' in rest):
+            print(line)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

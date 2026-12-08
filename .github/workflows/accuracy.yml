@@ -21,3 +21,5 @@ jobs:
         run: python tests/test_issues.py
       - name: 讀影片（假影片跑完整個流程）
         run: python tests/test_video.py
+      - name: 資料庫（SQLite）
+        run: python tests/test_store.py

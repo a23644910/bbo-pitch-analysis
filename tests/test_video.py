@@ -96,5 +96,10 @@ hit = sum(w in got for w in want)
 assert hit >= len(want) - 2, (got, want)
 iss = json.load(open(os.path.join(gd, 'issues.json'), encoding='utf-8'))
 assert iss['summary']['source'] == 'video_other', iss['summary']
-assert not os.path.exists(os.path.join(os.environ['BBO_DATA'], 'db')), '影片不能寫進平常比賽的資料庫'
+main_db = os.path.join(os.environ['BBO_DATA'], 'db')
+for f in ('all_pitches.csv', 'pitchers.json'):     # 影片不能寫進平常比賽的資料庫（手機 HUD 用的）
+    assert not os.path.exists(os.path.join(main_db, f)), f'影片不能寫進平常比賽的資料庫：{f}'
+import store  # noqa: E402
+games, _, _ = store._read_files(main_db)        # 假影片沒有投球（只有記分板），場次還是要在
+assert any(g.startswith('bbo_20261205_230000') for g in games), ('影片的場次要放進 SQLite', list(games))
 print(f'讀影片測試通過（假影片：大廳 {lobby} 秒＋記分板 {len(frames) * hold:.0f} 秒、記到 {len(ev)} 次燈號變化，對上答案 {hit}/{len(want)}）')

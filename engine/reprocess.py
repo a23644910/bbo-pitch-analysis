@@ -272,6 +272,12 @@ def reprocess(game_dir, db_folder):
         issues.write(game_dir, db_folder, source='reprocess')
     except Exception as e:
         print(f'（問題報告沒寫出來：{e}）')
+    if lossy:
+        try:   # 讀影片的場次：資料庫（SQLite）裡那幾場也換成重新整理過的
+            import store
+            store.import_game(game_dir)
+        except Exception as e:
+            print(f'（放進資料庫失敗：{e}）')
     return out, rp, dbr
 
 

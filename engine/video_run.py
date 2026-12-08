@@ -69,6 +69,13 @@ def main(argv=None):
         out_dir = bc.run(run_args, src, None)
     finally:
         src.close()
+    try:   # 放進 SQLite（P1-2）＋影片的投手卡、玩家接到平常比賽的編號
+        import store
+        ids = store.import_game(out_dir)
+        (c, nc), (u, nu) = store.link(db)
+        print(f'[影片] 資料庫：{len(ids)} 場放進 {store.store_path()}；投手卡接上 {c}/{nc} 張、玩家接上 {u}/{nu} 位')
+    except Exception as e:
+        print(f'[影片] 放進資料庫失敗：{e}')
     wall = time.time() - t0
     span = src.end - src.start
     print(f'[影片] 完成：{out_dir}')
