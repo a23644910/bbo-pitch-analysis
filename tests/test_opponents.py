@@ -68,7 +68,7 @@ def write_db(folder, cards, players):
 
 # 直播的資料庫：對手 U0002 用 P0001（17 ABCDEF，晴）投了 20 球；P0002 是同名同年份但天氣不同的另一張卡
 vdb = os.path.join(paths.DATA, 'video', 'db_own')
-write_db(vdb, {'P0001': ('17', 'ABCDEF', 1.1), 'P0002': ('17', 'ABCDEF', 1.1, 'rain')}, {'U0001': 1, 'U0002': 2})
+write_db(vdb, {'P0001': ('17', 'ABCDEF', 0.8), 'P0002': ('17', 'ABCDEF', 0.8, 'rain')}, {'U0001': 1, 'U0002': 2})
 gd = os.path.join(paths.DATA, 'video', 'captures', 'bbo_20261206_220000')
 os.makedirs(gd)
 with open(os.path.join(gd, 'meta.json'), 'w', encoding='utf-8') as f:
