@@ -46,5 +46,21 @@
  "sb_wind_speed": {
   "correct": 27,
   "total": 27
+ },
+ "vcard_pitch": {
+  "correct": 843,
+  "total": 854
+ },
+ "vcard_pitch_nowrong": {
+  "correct": 853,
+  "total": 854
+ },
+ "vcard_speed": {
+  "correct": 523,
+  "total": 583
+ },
+ "vcard_speed_nowrong": {
+  "correct": 583,
+  "total": 583
  }
 }

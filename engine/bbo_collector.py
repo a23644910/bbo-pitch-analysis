@@ -237,6 +237,12 @@ class PitchTracker:
             if c is not None:
                 if self.lossy:
                     better = a['card'] is None or _card_rank(c) > _card_rank(a['card'])
+                    if c['pitch']:
+                        # 每格讀到的球種記票數（收尾時用票最多的，見 finish）
+                        n, best = a.setdefault('votes', {}).get(c['pitch'], (0, None))
+                        if best is None or _card_rank(c) > _card_rank(best[0]):
+                            best = (c, z.copy())
+                        a['votes'][c['pitch']] = (n + 1, best)
                 else:
                     better = a['card'] is None or (c['pitch'] is not None) + (c['speed'] is not None) > \
                         (a['card']['pitch'] is not None) + (a['card']['speed'] is not None)
@@ -255,6 +261,14 @@ class PitchTracker:
             return
         sb = a['sb']
         c = a['card']
+        if c is not None and self.lossy and a.get('votes'):
+            # 影片：一球的字卡讀了十幾格，最清楚那格的球種可能是只出現一格的誤認（糊的格子多試幾次總會有一次剛好像別的）→
+            # 用讀到最多格的球種（一樣多再比清楚程度），球速沒讀到就沿用原本那格的
+            lab, (_, (bc, bz)) = max(a['votes'].items(), key=lambda kv: (kv[1][0], _card_rank(kv[1][1][0])))
+            if lab != c['pitch']:
+                spd = bc['speed'] if bc['speed'] is not None else c['speed']
+                c = dict(bc, speed=spd)
+                a['card'], a['card_zone'] = c, bz
         if c is not None and self.lossy and c['pitch'] is None and a['card_zone'] is not None:
             c2 = read_card(a['card_zone'], self.ui_scale, lossy=True, allow_new=True)   # 最清楚那格：沒看過的球種暫時命名
             if c2 is not None and c2['pitch']:

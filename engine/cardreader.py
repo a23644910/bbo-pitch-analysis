@@ -28,29 +28,35 @@ def _templates():
             import paths
             if os.path.exists(paths.LEARNED_NAMES):
                 for k, v in np.load(paths.LEARNED_NAMES).items():
-                    if k.split('|')[0] in ('name', 'namew'):
+                    if k.split('|')[0] in ('name', 'namew', 'vname', 'vnamew', 'vdigit', 'vdigitwh'):
                         z[k] = v
         except Exception as e:  # 學到的樣板壞掉也不能影響記錄
             print(f'[字卡] 讀不到學到的球種樣板：{e}')
         T = {'name': [], 'digit': [], 'hdr': {}, 'tab': None}
         names, nw, digits, dwh = {}, {}, {}, {}
+        vnames, vnw, vdigits, vdwh = {}, {}, {}, {}
         for k in z:
             g, lab, idx = k.split('|')
-            if g == 'name':
+            if g in ('name', 'vname'):
                 a = z[k].astype(np.float32)
-                names[idx] = (lab, a / 255.0 if a.max() > 1.5 else a)
-            elif g == 'namew':
-                nw[idx] = float(z[k][0])
-            elif g == 'digit':
-                digits[idx] = (lab, z[k])
-            elif g == 'digitwh':
-                dwh[idx] = tuple(float(v) for v in z[k])
+                (names if g == 'name' else vnames)[idx] = (lab, a / 255.0 if a.max() > 1.5 else a)
+            elif g in ('namew', 'vnamew'):
+                (nw if g == 'namew' else vnw)[idx] = float(z[k][0])
+            elif g in ('digit', 'vdigit'):
+                (digits if g == 'digit' else vdigits)[idx] = (lab, z[k])
+            elif g in ('digitwh', 'vdigitwh'):
+                (dwh if g == 'digitwh' else vdwh)[idx] = tuple(float(v) for v in z[k])
             elif g == 'hdr':
                 T['hdr'][lab] = z[k]
             elif g == 'tab':
                 T['tab'] = z[k]
         T['name'] = [(lab, rep, nw[i]) for i, (lab, rep) in names.items()]
         T['digit'] = [(lab, rep, dwh[i][0], dwh[i][1]) for i, (lab, rep) in digits.items()]
+        # 影片專用（vname／vdigit）：從直播影片的糊字卡做的樣板，只有讀影片（lossy）時才拿來比，即時讀法不受影響
+        T['vname'] = [(lab, rep, vnw[i]) for i, (lab, rep) in vnames.items()]
+        T['vdigit'] = [(lab, rep, vdwh[i][0], vdwh[i][1]) for i, (lab, rep) in vdigits.items()]
+        T['lname'] = T['name'] + T['vname']
+        T['ldigit'] = T['digit'] + T['vdigit']
         _T = T
     return _T
 
@@ -133,14 +139,19 @@ def _read_name_scaled(t, s, allow_new=True):
     return (p, best) if p else (None, best)
 
 
-def _luma_blue_text(img):
+def _luma_blue_text(img, lift=0.0, blue=25):
     """影片（YouTube 壓縮）：顏色只有一半解析度、還被抹開，藍字用顏色門檻抓會斷成碎片。
     改用亮度（全解析度）分出字（Otsu），再用模糊過的顏色確認是藍的（排除白字、背景）。
-    12/5→11/30 直播片段：強化chag 0.43 → 0.89、V-二縫 0.82 → 0.90（不模糊比）。"""
+    12/5→11/30 直播片段：強化chag 0.43 → 0.89、V-二縫 0.82 → 0.90（不模糊比）。
+    lift：門檻從 Otsu 往最亮的字再提高這麼多（0～1）→ 筆畫變細（12/8 直播更糊，Otsu 抓的字太粗、黏在一起）；
+    blue：藍色要比紅色多多少（字卡旁邊是橘色球場時，最左邊的英文字母顏色被抹掉，25 會整個不見）"""
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    _, m = cv2.threshold(g, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    t0, m = cv2.threshold(g, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    if lift:
+        hi = float(np.percentile(g, 99))
+        m = (g > t0 + lift * max(0.0, hi - t0)).astype(np.uint8)
     bl = cv2.GaussianBlur(img, (0, 0), 1.5).astype(np.int16)
-    m = (m.astype(bool) & ((bl[..., 0] - bl[..., 2]) > 25)).astype(np.uint8)
+    m = (m.astype(bool) & ((bl[..., 0] - bl[..., 2]) > blue)).astype(np.uint8)
     # 從上通到下的直線（好球帶的淺藍框線剛好經過字卡旁邊）不是字：字只有十幾格高（11/30 直播「R-速球」被框線拉寬認不出來）
     n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
     H = m.shape[0]
@@ -180,6 +191,20 @@ class _LossyMatcher:
         self.width = t.shape[1] / s
         self.cache = {}
 
+    def halves(self, rep, w):
+        """跟 score 一樣的對齊（取整體最像的那種），回傳 (左半, 右半) 各自多像"""
+        t = self.t
+        wt, wr = t.shape[1], max(1, int(round(w * self.s)))
+        rb = cv2.GaussianBlur(rep, (0, 0), LOSSY_BLUR)
+        if wt <= wr:
+            pairs = [(_norm96(x), rb) for x in _pads(t, wr)]
+        else:
+            tt = _norm96(t)
+            b = cv2.resize(rep, (wr, t.shape[0]), interpolation=cv2.INTER_LINEAR)
+            pairs = [(tt, _norm96(x)) for x in _pads(b, wt)]
+        a, b = max(pairs, key=lambda p: _ncc(p[0], p[1]))
+        return _ncc(a[:, :48], b[:, :48]), _ncc(a[:, 48:], b[:, 48:])
+
     def score(self, rep, w, blur=True):
         """blur=False：不模糊再比（前兩名只差一個字時用）"""
         t = self.t
@@ -197,22 +222,71 @@ class _LossyMatcher:
         return max(_ncc(self.cache[k], _norm96(x, blur)) for x in _pads(b, wt))
 
 
+def _drop_strays(m):
+    """影片：字的左右兩端、隔一大段的小東西不是字（滑鼠游標、技能特效、球場的白線碎點），
+    留著會讓字變寬、對到別的球種（12/8 直播「PN蝴蝶球」右邊隔 25 像素多一個白點 → 認成 巨怪滑球）。
+    但「S-曲球」「C-變速」的「-」被抹掉時，前面的字母也會隔 10～16 像素、只剩幾個點 → 不能只看距離和大小：
+    球種名稱是置中在字卡上的（裁切範圍以標題中心為中心），拿掉之後字要更置中才拿掉。"""
+    cols = np.nonzero(m.any(axis=0))[0]
+    if len(cols) == 0:
+        return m
+    gaps = np.nonzero(np.diff(cols) >= 11)[0]          # 隔 10 像素以上
+    if len(gaps) == 0:
+        return m
+    cuts = [cols[0]] + [cols[i + 1] for i in gaps]
+    ends = [cols[i] for i in gaps] + [cols[-1]]
+    mass = [int(m[:, a:b + 1].sum()) for a, b in zip(cuts, ends)]
+    total = sum(mass)
+    mid = m.shape[1] / 2.0
+    lo, hi = 0, len(mass) - 1
+
+    def off(a, b):
+        return abs((cuts[a] + ends[b]) / 2.0 - mid)
+
+    changed = True
+    while changed and lo < hi:
+        changed = False
+        if mass[hi] < 0.10 * total and off(lo, hi - 1) + 2 <= off(lo, hi):
+            hi -= 1
+            changed = True
+        elif mass[lo] < 0.10 * total and off(lo + 1, hi) + 2 <= off(lo, hi):
+            lo += 1
+            changed = True
+    if lo == 0 and hi == len(mass) - 1:
+        return m
+    out = np.zeros_like(m)
+    out[:, cuts[lo]:ends[hi] + 1] = m[:, cuts[lo]:ends[hi] + 1]
+    return out
+
+
+LOSSY_HALF = 0.66   # 對到「影片專用樣板」時：球種名稱左半、右半都要這麼像（只有尾巴一樣的不算）
+
+
 def _read_name_lossy(t, s, allow_new=True):
     m = _LossyMatcher(t, s)
-    by = {}
-    for lab, rep, w in _templates()['name']:
+    by, win = {}, {}
+    nv = len(_templates()['name'])
+    for i, (lab, rep, w) in enumerate(_templates()['lname']):
         if abs(w - m.width) > 8:
             continue
         sc = m.score(rep, w)
         if sc > by.get(lab, -1):
             by[lab] = sc
+            win[lab] = (i >= nv, rep, w)        # 這個球種最像的是不是影片專用樣板
     ranked = sorted(by.items(), key=lambda x: -x[1])
+    while ranked and ranked[0][1] >= LOSSY_MATCH and win[ranked[0][0]][0]:
+        # 影片專用樣板是好幾張糊字卡平均的，比較寬容：「KC滑球」整體會對到「RB滑球」0.80～0.84（左半只有 0.55～0.64）
+        # → 左右兩半分開看，有一半不像就不算（12/8 直播認對的 99% 兩半都 ≥0.67）
+        _, rep, w = win[ranked[0][0]]
+        if min(m.halves(rep, w)) >= LOSSY_HALF:
+            break
+        ranked = ranked[1:]
     if ranked and ranked[0][1] >= LOSSY_MATCH and (len(ranked) < 2 or ranked[0][1] - ranked[1][1] >= LOSSY_MARGIN):
         return ranked[0]
     if len(ranked) >= 2 and ranked[0][1] >= LOSSY_MATCH:
         # 前兩名只差一個字（H-二縫 0.95／V-二縫 0.90）：不模糊再比，第一名還是它、而且贏 0.05 才算（跟放大畫面同一招）
         sharp = {}
-        for lab, rep, w in _templates()['name']:
+        for lab, rep, w in _templates()['lname']:
             if lab in (ranked[0][0], ranked[1][0]) and abs(w - m.width) <= 8:
                 sharp[lab] = max(sharp.get(lab, -1), m.score(rep, w, blur=False))
         if sharp.get(ranked[0][0], -1) - sharp.get(ranked[1][0], -1) >= SCALED_SHARP_MARGIN:
@@ -234,15 +308,54 @@ def _read_name_lossy(t, s, allow_new=True):
     return _add_new(cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA), m.width), best
 
 
+# 影片：原本的抓字（Otsu、藍色 >25）對不到時，再試這幾種抓法：(lift, blue)。
+# 12/8 直播比 12/6 更糊：Otsu 抓的字太粗（黏成一團）、橘色球場旁邊的英文字母被當成不是藍的。
+LOSSY_VARIANTS = ((0.0, 25), (0.0, 10), (0.15, 25), (0.3, 25), (0.45, 25))
+LOSSY_ALT_MATCH = 0.80   # 換抓法才對到的：分數門檻（第一名贏第二名 LOSSY_MARGIN 照舊）
+
+
+def _lossy_mask(img, lift=0.0, blue=25):
+    return _trim(_drop_strays(_clean_name_mask(_luma_blue_text(img, lift, blue))))
+
+
+def _read_name_lossy_multi(img, s, allow_new=True):
+    first, best = None, 0.0
+    for k, (lift, blue) in enumerate(LOSSY_VARIANTS):
+        t = _lossy_mask(img, lift, blue)
+        if t is None or t.shape[1] < 10 * s:
+            continue
+        if first is None:
+            first = t
+        lab, sc = _read_name_lossy(t, s, allow_new=False)
+        if lab and k == 0:
+            # 最左邊的英文字母被抹掉時，會剛好對到比較短的球種（「EC卡特球」→「卡特球」、「LS滑球」→「滑球」）：
+            # 藍色放寬抓到的字比較寬、而且對到「尾巴一樣、比較長」的球種，就用那個
+            t2 = _lossy_mask(img, 0.0, 10)
+            if t2 is not None and t2.shape[1] >= t.shape[1] + 6 * s:
+                lab2, sc2 = _read_name_lossy(t2, s, allow_new=False)
+                if lab2 and lab2 != lab and lab2.endswith(lab) and sc2 >= LOSSY_ALT_MATCH:
+                    return lab2, sc2
+            return lab, sc
+        if lab and sc >= LOSSY_ALT_MATCH:
+            return lab, sc
+        best = max(best, sc)
+    if first is None:
+        return None, 0.0
+    if not allow_new:
+        return None, best
+    lab, _ = _read_name_lossy(first, s, allow_new=True)     # 都對不到：用原本的抓法暫時命名「新球種N」
+    return lab, best
+
+
 def read_name(img, scale=1.0, soft=False, lossy=False, allow_new=True):
     """soft：字是糊的（Windows 放大過的畫面存下來的字卡圖，重新整理時用）→ 跟放大畫面同一套模糊比對
     lossy：影片（壓縮過）→ 用亮度抓字，再用模糊比對。allow_new=False：對不到樣板就回傳 None，不暫時命名
     （影片一球會讀很多格，最後挑最清楚的那格才命名，免得同一個球種被拆成好幾個「新球種」）"""
-    t = _trim(_clean_name_mask(_luma_blue_text(img) if lossy else _blue_text(img)))
+    if lossy:
+        return _read_name_lossy_multi(img, scale, allow_new)
+    t = _trim(_clean_name_mask(_blue_text(img)))
     if t is None or t.shape[1] < 10 * scale:
         return None, 0.0
-    if lossy:
-        return _read_name_lossy(t, scale, allow_new)
     if soft or abs(scale - 1.0) > 0.01:
         return _read_name_scaled(t, scale, allow_new)
     v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
@@ -363,6 +476,9 @@ def _split_wide(c, k=1.0):
 
 
 LOSSY_DIGIT = 0.26   # 影片：數字形狀差距門檻（糊的「1」0.19～0.20、「8」0.20；「K」0.41 以上）
+LOSSY_DIGIT_RELAX = 0.32   # 影片：0.26～0.32 之間的，要贏第二像的數字 LOSSY_DIGIT_MARGIN 才算
+LOSSY_DIGIT_MARGIN = 0.08
+LOSSY_SPEED_MAX = 185      # 影片：合理球速上限（R-速球 有 177.0、179.0）
 
 
 def _luma_white_text(img):
@@ -386,10 +502,10 @@ def read_speed(img, scale=1.0, lossy=False):
         return _read_speed_mask(_white_text(img), k, False)
     # 影片：先用亮度分的字讀；讀不到或不合理（不在 100～175）再用原本的顏色門檻讀一次
     first = _read_speed_mask(_luma_white_text(img), k, True)
-    if first is not None and 100 <= first <= 175:
+    if first is not None and 100 <= first <= LOSSY_SPEED_MAX:
         return first
     second = _read_speed_mask(_white_text(img), k, True)
-    if second is not None and 100 <= second <= 175:
+    if second is not None and 100 <= second <= LOSSY_SPEED_MAX:
         return second
     return first if first is not None else second
 
@@ -424,15 +540,21 @@ def _read_speed_mask(m, k, lossy):
                 last_x = x + w
             continue
         v = cv2.resize(c.astype(np.float32), (10, 14), interpolation=cv2.INTER_AREA)
-        best = (None, 9.0)
-        for ch, rep, tw, th in _templates()['digit']:
+        by = {}
+        for ch, rep, tw, th in _templates()['ldigit' if lossy else 'digit']:
             # 字卡背景是半透明的，字的高度可能少一兩個像素 → 大小放寬，比形狀
             if abs(tw - w / k) > 2 or abs(th - h / k) > 3:
                 continue
             d = float(np.abs(v - rep).mean())
-            if d < best[1]:
-                best = (ch, d)
-        if best[0] is None or best[1] > (LOSSY_DIGIT if lossy else 0.2):
+            if d < by.get(ch, 9.0):
+                by[ch] = d
+        rk = sorted(by.items(), key=lambda x: x[1])
+        best = rk[0] if rk else (None, 9.0)
+        ok = best[0] is not None and best[1] <= (LOSSY_DIGIT if lossy else 0.2)
+        if lossy and not ok and best[0] is not None and best[1] <= LOSSY_DIGIT_RELAX:
+            # 更糊的影片（12/8）：形狀差距 0.27～0.30，但明顯比第二像的數字像 → 也算
+            ok = (rk[1][1] if len(rk) > 1 else 9.0) - best[1] >= LOSSY_DIGIT_MARGIN
+        if not ok:
             if h <= 4:
                 continue  # 小雜點（不是小數點）跳過就好，不要因為它停下來
             if s:

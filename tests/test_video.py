@@ -103,3 +103,40 @@ import store  # noqa: E402
 games, _, _ = store._read_files(main_db)        # 假影片沒有投球（只有記分板），場次還是要在
 assert any(g.startswith('bbo_20261205_230000') for g in games), ('影片的場次要放進 SQLite', list(games))
 print(f'讀影片測試通過（假影片：大廳 {lobby} 秒＋記分板 {len(frames) * hold:.0f} 秒、記到 {len(ev)} 次燈號變化，對上答案 {hit}/{len(want)}）')
+
+# 3. 影片字卡投票（2.0.19）：一球的字卡讀了好幾格，用讀到最多格的球種——最清楚那格剛好認錯（只出現一格）不能蓋過
+import bbo_collector as bcol  # noqa: E402
+
+
+class _NoWriter:
+    def put(self, *a, **k):
+        pass
+
+
+def _fake_cards(seq):
+    it = iter(seq)
+
+    def read_card(z, ui_scale=1.0, lossy=False, allow_new=True):
+        lab, sc, sp = next(it)
+        return {'result': 'STRIKE', 'header_score': 0.9, 'pitch': lab, 'name_score': sc, 'speed': sp,
+                'header_xy': (0, 0), 'mark_xy': (10, 10), 'mark_found': True, 'card_box': (0, 0, 20, 20)}
+    return read_card
+
+
+_orig_read_card = bcol.read_card
+blank = np.zeros((1080, 1920, 3), np.uint8)
+regions = {'zone': (580, 520, 1320, 1080)}
+for seq, want_pitch, want_speed in [
+        ([('JK滑球', 0.85, None), ('JK滑球', 0.86, 145.3), ('CK滑球', 0.90, 145.3), ('JK滑球', 0.84, 145.3)], 'JK滑球', 145.3),
+        ([('CK滑球', 0.90, 145.3), ('JK滑球', 0.85, None), ('JK滑球', 0.84, None)], 'JK滑球', 145.3),  # 換球種時球速沿用原本那格
+        ([('ES曲球', 0.82, 143.4), ('ES曲球', 0.90, 143.4)], 'ES曲球', 143.4)]:
+    bcol.read_card = _fake_cards(seq)
+    tk = bcol.PitchTracker(os.path.join(TMP, 'vote'), _NoWriter(), None, save_images=False)
+    tk.lossy = True
+    tk.start(0.0, {}, None, False)
+    for k in range(len(seq)):
+        tk.update(bcol.CARD_START + 0.05 * k, blank, regions, None)
+    tk.close()
+    assert tk.rows[-1]['pitch'] == want_pitch and float(tk.rows[-1]['speed']) == want_speed, (seq, tk.rows[-1])
+bcol.read_card = _orig_read_card
+print('字卡投票測試通過（只出現一格的誤認不會蓋過讀到好幾格的球種）')

@@ -49,6 +49,10 @@ FIELDS = [
     ('sb_score_away', '記分板 客隊分'),
     ('sb_score_home', '記分板 主隊分'),
     ('sb_wind_speed', '記分板 風速'),
+    ('vcard_pitch', '影片字卡 球種'),
+    ('vcard_pitch_nowrong', '影片字卡 球種沒有認錯'),
+    ('vcard_speed', '影片字卡 球速'),
+    ('vcard_speed_nowrong', '影片字卡 球速沒有讀錯'),
     ('who_pitch_slot', '誰投（位置）'),
     ('who_bat_slot', '誰打（位置）'),
     ('who_pitch_player', '投手是誰（一人一個編號）'),
@@ -78,6 +82,30 @@ def eval_cards(stats, errors):
         add(stats, errors, 'card_pitch', tag, r['pitch'], got_name)
         ok_speed = got_speed is not None and abs(got_speed - float(r['speed'])) < 0.05
         add(stats, errors, 'card_speed', tag, r['speed'], got_speed, ok_speed)
+
+
+def eval_video_cards(stats, errors):
+    """直播影片的字卡（讀影片時存下來的那格，壓縮過、糊）：跟讀影片一樣用 lossy 讀、不暫時命名。
+    「沒有認錯」＝沒讀到也算過（認錯比沒讀到糟：沒讀到會進問題報告，認錯會默默算進對手檔案）。
+    注意：影片專用樣板就是用這些字卡做的（tools/dev/build_video_templates.py），成績偏高——拿來擋退步，不是真正的準確率"""
+    path = os.path.join(BASE, 'video_cards.csv')
+    if not os.path.exists(path):
+        return
+    with open(path, encoding='utf-8') as f:
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        card = imread(os.path.join(BASE, 'video_cards', r['file']))
+        pad = cv2.copyMakeBorder(card, 30, 30, 30, 30, cv2.BORDER_REPLICATE)   # 讀的時候是整個好球帶區域，字卡四周有畫面
+        c = CR.read_card(pad, ui_scale=1.0, lossy=True, allow_new=False)
+        name = c['pitch'] if c else None
+        tag = r['file']
+        add(stats, errors, 'vcard_pitch', tag, r['pitch'], name)
+        add(stats, errors, 'vcard_pitch_nowrong', tag, r['pitch'], name, name is None or name == r['pitch'])
+        if r['speed']:
+            sp = c['speed'] if c else None
+            ok = sp is not None and abs(sp - float(r['speed'])) < 0.05
+            add(stats, errors, 'vcard_speed', tag, r['speed'], sp, ok)
+            add(stats, errors, 'vcard_speed_nowrong', tag, r['speed'], sp, ok or sp is None or not 100 <= sp <= 185)
 
 
 def eval_scoreboards(stats, errors):
@@ -213,6 +241,7 @@ def main(argv):
     else:
         eval_cards(stats, errors)
         eval_scoreboards(stats, errors)
+        eval_video_cards(stats, errors)
         print('準確度基準（tests/baseline）')
     for k, name in FIELDS:
         if k in stats:
