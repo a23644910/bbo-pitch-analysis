@@ -47,6 +47,7 @@ from pitcherdb import PitcherDB, PitcherTracker, split_games, cpu_players, is_cp
 from teams import TeamTracker, pitching_row, batting_row, fill_multi
 from sbnames import NameTracker
 from stance import batter_hand
+import batbox
 from dbreport import make_db_report
 
 # 好球帶（基準 1920x1080）。2026-12-03 用 146 顆好壞球的標記位置重新擬合：
@@ -61,6 +62,7 @@ DUP_SEC = 4.0           # 同一張字卡（結果＋球種＋球速一樣）這
 #                         而很多球種球速每次都一樣（羅曼V2 169.4、AP卡特球 157.8）→ 連續兩顆一樣的被當成重複（12/8 直播 2.0.19 少 2 球）
 NEW_PITCH_GAP = 1.5     # 兩球的 ◎ 至少隔幾秒
 BURST_SEC = 1.2         # ◎ 出現後這段時間畫面讀快一點，記藍圈的移動路線
+BOX_FROM, BOX_TO, BOX_STEP = 0.2, 1.0, 0.09   # 打擊框：◎ 出現後這段時間找（打出去在 0.3～0.5 秒，框停約半秒）
 BURST_FPS = 30
 PRE_FRAMES = 8          # ◎ 出現前保留幾張畫面（看打者左右打、診斷用）
 DIAG_PITCHES = 15       # 每場前幾球把投球過程的畫面存下來（給 Claude 研究軌跡）
@@ -115,6 +117,19 @@ def opponents_now(sb, team, team_tracker, name_tracker):
         p = name_tracker.pid.get('away' if me == 'home' else 'home')
         return [p] if p else []
     return []
+
+
+def batter_player_now(sb, team, team_tracker, name_tracker):
+    """現在打擊的是哪位玩家（U＝2v2 隊伍欄、S＝1v1 記分板）"""
+    if not sb or not sb.get('visible'):
+        return None
+    bat = sb.get('batting')
+    if team:
+        br = batting_row(team, bat)
+        return team_tracker.slot_pid.get(br[1]['slot']) if br else None
+    if bat in ('away', 'home'):
+        return name_tracker.pid.get(bat)
+    return None
 
 
 class GameSplitter:
@@ -177,7 +192,8 @@ class PitchTracker:
               'wind_kind', 'wind_dir', 'wind_speed', 'result', 'pitch', 'speed', 'name_score',
               'loc_x', 'loc_y', 'zone_u', 'zone_v', 'cell', 'loc_source', 'tab_screen',
               'pitcher_id', 'pitcher_src', 'mode', 'pitcher_slot', 'pitcher_player', 'batter_slot', 'batter_player',
-              'batter_hand', 'track_n', 'game_no']
+              'batter_hand', 'track_n', 'game_no',
+              'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand']
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -215,10 +231,24 @@ class PitchTracker:
                        'pid': pid, 'team': team, 'names': dict(names or {}),
                        'game_no': self.game_no, 'track': [], 'hands': [],
                        'diag': self.idx < DIAG_PITCHES and self.save_images and not self.heavy and not self.lossy,
-                       'diag_n': 0}   # 研究用的投球過程圖：影片本身就有，不存
+                       'diag_n': 0,   # 研究用的投球過程圖：影片本身就有，不存
+                       'zone': None, 'zone_hand': None, 'zone_tries': 0, 'boxv': batbox.BoxVote(), 'box_next': BOX_FROM}
+        # 好球帶白框的位置 → 打者左右打（左打整個往右 30 像素；比看頭盔準）。◎ 出現前最後一張先試
         # ◎ 出現前的畫面：打者還在打擊區站好 → 判斷左右打；前幾球存下來研究
         for t, fr in (pre or []):
             self._look(t, fr, pre=True)
+        if pre:
+            self._zone(pre[-1][1])
+
+    def _zone(self, frame):
+        a = self.active
+        if a is None or a['zone_hand'] is not None or a['zone_tries'] >= 3:
+            return
+        a['zone_tries'] += 1
+        try:
+            a['zone'], a['zone_hand'] = batbox.zone_frame(frame)
+        except Exception:
+            a['zone'], a['zone_hand'] = None, None
 
     def _look(self, t, frame, pre=False, ring=None):
         a = self.active
@@ -247,6 +277,16 @@ class PitchTracker:
             self._look(now, frame)
         if a['pid'] is None and self.ptrack is not None and self.ptrack.current:
             a['pid'] = self.ptrack.current
+        dt = now - a['t0']
+        if a['zone_hand'] is None and dt < 0.3:
+            self._zone(frame)
+        # 打擊框（P3-2）：球被打出去那一刻畫面會畫出打者框的四個角（停約半秒）→ 這段時間每 0.1 秒看一次，收尾投票
+        if BOX_FROM <= dt <= BOX_TO and dt >= a['box_next']:
+            a['box_next'] = dt + BOX_STEP
+            try:
+                a['boxv'].add(batbox.find_box(frame))
+            except Exception:
+                pass
         need = a['card'] is None or a['card']['pitch'] is None or a['card']['speed'] is None
         if now - a['t0'] >= CARD_START and (need or self.lossy):
             z = crop(frame, regions['zone'])
@@ -366,6 +406,14 @@ class PitchTracker:
             l_n = len(a['hands']) - r_n
             if max(r_n, l_n) >= 2 and max(r_n, l_n) >= 2 * min(r_n, l_n):
                 row['batter_hand'] = 'R' if r_n > l_n else 'L'
+        if a.get('zone_hand'):
+            row['zone_hand'] = a['zone_hand']
+            row['batter_hand'] = a['zone_hand']      # 白框位置比頭盔準（兩部直播 46 球：一樣 45 球，不一樣那球看畫面是白框對）
+        bx = a['boxv'].result()
+        if bx:
+            u1, v1, u2, v2 = batbox.relative(bx['rect'], a.get('zone_hand') or row['batter_hand'] or 'R', a.get('zone'))
+            row.update(box_cu=f'{(u1 + u2) / 2:.2f}', box_cv=f'{(v1 + v2) / 2:.2f}', box_w=f'{u2 - u1:.2f}',
+                       box_h=f'{v2 - v1:.2f}', box_color=bx['color'] or '', box_frames=bx['frames'])
         pts = [p for p in a['track'] if len(p) > 1]
         row['track_n'] = len(pts)
         try:
@@ -624,7 +672,8 @@ def run(args, source, hotkeys=None):
                     hand = max(('R', 'L'), key=lambda x: hand_votes.count(x))
                 tm = team_tracker.current(now)
                 hud.update(sb_state, ptrack.current, tm, pitcher_player_now(sb_state, tm, team_tracker, name_tracker), hand,
-                           opponents_now(sb_state, tm, team_tracker, name_tracker))
+                           opponents_now(sb_state, tm, team_tracker, name_tracker),
+                           batter_player_now(sb_state, tm, team_tracker, name_tracker))
             if mark_det.update(len(rings)) and now - tracker.last_start >= NEW_PITCH_GAP:
                 tracker.start(now, sb_state, sb_time, tab_on, ptrack.current, team_tracker.current(now), name_tracker.pid,
                               pre=list(pre_buf))

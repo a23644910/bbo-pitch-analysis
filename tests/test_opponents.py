@@ -115,6 +115,16 @@ assert o1['two']['mix'] == [['C球', 100]] and o1['two']['zone'] == 0, o1['two']
 assert (o2['id'], o2['n'], o2['n_now']) == ('U0008', 0, 0), o2                      # 第一次遇到
 pr = d['pred']                                                         # 預測下一球（P4）：0-0，這張卡以前 16＋1 球
 assert pr['group'] == 'first' and pr['n_card'] == 17 and pr['mix'][0][0] == 'A球' and 0 <= pr['zone_in'] <= 100, pr
+# 打擊框（P3-2）：打者頁＋對手頁的「框」
+bp = opponents.box_profile([{'box_cu': '0.60', 'box_cv': '0.40', 'box_color': 'white'}] * 3 +
+                           [{'box_cu': '0.39', 'box_cv': '0.60', 'box_color': 'yellow'}, {'box_cu': ''}])
+assert bp['n'] == 4 and bp['grid'][0][2] == 3 and bp['grid'][2][0] == 1, bp
+assert bp['top'][0] == ['右上', 75] and bp['small'] == 1 and bp['avoid'] == '左下', bp
+assert opponents.box_profile([{'box_cu': '0.5', 'box_cv': '0.4'}])['avoid'] == '左下'      # 框在正上 → 投下面的角
+hud.update(dict(sb, batting='away'), 'P0005', {'me_side': 'home', 'home': [], 'away': []}, 'U0001', 'R', ['U0007'], 'U0007')
+d2 = json.loads(hud._payload())
+assert d2['batter']['id'] == 'U0007' and d2['batter']['box']['n'] == 0 and d2['opps'][0]['box']['n'] == 0, d2['batter']
+
 # 比賽結束後重新接編號（bbo_collector 收尾會做）：下次開 HUD 不用再當下比
 assert opponents.relink() == 2
 vrows = [r for r in opponents.load() if r['source'] == 'video_own']

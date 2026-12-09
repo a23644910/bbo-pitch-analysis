@@ -27,5 +27,7 @@ jobs:
         run: python tests/test_opponents.py
       - name: 預測下一球
         run: python tests/test_predict.py
+      - name: 打擊框
+        run: python tests/test_batbox.py
       - name: 批次讀直播
         run: python tests/test_video_batch.py

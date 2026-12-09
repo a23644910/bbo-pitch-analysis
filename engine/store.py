@@ -18,6 +18,7 @@
   python engine/store.py rebuild             data\\video\\captures 裡全部重新放一次＋重新接編號
   python engine/store.py link                重新接編號（影片的投手卡、玩家 → 平常比賽的）
   python engine/store.py stats [--other]     各來源幾場幾球、接上幾個編號
+  python engine/store.py exclude 場次… [--reason 原因]   這幾場不算進對手檔案、預測（例如俱樂部模式）；include 場次… 恢復
 """
 import csv
 import glob
@@ -539,7 +540,43 @@ def _read_files(db_folder):
     return games, out, links
 
 
-def load(db_folder=None, include_other=False, include_live=True):
+# ---------------------------------------------------------------
+# 不算的場次（例如俱樂部模式：對手、卡的規則不一樣）：資料庫資料夾的 excluded_games.json（兩台電腦共用）
+# 給場次資料夾名字（bbo_20261128_224959）就是那個資料夾分出來的每一場（_1、_2…）都不算；資料本身不刪，include 就恢復
+# ---------------------------------------------------------------
+EXCLUDE_FILE = 'excluded_games.json'
+
+
+def excluded(db_folder=None):
+    try:
+        with open(os.path.join(db_folder or paths.DB, EXCLUDE_FILE), encoding='utf-8') as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def set_excluded(games, reason='', db_folder=None, remove=False):
+    db_folder = db_folder or paths.DB
+    d = excluded(db_folder)
+    for g in games:
+        g = os.path.basename(os.path.normpath(g))
+        if remove:
+            d.pop(g, None)
+        else:
+            d[g] = {'reason': reason, 'at': time.strftime('%Y-%m-%d %H:%M'), 'computer': computer()}
+    os.makedirs(db_folder, exist_ok=True)
+    with open(os.path.join(db_folder, EXCLUDE_FILE), 'w', encoding='utf-8') as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    return d
+
+
+def is_excluded(game, ex):
+    g = str(game or '')
+    return any(g == k or g.startswith(k + '_') for k in ex)
+
+
+def load(db_folder=None, include_other=False, include_live=True, include_excluded=False):
     """所有的球（dict），加上 game、source、space，以及接好的編號：
     card（投手卡）、pitcher_u、batter_u（玩家）——平常比賽的編號；影片裡接不上的寫成「space:編號」，不會跟別的撞。
     include_other：別人的影片（video_other）預設不算。"""
@@ -555,6 +592,9 @@ def load(db_folder=None, include_other=False, include_live=True):
                     rows.append(r)
     _, vrows, links = _read_files(db_folder)
     rows += [r for r in vrows if include_other or r['source'] != 'video_other']
+    ex = {} if include_excluded else excluded(db_folder)
+    if ex:
+        rows = [r for r in rows if not is_excluded(r.get('game'), ex)]
 
     def canon(kind, space, v):
         if not v or space == 'main':
@@ -595,12 +635,15 @@ def stats(db_folder=None, include_other=False):
         spaces.setdefault(sp, {'P': 0, 'U': 0, 'self': 0})['self' if k.get('method') == 'self' else kind] += 1
     for sp, d in sorted(spaces.items()):
         lines.append(f'  {sp}：投手卡接上 {d["P"]} 張、玩家接上 {d["U"]} 位、影片裡重複的投手卡合併 {d["self"]} 張')
+    ex = excluded(db_folder)
+    if ex:
+        lines.append('不算的場次：' + '、'.join(f"{k}（{v.get('reason') or '沒寫原因'}）" for k, v in ex.items()))
     return lines
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or argv[0] not in ('import', 'rebuild', 'link', 'stats'):
+    if not argv or argv[0] not in ('import', 'rebuild', 'link', 'stats', 'exclude', 'include'):
         print(__doc__)
         return 1
     cmd, rest = argv[0], argv[1:]
@@ -629,6 +672,14 @@ def main(argv=None):
     elif cmd == 'stats':
         for line in stats(include_other='--other' in rest):
             print(line)
+    elif cmd in ('exclude', 'include'):
+        reason = ''
+        if '--reason' in rest:
+            i = rest.index('--reason')
+            reason = ' '.join(rest[i + 1:i + 2])
+            rest = rest[:i] + rest[i + 2:]
+        d = set_excluded(rest, reason, remove=cmd == 'include')
+        print(f'不算的場次（{len(d)}）：' + ('、'.join(f"{k}（{v.get('reason') or '沒寫原因'}）" for k, v in d.items()) or '沒有'))
     return 0
 
 

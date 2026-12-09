@@ -168,4 +168,10 @@ con.close()
 rows = store.load()
 assert all(x.get('pitch') != '舊的' for x in rows), '兩台電腦都有的場次要用最後放進去的'
 assert any(x['game'] == 'bbo_x_only' and x['card'] == 'P0001' for x in rows), '別台電腦才有的場次也要讀得到'
+# 不算的場次（例如俱樂部模式）：給場次資料夾名字，分出來的每一場都不算；include 恢復
+n_all = len(store.load())
+store.set_excluded(['bbo_20261130_200000'], '俱樂部模式')
+assert not [x for x in store.load() if str(x.get('game', '')).startswith('bbo_20261130_200000')]
+assert len(store.load()) == n_all - 7 and len(store.load(include_excluded=True)) == n_all
+assert store.main(['include', 'bbo_20261130_200000']) == 0 and len(store.load()) == n_all
 print('資料庫（SQLite）測試通過：' + '；'.join(store.stats()))

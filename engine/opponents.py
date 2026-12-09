@@ -177,6 +177,49 @@ def _zone_pct(rows):
     return (round(sum(z) * 100 / len(z)) if z else None), len(z)
 
 
+# 打擊框（P3-2）：被打出去那一刻看到的框。框的中心只會在白框的 0.4／0.5／0.6（3×3 九個位置，大多在四個角），
+# 框比好球帶大一點（白色約 1.24 倍、大框 1.35 倍；黃色比較小約 1.1 倍），所以框的位置＝他的甜蜜點偏哪邊。
+BOX_COLS = ('左', '中', '右')
+BOX_ROWS = ('上', '中', '下')
+
+
+def box_cell(r):
+    """一球的框中心 → (欄 0～2, 列 0～2)；沒有框回傳 None"""
+    try:
+        cu, cv = float(r.get('box_cu')), float(r.get('box_cv'))
+    except (TypeError, ValueError):
+        return None
+    return (0 if cu < 0.45 else 2 if cu > 0.55 else 1), (0 if cv < 0.45 else 2 if cv > 0.55 else 1)
+
+
+def cell_name(c, rr):
+    if c == 1 and rr == 1:
+        return '正中'
+    if c == 1:
+        return BOX_ROWS[rr]
+    if rr == 1:
+        return BOX_COLS[c]
+    return BOX_COLS[c] + BOX_ROWS[rr]
+
+
+def box_profile(rows):
+    """一個打者被打出去時的框 → {'n', 'grid': 3×3 次數, 'top': [[位置, %]…], 'small': 黃色（小框）幾次, 'avoid': 建議投的角}"""
+    cells = [(box_cell(r), r) for r in rows]
+    cells = [(c, r) for c, r in cells if c]
+    out = {'n': len(cells), 'grid': [[0] * 3 for _ in range(3)], 'top': [], 'small': 0, 'avoid': ''}
+    if not cells:
+        return out
+    cnt = Counter(c for c, _ in cells)
+    for (c, rr), k in cnt.items():
+        out['grid'][rr][c] = k
+    out['top'] = [[cell_name(c, rr), round(k * 100 / len(cells))] for (c, rr), k in cnt.most_common(3)]
+    out['small'] = sum(1 for _, r in cells if r.get('box_color') == 'yellow')
+    (c, rr), _ = cnt.most_common(1)[0]
+    # 離他最常放的框中心最遠的角（框打不好的地方）
+    out['avoid'] = cell_name(2 - c if c != 1 else 0, 2 - rr if rr != 1 else 2)
+    return out
+
+
 def profile(rows, card_info=None):
     """一個對手（他投的每一球；這場的球 game='now'）→ 摘要：以前遇過幾場、幾球（直播幾球）、上次哪天，
     常用的卡（含這場）、招牌球、第一球、兩好球後（球種比例＋好球帶內／外）。card_info(card) → {'bar': 圖網址, …}"""

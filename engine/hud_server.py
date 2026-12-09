@@ -94,6 +94,8 @@ class HudServer:
         self.hist = {}                    # 以前的比賽（含自己的直播）：投手卡 → 每一球
         self.hist_pl = {}                 # 玩家 → 每一球（同一個人用不同的卡）
         self.opp_rows = []                # 你打擊時的每一球（算你常追打哪種球）
+        self.hist_bat = {}                # 對手打擊（你們投）：打者 → 每一球（打擊框 P3-2）
+        self.last_batter = None           # 你們守備時正在打的對手
         self.matcher = None               # 直播裡還沒接上的卡／人：比賽中遇到時當下比（opponents.VideoMatcher）
         self.tried = set()
         self.opps = ([], None)            # 這場對面的玩家（[編號…], 第幾場）
@@ -156,6 +158,8 @@ class HudServer:
                 self.hist_pl.setdefault(pl, []).append(r)
             if r.get('pitcher_side') == 'opp':
                 self.opp_rows.append(r)
+            elif r.get('pitcher_side') in ('me', 'mate') and r.get('batter_u'):
+                self.hist_bat.setdefault(r['batter_u'], []).append(r)
         try:
             self.matcher = opponents.VideoMatcher(self.db.folder, rows) or None
         except Exception as e:
@@ -192,6 +196,9 @@ class HudServer:
                 for r in self.opp_rows:
                     if r.get('batter_u') == key:
                         r['batter_u'] = mid
+                for r in self.hist_bat.pop(key, []):
+                    r['batter_u'] = mid
+                    self.hist_bat.setdefault(mid, []).append(r)
             print(f'[手機] {mid} 接上直播裡的 {key}')
 
     def _card_info(self, c):
@@ -214,12 +221,17 @@ class HudServer:
             for pid in {r.get('pitcher_id') for r in now} - {None, ''}:
                 self._attach('P', pid)        # 這場用的卡：直播裡同一張卡的球也算到這個編號（卡的清單才不會重複）
             d = opponents.profile(self.hist_pl.get(uid, []) + now, self._card_info)
-            d.update(id=uid, img=f'/pimg/{uid}.png' if uid[:1] in ('S', 'U') else '')
+            d.update(id=uid, img=f'/pimg/{uid}.png' if uid[:1] in ('S', 'U') else '', box=self._box(uid, rows))
             out.append(d)
         return out
 
     # ---- 主迴圈每一圈呼叫（很便宜：只比對幾個值）
-    def update(self, sb, pid, team, player=None, hand=None, opps=None):
+    def _box(self, uid, rows):
+        """這個對手打擊時被打出去的框（以前＋這次）"""
+        now = [r for r in rows if r.get('batter_player') == uid and r.get('pitcher_side') in ('me', 'mate')]
+        return opponents.box_profile(self.hist_bat.get(uid, []) + now)
+
+    def update(self, sb, pid, team, player=None, hand=None, opps=None, batter=None):
         side = None
         mode = 'multi' if team else '1v1'
         if sb and sb.get('visible'):
@@ -229,6 +241,10 @@ class HudServer:
                 side = 'bat' if bat == me else 'field'
         if side == 'bat' and (pid or player):
             self.last_opp = (pid or self.last_opp[0], player or self.last_opp[1])
+        if side == 'field' and batter and batter != self.last_batter:
+            with self.lock:
+                self.last_batter = batter
+                self.v += 1
         if opps and (list(opps) != self.opps[0] or self.opps[1] != self.game_no):
             with self.lock:
                 self.opps = (list(opps), self.game_no)
@@ -298,6 +314,10 @@ class HudServer:
         out['chase'] = [{'k': k, 'n': n, 'c': c} for k, (n, c) in by.items() if n >= 3 and c / n >= 0.3]
         out['chase'].sort(key=lambda x: -x['c'] / x['n'])
         out['opps'] = self._opponents(rows, self.game_no)
+        b = self.last_batter
+        if b:   # 你們守備時正在打的對手：他的框（P3-4 打者頁）
+            self._attach('U', b)
+            out['batter'] = {'id': b, 'img': f'/pimg/{b}.png' if b[:1] in ('S', 'U') else '', 'box': self._box(b, rows)}
         try:   # 預測下一球（P4）：這張卡在這個球數群會丟什麼、好球帶內的機率
             for r in rows[self.pred_n:]:
                 self.pred.add(r)

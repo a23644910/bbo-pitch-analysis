@@ -84,7 +84,11 @@ def extract(game_dir, video=None, n=(30, 30, 10), t_from=-0.3, t_to=1.2, step=0.
             c = fr[int(CROP[1] * sy):int(CROP[3] * sy), int(CROP[0] * sx):int(CROP[2] * sx)]
             c = cv2.resize(c, None, fx=scale / sx, fy=scale / sy, interpolation=cv2.INTER_AREA)
             fn = f"p{int(r['idx']):04d}_{'m' if off < 0 else 'p'}{abs(off):.1f}.jpg"
-            cv2.imwrite(os.path.join(out_dir, fn), c, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            # cv2.imwrite 在 Windows 寫中文路徑（例如 I:\\我的雲端硬碟\\…）會無聲失敗 → 先編碼再寫檔
+            ok, buf = cv2.imencode('.jpg', c, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            if not ok:
+                continue
+            buf.tofile(os.path.join(out_dir, fn))
             index.append({'file': fn, 'game': name, 'idx': r['idx'], 'result': r['result'], 'pitch': r.get('pitch', ''),
                           'balls': r.get('balls', ''), 'strikes': r.get('strikes', ''),
                           'pitcher_side': r.get('pitcher_side', ''), 'batter_hand': r.get('batter_hand', ''),
@@ -145,7 +149,10 @@ def main(argv=None):
         d, n, m = extract(g, a.video, (a.n_contact, a.n_strike, a.n_ball), a.t_from, a.t_to, a.step, a.scale, a.out)
         if a.zip_mb > 0 and m:
             zs = zip_parts(d, f'frames_{os.path.basename(d)}', a.zip_mb)
-            print(f'  打包 {len(zs)} 個 zip：{os.path.dirname(zs[0])}')
+            if zs:
+                print(f'  打包 {len(zs)} 個 zip：{os.path.dirname(zs[0])}')
+            else:
+                print('  沒有圖可以打包（圖沒寫出來？）')
     return 0
 
 
