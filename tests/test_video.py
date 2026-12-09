@@ -138,5 +138,17 @@ for seq, want_pitch, want_speed in [
         tk.update(bcol.CARD_START + 0.05 * k, blank, regions, None)
     tk.close()
     assert tk.rows[-1]['pitch'] == want_pitch and float(tk.rows[-1]['speed']) == want_speed, (seq, tk.rows[-1])
+# 同一張字卡又出現才算重複（≤4 秒）；連續兩顆一樣的球（同球種、同球速，隔 5 秒）兩顆都要記（2.0.20）
+for gap, want_rows in ((5.0, 2), (2.0, 1)):
+    tk = bcol.PitchTracker(os.path.join(TMP, 'dup'), _NoWriter(), None, save_images=False)
+    tk.lossy = True
+    for t0 in (0.0, gap):
+        bcol.read_card = _fake_cards([('羅曼V2', 0.9, 169.4)] * 3)
+        tk.start(t0, {}, None, False)
+        for k in range(3):
+            tk.update(t0 + bcol.CARD_START + 0.05 * k, blank, regions, None)
+        tk.finish()
+    tk.close()
+    assert len(tk.rows) == want_rows, (gap, len(tk.rows))
 bcol.read_card = _orig_read_card
-print('字卡投票測試通過（只出現一格的誤認不會蓋過讀到好幾格的球種）')
+print('字卡投票測試通過（只出現一格的誤認不會蓋過讀到好幾格的球種；隔 5 秒一樣的兩顆都記、隔 2 秒算重複）')

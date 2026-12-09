@@ -56,6 +56,9 @@ CELLS = ['上左', '上中', '上右', '中左', '中中', '中右', '下左', '
 
 PITCH_WINDOW = 2.6      # ◎ 出現後幾秒內找字卡
 CARD_START = 0.2        # ◎ 出現後多久開始找字卡
+DUP_SEC = 4.0           # 同一張字卡（結果＋球種＋球速一樣）這麼短時間內又出現 → 同一球，不重複記。
+#                         以前是 6 秒：同一球再出現都在 1.7～3.5 秒（換鏡頭、打出去之後），但真的兩球最近只隔 4.4 秒，
+#                         而很多球種球速每次都一樣（羅曼V2 169.4、AP卡特球 157.8）→ 連續兩顆一樣的被當成重複（12/8 直播 2.0.19 少 2 球）
 NEW_PITCH_GAP = 1.5     # 兩球的 ◎ 至少隔幾秒
 BURST_SEC = 1.2         # ◎ 出現後這段時間畫面讀快一點，記藍圈的移動路線
 BURST_FPS = 30
@@ -275,7 +278,7 @@ class PitchTracker:
                 c['pitch'], c['name_score'] = c2['pitch'], c2['name_score']
         if c is not None:
             key = (c['result'], c['pitch'], c['speed'])
-            if self.prev_card and a['t0'] - self.prev_card[0] < 6.0 and self.prev_card[1:] == key:
+            if self.prev_card and a['t0'] - self.prev_card[0] < DUP_SEC and self.prev_card[1:] == key:
                 self.duplicates += 1
                 return
             self.prev_card = (a['t0'],) + key
