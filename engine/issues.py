@@ -23,10 +23,14 @@ import sys
 
 SPEED_MIN, SPEED_MAX = 100.0, 185.0   # 球速合理範圍（清楚畫面的場次沒有低於 100 的；12/5 讀錯的都是少一個「1」；R-速球 有 177.0、179.0）
 DUP_GAP = 4.0   # 兩球隔不到這麼多秒、球數沒變＝同一球記了兩次（資料庫 1335 對：<3.1 秒的 8 對全是，下一對 4.4 秒是真的兩球）
+CHECK_PITCH_MED = 0.86   # 影片：這場某個球種的分數中位數低於這個 → 問一次「真的是這個球種嗎」
+#   還沒看過、只差一個字母的新球種會整批被認成已有的（12/9 11/30 深夜那段直播：JD滑球 7 球認成 JH滑球，分數 0.81～0.86；
+#   那部認對的最低 0.863）。認錯不會變成「新球種」，不問就沒人知道。四部直播模擬：每部 0～2 個
 
 # 類型：(嚴重度, 中文名, 要問的事, 回答欄位)
 TYPES = {
     'new_pitch': ('warn', '新球種（沒有樣板）', '字卡上的球種名稱是什麼？', ['pitch']),
+    'check_pitch': ('warn', '球種可能認錯（這場這個球種的分數偏低）', '這幾球字卡上的球種真的是這個嗎？不是的話是什麼？', ['pitch']),
     'no_pitch_name': ('warn', '球種沒讀到', '字卡上的球種名稱是什麼？', ['pitch']),
     'no_speed': ('warn', '球速沒讀到', '字卡上的球速是多少（km/h）？', ['speed']),
     'odd_speed': ('warn', '球速不合理', '字卡上的球速是多少（km/h）？', ['speed']),
@@ -191,8 +195,43 @@ def collect(game_dir, db_folder=None, source=''):
                                  detail={'after_idx': int(p['idx']), 'gap_s': round(gap, 1), 'hint': hint,
                                          'count_age': [p.get('count_age'), q.get('count_age')]},
                                  source=source))
+    if _is_video(gd, source):
+        issues += _check_pitches(gd, rows, source)
     issues += _new_in_db(gd, rows, db_folder, source)
     return rows, issues
+
+
+def _is_video(gd, source):
+    if str(source).startswith('video'):
+        return True
+    try:
+        with open(os.path.join(gd, 'meta.json'), encoding='utf-8') as f:
+            return bool(json.load(f).get('video'))
+    except (OSError, ValueError):
+        return False
+
+
+def _check_pitches(gd, rows, source):
+    """影片：同一個球種在這場的分數中位數偏低 → 問一次（附分數最低那張）。每個球種最多一個問題"""
+    by = {}
+    for r in rows:
+        name = r.get('pitch') or ''
+        sc = _f(r.get('name_score'))
+        if r.get('result') in ('STRIKE', 'BALL') and name and not name.startswith('新球種') and sc is not None:
+            by.setdefault(name, []).append((sc, r))
+    out = []
+    for name, lst in sorted(by.items()):
+        scores = sorted(s for s, _ in lst)
+        n = len(scores)
+        med = scores[n // 2] if n % 2 else (scores[n // 2 - 1] + scores[n // 2]) / 2
+        if med >= CHECK_PITCH_MED:
+            continue
+        low = min(lst, key=lambda x: x[0])[1]
+        idx = int(low['idx'])
+        out.append(make_issue('check_pitch', idx, low.get('time', ''), name, round(med, 3), _card_img(gd, idx),
+                              detail={'pitches': n, 'median': round(med, 3), 'idxs': [int(r['idx']) for _, r in lst]},
+                              source=source))
+    return out
 
 
 def _new_in_db(gd, rows, db_folder, source):
@@ -315,7 +354,7 @@ def _markdown(summary, checks, by_type):
         if c['total']:
             L.append(f'| {c["name"]} | {c["ok"]}/{c["total"]} | {c["rate"] * 100:.1f}% |')
     L.append('')
-    order = ['wrong_player_id', 'count_jump', 'new_pitch', 'no_pitch_name', 'no_speed', 'odd_speed', 'no_pitcher_card',
+    order = ['wrong_player_id', 'count_jump', 'new_pitch', 'check_pitch', 'no_pitch_name', 'no_speed', 'odd_speed', 'no_pitcher_card',
              'no_team', 'no_scoreboard', 'new_player', 'new_pitcher_card']
     if not any(by_type.get(k) for k in order):
         L += ['沒有問題。', '']
@@ -335,6 +374,11 @@ def _markdown(summary, checks, by_type):
                 ex = items[0]
                 L.append(f'- **{g}**：{len(items)} 球（' + '、'.join(f'p{i["idx"]:03d}' for i in items[:8])
                          + (' …' if len(items) > 8 else '') + f'）' + (f' ![]({ex["img"]})' if ex['img'] else ''))
+        elif k == 'check_pitch':
+            for i in lst:
+                d = i['detail']
+                L.append(f'- **{i["guess"]}**：{d["pitches"]} 球，分數中位數 {d["median"]}（' + '、'.join(f'p{x:03d}' for x in d['idxs'][:8])
+                         + (' …' if len(d['idxs']) > 8 else '') + '）' + (f' ![]({i["img"]})' if i['img'] else ''))
         else:
             for i in lst[:30]:
                 where = f'p{i["idx"]:03d} {i["time"]}' if i['idx'] is not None else i['guess']

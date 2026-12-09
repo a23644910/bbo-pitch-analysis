@@ -291,6 +291,8 @@ def _read_name_lossy(t, s, allow_new=True):
                 sharp[lab] = max(sharp.get(lab, -1), m.score(rep, w, blur=False))
         if sharp.get(ranked[0][0], -1) - sharp.get(ranked[1][0], -1) >= SCALED_SHARP_MARGIN:
             return ranked[0]
+        # 12/9 試過「再分不出來就左右兩半分開比」：JH滑球／JD滑球 4 張讀回來，但換一部沒看過的直播測多認錯 6 球
+        # （還沒樣板的 小雞滑球、火車滑球 被推成 大頭滑球）→ 不做，分不出來就留空、進問題報告
     best = ranked[0][1] if ranked else 0.0
     if not allow_new or not _NEW['path'] or m.width < 20:
         return None, best

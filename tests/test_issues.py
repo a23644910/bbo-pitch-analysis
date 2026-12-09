@@ -25,7 +25,7 @@ def row(i, t, b, s, o, res, pitch='四縫線', speed='150.1', **kw):
     return r
 
 
-def run(rows):
+def run(rows, source='test'):
     d = tempfile.mkdtemp(prefix='bbo_20261207_120000_')
     gd = os.path.join(d, 'bbo_20261207_120000')
     os.makedirs(gd)
@@ -35,7 +35,7 @@ def run(rows):
         w.writerows(rows)
     with open(os.path.join(gd, 'events.csv'), 'w', newline='', encoding='utf-8-sig') as f:
         f.write('type,idx,unix_time,time,info\n')
-    issues.write(gd, None, source='test')
+    issues.write(gd, None, source=source)
     with open(os.path.join(gd, 'issues.json'), encoding='utf-8') as f:
         return json.load(f)
 
@@ -71,4 +71,11 @@ cj = [i for i in res['issues'] if i['type'] == 'count_jump']
 assert any(i['idx'] == 4 for i in cj), cj                                 # 漏球
 assert any(i['idx'] == 6 and '同一球記了兩次' in i['guess'] for i in cj), cj   # 重複
 assert all(i['ask'] and i['answer_keys'] for i in res['issues'])
+# 3. 影片：同一個球種這場的分數偏低（還沒看過、只差一個字母的新球種整批認成已有的）→ 問一次；即時的不問
+low = [row(1, 0, 0, 0, 0, 'BALL', pitch='JH滑球', name_score=0.82), row(2, 9, 1, 0, 0, 'STRIKE', pitch='JH滑球', name_score=0.84),
+       row(3, 18, 1, 1, 0, 'STRIKE', pitch='JH滑球', name_score=0.85), row(4, 27, 1, 2, 0, 'BALL', name_score=0.95)]
+res = run(low, source='video_own')
+cp = [i for i in res['issues'] if i['type'] == 'check_pitch']
+assert len(cp) == 1 and cp[0]['guess'] == 'JH滑球' and cp[0]['idx'] == 1 and cp[0]['detail']['pitches'] == 3, cp
+assert 'check_pitch' not in types(run(low)), '即時（非影片）不問'
 print(f'問題紀錄規則測試通過（正常 {len(ok)} 球 0 個問題；故意做錯的 {len(bad)} 球抓到 {len(t)} 個：{", ".join(sorted(set(t)))}）')

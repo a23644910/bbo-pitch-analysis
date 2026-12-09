@@ -48,19 +48,19 @@
   "total": 27
  },
  "vcard_pitch": {
-  "correct": 843,
-  "total": 854
+  "correct": 1197,
+  "total": 1213
  },
  "vcard_pitch_nowrong": {
-  "correct": 853,
-  "total": 854
+  "correct": 1212,
+  "total": 1213
  },
  "vcard_speed": {
-  "correct": 523,
-  "total": 583
+  "correct": 882,
+  "total": 942
  },
  "vcard_speed_nowrong": {
-  "correct": 583,
-  "total": 583
+  "correct": 942,
+  "total": 942
  }
 }
