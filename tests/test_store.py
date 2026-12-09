@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """SQLite 資料庫（engine/store.py）的測試：假的平常比賽資料庫＋假的影片場次，
 確認放進去、重放會換掉、兩台電腦的檔合起來用最新的、影片的編號接到平常比賽的編號（年份不同、卡色不同不能接）、
-別人的影片預設不算。GitHub Actions 每次跑（python tests/test_store.py）。"""
+影片資料庫自己的重複投手卡合併（天氣圖示、年份不同不合）、別人的影片預設不算。GitHub Actions 每次跑（python tests/test_store.py）。"""
 import csv
 import json
 import os
@@ -24,8 +24,8 @@ from bbo_collector import PitchTracker  # noqa: E402
 COLORS = {'紫': (190, 40, 120), '紅': (50, 40, 200)}
 
 
-def bar(year, name, color, blur=0.0, dx=0):
-    """假的投手名字條（BAR_BOX 大小）：年份兩個數字分開畫（中間留空），再畫名字"""
+def bar(year, name, color, blur=0.0, dx=0, icon='sun'):
+    """假的投手名字條（BAR_BOX 大小）：年份兩個數字分開畫（中間留空），再畫名字；最右邊畫天氣圖示"""
     w, h = P.BAR_BOX[2] - P.BAR_BOX[0], P.BAR_BOX[3] - P.BAR_BOX[1]
     img = np.zeros((h, w, 3), np.uint8)
     img[:] = COLORS[color]
@@ -37,6 +37,12 @@ def bar(year, name, color, blur=0.0, dx=0):
         cv2.putText(img, year[1], (x + 9, y), f, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
         x += 24
     cv2.putText(img, name, (x, y), f, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
+    cx, cy = w - 11, h // 2
+    if icon == 'sun':
+        cv2.circle(img, (cx, cy), 5, (80, 200, 255), -1)
+    else:   # 雨：傘（上半圓＋柄）
+        cv2.ellipse(img, (cx, cy - 1), (6, 5), 0, 180, 360, (255, 230, 200), -1)
+        cv2.line(img, (cx, cy - 1), (cx, cy + 6), (255, 230, 200), 1)
     if blur:
         img = cv2.GaussianBlur(img, (0, 0), blur)
     return img
@@ -45,8 +51,9 @@ def bar(year, name, color, blur=0.0, dx=0):
 def make_db(folder, cards, players):
     os.makedirs(os.path.join(folder, 'pitchers'), exist_ok=True)
     meta = {}
-    for pid, (year, name, color, nm, blur) in cards.items():
-        cv2.imwrite(os.path.join(folder, 'pitchers', f'{pid}_bar.png'), bar(year, name, color, blur, dx=1 if blur else 0))
+    for pid, (year, name, color, nm, blur, *icon) in cards.items():
+        cv2.imwrite(os.path.join(folder, 'pitchers', f'{pid}_bar.png'),
+                    bar(year, name, color, blur, dx=1 if blur else 0, icon=icon[0] if icon else 'sun'))
         meta[pid] = {'name': nm, 'color': color, 'games': [], 'pitches': 0}
     with open(os.path.join(folder, 'pitchers.json'), 'w', encoding='utf-8') as f:
         json.dump(meta, f, ensure_ascii=False)
@@ -83,6 +90,10 @@ make_db(vdb, {
     'P0002': ('19', 'ABCDEF', '紫', '', 0.7),     # 19 年：平常比賽的資料庫沒有 → 不接
     'P0003': ('17', 'ABCDEF', '紅', '', 0.7),     # 卡色不一樣 → 不接
     'P0004': ('', 'NOYEAR', '紅', '', 0.7),       # 沒有年份 → main P0007
+    # 影片資料庫自己重複的：
+    'P0005': ('19', 'ABCDEF', '紫', '', 1.1),     # 跟 P0002 同一張（另一部直播比較糊）→ 合到 P0002
+    'P0006': ('19', 'ABCDEF', '紫', '', 0.7, 'rain'),   # 天氣圖示不一樣 → 不是同一張卡
+    'P0008': ('', 'NOYEAR', '紅', '', 1.1),       # 跟 P0004 同一張 → 也接到 main P0007
 }, {'U0001': 1, 'U0002': 99})
 
 
@@ -105,24 +116,33 @@ def r(i, pid, pp='U0001', bp='U0002', game_no=1, t=None):
 
 
 g1 = video_game('bbo_20261130_200000', 'own',
-                [r(1, 'P0001'), r(2, 'P0002'), r(3, 'P0003', game_no=2), r(4, 'P0004', game_no=2)])
+                [r(1, 'P0001'), r(2, 'P0002'), r(3, 'P0003', game_no=2), r(4, 'P0004', game_no=2),
+                 r(5, 'P0005', game_no=2), r(6, 'P0006', game_no=2), r(7, 'P0008', game_no=2)])
 ids = store.import_game(g1)
 assert ids == ['bbo_20261130_200000_1', 'bbo_20261130_200000_2'], ids
 ids = store.import_game(g1)        # 重放一次：換掉，不會變兩份
-(c, nc), (u, nu) = store.link(vdb)
-assert (c, nc) == (2, 4), (c, nc)
+# 影片資料庫自己重複的投手卡：組裡有一張接到平常比賽的 → 整組接過去；都沒接上 → 接到組裡最小的編號；接到兩個不同的 → 不動
+sl = {x[0]: x[1] for x in store.self_link_cards(vdb, {'P0004': 'P0007'}, 'sp')}
+assert sl == {'P0005': 'sp:P0002', 'P0008': 'P0007'}, sl          # P0006（天氣圖示）、P0001（年份 17／19）不合
+assert store.self_link_cards(vdb, {'P0002': 'P0010', 'P0005': 'P0011', 'P0004': 'P0007', 'P0008': 'P0007'}, 'sp') == []
+(c, nc), (u, nu), m = store.link(vdb)
+assert (c, nc) == (3, 7), (c, nc)      # P0001→P0001、P0004→P0007、P0008→P0007
 assert (u, nu) == (1, 2), (u, nu)
+assert m == 1, m                       # P0005 → P0002
 
 rows = store.load()
 live = [x for x in rows if x['source'] == 'live']
 vid = {x['pitcher_id']: x for x in rows if x['source'] == 'video_own'}
-assert len(live) == 1 and len(vid) == 4, (len(live), len(vid))
+assert len(live) == 1 and len(vid) == 7, (len(live), len(vid))
 space = store.space_of(vdb)
 assert space.startswith('own-'), space
 assert vid['P0001']['card'] == 'P0001', vid['P0001']['card']                 # 接上
 assert vid['P0002']['card'] == f'{space}:P0002', vid['P0002']['card']       # 19 年不能接到 17／18
 assert vid['P0003']['card'] == f'{space}:P0003', vid['P0003']['card']       # 卡色不同
 assert vid['P0004']['card'] == 'P0007', vid['P0004']['card']                 # 沒年份的名字
+assert vid['P0005']['card'] == f'{space}:P0002', vid['P0005']['card']       # 影片裡重複的：合到 P0002
+assert vid['P0006']['card'] == f'{space}:P0006', vid['P0006']['card']       # 天氣圖示不同 → 不合
+assert vid['P0008']['card'] == 'P0007', vid['P0008']['card']                 # 合到 P0004 → 平常比賽的 P0007
 assert vid['P0001']['pitcher_u'] == 'U0001' and vid['P0001']['batter_u'] == f'{space}:U0002'
 
 # 別人的影片：預設不算

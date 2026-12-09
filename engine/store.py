@@ -326,6 +326,97 @@ def link_cards(src_folder, main_folder):
     return out
 
 
+# 影片資料庫自己的重複投手卡：同一張卡在清楚的直播（11/30）和糊的直播（12/6、12/8）名字條差太多，比賽當下那套 0.92 對不上，
+# 被建了兩個編號；同一部直播裡技能特效蓋住名字條時也會多建（三部直播 127 張裡 14 韓賢熙、Noodles.H、17 史博威、金卡 J.科斯曼…
+# 13 組）。分析時（對手檔案）要當同一張 → 接編號時一起做（links 的 method='self'），比賽當下的資料庫不動。
+# 條件比接到平常比賽資料庫更嚴：卡色一樣、名字條灰階 ≥ CARD_LINK，而且
+#  - 天氣圖示（名字條最右邊；每張卡固定一種天氣）要像：同一張卡 0.95～0.99；同選手不同年份的卡天氣常不同，0.60～0.85
+#  - 年份兩個數字直接比（不用讀出是幾）：同一張卡最低 0.625；不同年份至少一個數字 ≤ 0.44；一邊有年份一邊沒有 → 不合
+# 12/9 用三部直播（127 張）、加第四部（139 張）的影片資料庫看圖對過：13 組（18 張）全合；灰階 ≥0.97 的不同年份 6 對全擋掉
+# （天氣圖示、年份各自都擋得掉）；漏掉的只有滑鼠游標蓋住名字條的 1 張（灰階 0.905）。
+CARD_SELF_ICON = 0.90
+CARD_SELF_YEAR = 0.55
+
+
+def _bar_icons(db_folder):
+    """名字條最右邊的天氣圖示（灰階、模糊過）"""
+    import cv2
+    import numpy as np
+    import pitcherdb as P
+    x0 = P.NAME_BOX[2] - P.BAR_BOX[0] + 1
+    x1 = P.BAR_BOX[2] - P.BAR_BOX[0] - 1
+    h = P.BAR_BOX[3] - P.BAR_BOX[1]
+    out = {}
+    for p in sorted(glob.glob(os.path.join(db_folder, 'pitchers', 'P*_bar.png'))):
+        bar = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
+        if bar is None or bar.shape[0] < h or bar.shape[1] < x1:
+            continue
+        out[os.path.basename(p)[:5]] = cv2.GaussianBlur(bar[1:h - 1, x0:x1].astype(np.float32), (0, 0), 1.0)
+    return out
+
+
+def _icon_score(a, b):
+    """兩個天氣圖示像不像（容許上下 1、左右 2 像素的偏移）"""
+    import numpy as np
+    best = -1.0
+    for dy in (-1, 0, 1):
+        for dx in (-2, -1, 0, 1, 2):
+            bs = np.roll(np.roll(b, dy, 0), dx, 1)
+            best = max(best, _ncc(a[2:-2, 3:-3], bs[2:-2, 3:-3]))
+    return best
+
+
+def _same_year(ma, mb):
+    ya, yb = _year_glyphs(ma[1]), _year_glyphs(mb[1])
+    if ya is None and yb is None:
+        return True
+    if ya is None or yb is None:
+        return False
+    return min(_ncc(x, y) for x, y in zip(ya, yb)) >= CARD_SELF_YEAR
+
+
+def self_link_cards(src_folder, linked, space):
+    """影片資料庫裡同一張卡的不同編號 → 分組（像的兩兩連起來）。回傳 [(src, dst, 分數)]：
+    組裡有接到平常比賽的編號（只有一個）→ 沒接上的也接到它；都沒接上 → 接到組裡最小的編號（寫成 space:編號）；
+    組裡接到兩個不同的平常比賽編號 → 那幾個不動，只把沒接上的併在一起。linked：{影片編號: 平常比賽編號}"""
+    masks, grays, icons = _bar_masks(src_folder), _bar_grays(src_folder), _bar_icons(src_folder)
+    ids = sorted(set(masks) & set(grays) & set(icons))
+    parent = {i: i for i in ids}
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    best = {}
+    for n, a in enumerate(ids):
+        for b in ids[n + 1:]:
+            if masks[a][2] != masks[b][2]:
+                continue
+            s = _gray_score(grays[a], grays[b])
+            if s < CARD_LINK or _icon_score(icons[a], icons[b]) < CARD_SELF_ICON or not _same_year(masks[a], masks[b]):
+                continue
+            parent[root(b)] = root(a)
+            best[a] = max(best.get(a, 0.0), s)
+            best[b] = max(best.get(b, 0.0), s)
+    groups = {}
+    for i in ids:
+        groups.setdefault(root(i), []).append(i)
+    out = []
+    for g in groups.values():
+        if len(g) < 2:
+            continue
+        mains = {linked[i] for i in g if i in linked}
+        free = sorted(i for i in g if i not in linked)
+        if len(mains) == 1:
+            dst = mains.pop()
+            out += [(i, dst, round(best[i], 3)) for i in free]
+        elif len(free) >= 2:
+            out += [(i, f'{space}:{free[0]}', round(best[i], 3)) for i in free[1:]]
+    return out
+
+
 def link_players(src_folder, main_folder):
     """影片資料庫的玩家 → 平常比賽資料庫的（用認人那套比法，含模糊比法）。回傳 [(src, dst, 分數)]"""
     import cv2
@@ -349,18 +440,20 @@ def link_players(src_folder, main_folder):
 
 
 def link(src_folder, main_folder=None, con=None):
-    """接一個影片資料庫的編號，寫進 links（同一個編號重接會換成新的結果）。回傳 (投手卡接上幾張／共幾張, 玩家…)"""
+    """接一個影片資料庫的編號，寫進 links（同一個編號重接會換成新的結果）。
+    回傳 (投手卡接上幾張／共幾張, 玩家…, 影片資料庫裡重複的投手卡合併幾張)"""
     main_folder = main_folder or paths.DB
     space = space_of(src_folder)
     cards = link_cards(src_folder, main_folder)
     players = link_players(src_folder, main_folder)
+    selfs = self_link_cards(src_folder, {s: d for s, d, _ in cards}, space)
     own = con is None
     con = con or connect(main_folder)
     try:
         with con:
             con.execute('DELETE FROM links WHERE space = ?', (space,))
             now = time.time()
-            for kind, lst, method in (('P', cards, 'bar'), ('U', players, 'mask')):
+            for kind, lst, method in (('P', cards, 'bar'), ('U', players, 'mask'), ('P', selfs, 'self')):
                 for s, d, sc in lst:
                     con.execute('INSERT OR REPLACE INTO links VALUES (?,?,?,?,?,?,?)', (kind, space, s, d, sc, method, now))
     finally:
@@ -368,7 +461,7 @@ def link(src_folder, main_folder=None, con=None):
             con.close()
     n_cards = len(glob.glob(os.path.join(src_folder, 'pitchers', 'P*_bar.png')))
     n_players = len([p for p in glob.glob(os.path.join(src_folder, 'players', 'pitchers', 'U*_mask.png')) if '_alt' not in p])
-    return (len(cards), n_cards), (len(players), n_players)
+    return (len(cards), n_cards), (len(players), n_players), len(selfs)
 
 
 # ---------------------------------------------------------------
@@ -462,9 +555,9 @@ def stats(db_folder=None, include_other=False):
     _, _, links = _read_files(db_folder)
     spaces = {}
     for (kind, sp, _), k in links.items():
-        spaces.setdefault(sp, {'P': 0, 'U': 0})[kind] += 1
+        spaces.setdefault(sp, {'P': 0, 'U': 0, 'self': 0})['self' if k.get('method') == 'self' else kind] += 1
     for sp, d in sorted(spaces.items()):
-        lines.append(f'  {sp}：投手卡接上 {d["P"]} 張、玩家接上 {d["U"]} 位')
+        lines.append(f'  {sp}：投手卡接上 {d["P"]} 張、玩家接上 {d["U"]} 位、影片裡重複的投手卡合併 {d["self"]} 張')
     return lines
 
 
@@ -478,8 +571,8 @@ def main(argv=None):
         for d in rest:
             ids = import_game(paths.game_dir(d))
             print(f'{d} → {", ".join(ids)}')
-            (c, nc), (u, nu) = link(video_db_folder(paths.game_dir(d)))
-            print(f'  投手卡接上 {c}/{nc}、玩家接上 {u}/{nu}')
+            (c, nc), (u, nu), m = link(video_db_folder(paths.game_dir(d)))
+            print(f'  投手卡接上 {c}/{nc}、玩家接上 {u}/{nu}、重複的投手卡合併 {m}')
     elif cmd == 'rebuild':
         folders = set()
         for d in video_captures():
@@ -490,12 +583,12 @@ def main(argv=None):
             except (OSError, ValueError) as e:
                 print(f'{os.path.basename(d)}：{e}')
         for f in sorted(folders):
-            (c, nc), (u, nu) = link(f)
-            print(f'{f}：投手卡接上 {c}/{nc}、玩家接上 {u}/{nu}')
+            (c, nc), (u, nu), m = link(f)
+            print(f'{f}：投手卡接上 {c}/{nc}、玩家接上 {u}/{nu}、重複的投手卡合併 {m}')
     elif cmd == 'link':
         for f in sorted({video_db_folder(d) for d in video_captures()}):
-            (c, nc), (u, nu) = link(f)
-            print(f'{f}：投手卡接上 {c}/{nc}、玩家接上 {u}/{nu}')
+            (c, nc), (u, nu), m = link(f)
+            print(f'{f}：投手卡接上 {c}/{nc}、玩家接上 {u}/{nu}、重複的投手卡合併 {m}')
     elif cmd == 'stats':
         for line in stats(include_other='--other' in rest):
             print(line)
