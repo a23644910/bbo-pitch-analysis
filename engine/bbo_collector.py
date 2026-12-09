@@ -80,11 +80,14 @@ def to_base(x, y, w, h):
 EDGE = 0.05   # 球心超出好球帶 5% 以內還算擦邊好球（球的半徑）；實測好球最多超出約 5%
 
 
-def cell_of(bx, by):
-    x1, y1, x2, y2 = ZONE_BOX
+def cell_of(bx, by, hand=None):
+    """落點 → (格子, u, v)。知道左右打就用那一邊的白框（report.ZONE_FRAMES，擦邊 2%），不然用舊的固定框"""
+    from report import ZONE_FRAMES, EDGE_FRAME
+    x1, y1, x2, y2 = ZONE_FRAMES.get(hand, ZONE_BOX)
+    e = EDGE_FRAME if hand in ZONE_FRAMES else EDGE
     u = (bx - x1) / (x2 - x1)
     v = (by - y1) / (y2 - y1)
-    if -EDGE <= u <= 1 + EDGE and -EDGE <= v <= 1 + EDGE:
+    if -e <= u <= 1 + e and -e <= v <= 1 + e:
         cu, cv = min(max(u, 0), 1), min(max(v, 0), 1)
         return CELLS[min(2, int(cv * 3)) * 3 + min(2, int(cu * 3))], u, v
     tag = ('高' if v < 0 else '低' if v > 1 else '') + ('左' if u < 0 else '右' if u > 1 else '')
@@ -397,9 +400,6 @@ class PitchTracker:
             bat = sb['batting']
             row['pitcher_player'] = names.get('home' if bat == 'away' else 'away') or ''
             row['batter_player'] = names.get(bat) or ''
-        if loc is not None:
-            cell, u, v = cell_of(*loc)
-            row.update(loc_x=f'{loc[0]:.0f}', loc_y=f'{loc[1]:.0f}', zone_u=f'{u:.2f}', zone_v=f'{v:.2f}', cell=cell)
         # 打者左右打（◎ 前後幾張畫面投票）
         if a['hands']:
             r_n = a['hands'].count('R')
@@ -409,6 +409,10 @@ class PitchTracker:
         if a.get('zone_hand'):
             row['zone_hand'] = a['zone_hand']
             row['batter_hand'] = a['zone_hand']      # 白框位置比頭盔準（兩部直播 46 球：一樣 45 球，不一樣那球看畫面是白框對）
+        if loc is not None:
+            # 好球帶跟著左右打（白框）；不知道左右打才用舊的固定框
+            cell, u, v = cell_of(*loc, hand=row.get('batter_hand') or None)
+            row.update(loc_x=f'{loc[0]:.0f}', loc_y=f'{loc[1]:.0f}', zone_u=f'{u:.2f}', zone_v=f'{v:.2f}', cell=cell)
         bx = a['boxv'].result()
         if bx:
             u1, v1, u2, v2 = batbox.relative(bx['rect'], a.get('zone_hand') or row['batter_hand'] or 'R', a.get('zone'))

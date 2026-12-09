@@ -213,7 +213,7 @@ const st = {balls:0,strikes:0,outs:0,inning:null,half:'',defense:false,filter:'�
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const group = (b,s) => b===0&&s===0?'第一球':(s===2&&b===3?'滿球數':(s===2?'兩好球':(s>b?'投手領先':(b>s?'投手落後':'平手'))));
-const EDGE=0.05; const isOut = p => p.u<-EDGE||p.u>1+EDGE||p.v<-EDGE||p.v>1+EDGE;
+const EDGE=0.05; const isOut = p => { const e=p.e??EDGE; return p.u<-e||p.u>1+e||p.v<-e||p.v>1+e; };
 const pct = (a,b) => b?Math.round(a*100/b):0;
 
 function pool(){ // 這個球數的球；太少就用全部

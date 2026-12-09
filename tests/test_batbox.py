@@ -120,3 +120,15 @@ assert r1['batter_hand'] == 'R' and r1['zone_hand'] == 'R' and r2['batter_hand']
 assert abs(float(r1['box_cu']) - 0.6) < 0.04 and abs(float(r1['box_cv']) - 0.4) < 0.04 and r1['box_color'] == 'white', r1
 assert r2['box_cu'] == '' and os.path.exists(os.path.join(gd, 'pitches.pre_box.csv'))
 print(f"打擊框測試通過：左右打、四角／三角、黃框、1360／3360 畫面、投票、補直播（框中心 {r1['box_cu']}, {r1['box_cv']}）")
+
+# 好球帶跟著左右打（report.zone_uv／outside）：右打右邊一點點的壞球、左打算好球帶內
+import report as R  # noqa: E402
+r = {'loc_x': '1045', 'loc_y': '830', 'zone_u': '0.94', 'zone_v': '0.53', 'loc_source': 'mark', 'zone_hand': 'R'}
+assert R.outside(r) is True and R.cell_uv(r) == '帶外-右'           # 舊的固定框會算好球帶內（0.94）
+r['zone_hand'] = 'L'
+assert R.outside(r) is False and R.cell_uv(r) == '中右'
+r = {'loc_x': '880', 'loc_y': '830', 'zone_u': '0.08', 'zone_v': '0.53', 'loc_source': 'mark', 'batter_hand': 'L'}
+assert R.outside(r) is True and R.outside(r, R.CHASE_MARGIN) is True   # 左打的左邊 17 像素外：明顯的壞球
+r = {'zone_u': '0.94', 'zone_v': '0.53', 'loc_source': 'mark'}          # 不知道左右打：照舊用固定框
+assert R.outside(r) is False
+print('好球帶分左右打測試通過')

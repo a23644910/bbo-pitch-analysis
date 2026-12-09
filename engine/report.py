@@ -15,6 +15,12 @@ CELLS = ['上左', '上中', '上右', '中左', '中中', '中右', '下左', '
 COUNT_GROUPS = ['第一球', '投手領先', '平手', '投手落後', '兩好球', '滿球數']
 EDGE = 0.05           # 球心超出好球帶 5% 以內還算擦邊（球的半徑）
 CHASE_MARGIN = 0.10   # 追打：超出 10% 以上才算，避免把擦邊好球當成追打
+# 好球帶跟著打者左右打（v2.0.26）：畫面上的白框就是好球帶，左打整個往右 30 像素（1920 基準）。以前用的固定框
+# (864,751)-(1057,901) 其實是左右打兩個框合起來 → 右打者右邊、左打者左邊的壞球被算進好球帶。
+# 12/9 四部直播 687 顆壞球、1,377 顆好球：用白框＋擦邊 2%，壞球算進好球帶 3.3%（舊的 9.6%），好球一樣 77%（其他是追打）。
+ZONE_FRAMES = {'R': (867.0, 749.0, 1033.7, 909.0), 'L': (897.5, 749.0, 1064.2, 909.0)}
+EDGE_FRAME = 0.02
+CHASE_FRAME = 0.08
 
 CSS = '''
 body{font-family:system-ui,"Microsoft JhengHei",sans-serif;margin:0;padding:16px;background:#14161a;color:#e8e8e8;line-height:1.5}
@@ -83,12 +89,27 @@ def reliable_loc(r):
     return r.get('zone_u') not in (None, '') and r.get('loc_source') in ('mark', 'card')
 
 
-def cell_uv(r):
-    """用 zone_u/zone_v 重新算格子（跟收集時的規則一樣，擦邊算框內）"""
+def zone_uv(r):
+    """落點相對好球帶 → (u, v, 擦邊, 追打門檻)。知道左右打（白框 zone_hand，沒有就頭盔 batter_hand）而且有畫面座標：
+    用那一邊的白框；不然用舊的固定框（zone_u、zone_v）。拿不到回傳 None"""
+    hand = r.get('zone_hand') or r.get('batter_hand')
+    x, y = _f(r.get('loc_x')), _f(r.get('loc_y'))
+    if hand in ZONE_FRAMES and x is not None and y is not None:
+        x1, y1, x2, y2 = ZONE_FRAMES[hand]
+        return (x - x1) / (x2 - x1), (y - y1) / (y2 - y1), EDGE_FRAME, CHASE_FRAME
     u, v = _f(r.get('zone_u')), _f(r.get('zone_v'))
     if u is None or v is None:
         return None
-    if -EDGE <= u <= 1 + EDGE and -EDGE <= v <= 1 + EDGE:
+    return u, v, EDGE, CHASE_MARGIN
+
+
+def cell_uv(r):
+    """重新算格子（擦邊算框內）"""
+    z = zone_uv(r)
+    if z is None:
+        return None
+    u, v, e, _ = z
+    if -e <= u <= 1 + e and -e <= v <= 1 + e:
         cu, cv = min(max(u, 0), 1), min(max(v, 0), 1)
         return CELLS[min(2, int(cv * 3)) * 3 + min(2, int(cu * 3))]
     return '帶外-' + ('高' if v < 0 else '低' if v > 1 else '') + ('左' if u < 0 else '右' if u > 1 else '')
@@ -99,12 +120,16 @@ def cell_text(c):
 
 
 def outside(r, m=EDGE):
-    """位置可靠時：是不是在好球帶外（m＝要超出多少才算）"""
+    """位置可靠時：是不是在好球帶外。m＝EDGE（擦邊算好球帶內）或 CHASE_MARGIN（明顯的好球帶外，算追打）；
+    用白框（分左右打）時換成白框的門檻"""
     if not reliable_loc(r):
         return None
-    u, v = _f(r.get('zone_u')), _f(r.get('zone_v'))
-    if u is None or v is None:
+    z = zone_uv(r)
+    if z is None:
         return None
+    u, v, e, ch = z
+    if z[2] == EDGE_FRAME:
+        m = ch if m == CHASE_MARGIN else e
     return u < -m or u > 1 + m or v < -m or v > 1 + m
 
 

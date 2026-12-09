@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import opponents
 import paths
 import predict
-from report import CHASE_MARGIN, outside, reliable_loc
+from report import CHASE_MARGIN, outside, reliable_loc, zone_uv
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PORT = 8765
@@ -51,8 +51,11 @@ def compact(r):
          'pl': r.get('pitcher_u') or r.get('pitcher_player') or '', 'h': r.get('batter_hand') or ''}
     if str(r.get('source', '')).startswith('video'):
         d['src'] = 'v'                    # 自己直播讀出來的
-    if reliable_loc(r):
-        d['u'], d['v'] = round(_f(r['zone_u']), 3), round(_f(r['zone_v']), 3)
+    z = zone_uv(r) if reliable_loc(r) else None
+    if z:
+        d['u'], d['v'] = round(z[0], 3), round(z[1], 3)
+        if z[2] != 0.05:
+            d['e'] = z[2]                 # 擦邊門檻（用左右打的白框時比較小）
     return d
 
 

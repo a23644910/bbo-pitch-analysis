@@ -155,15 +155,11 @@ def _f(v):
         return None
 
 
-def _in_zone(r, edge=0.05):
-    """好球帶內（擦邊算內）；沒有可靠落點回傳 None"""
-    from report import reliable_loc
-    if not reliable_loc(r):
-        return None
-    u, v = _f(r.get('zone_u')), _f(r.get('zone_v'))
-    if u is None or v is None:
-        return None
-    return -edge <= u <= 1 + edge and -edge <= v <= 1 + edge
+def _in_zone(r):
+    """好球帶內（擦邊算內；知道左右打就用那一邊的白框，report.zone_uv）；沒有可靠落點回傳 None"""
+    from report import outside
+    o = outside(r)
+    return None if o is None else not o
 
 
 def _mix(rows, top=3):
