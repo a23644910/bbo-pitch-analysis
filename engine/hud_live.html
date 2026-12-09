@@ -334,7 +334,7 @@ function renderOpp(){
     const cards=o.cards.length?`<div class="oc p2">${o.cards.map(c=>`<span>${c.bar?`<img src="${esc(c.bar)}" alt="${esc(c.name||'投手卡')}" onload="refitOpp()" onerror="this.outerHTML='<i>${c.video?'直播裡的卡':'投手卡'}</i>'">`:'<i>直播裡的卡</i>'}<b class="num">${c.n}</b></span>`).join('')}</div>`:'';
     const L=[`<div class="ol"><b>招牌</b><span>${o.mix_n>=5?mixs(o.mix):`有球種的只有 ${o.mix_n} 球`}</span></div>`];
     if(o.first) L.push(`<div class="ol p3"><b>第一球</b><span>${o.first.mix.length?mixs(o.first.mix):`只有 ${o.first.n} 球`}${o.first.zone!=null?`｜好球帶內 <b class="num">${o.first.zone}%</b>`:''}</span></div>`);
-    if(o.box&&o.box.n) L.push(`<div class="ol p5"><b>框</b><span>${o.box.top.map(([k,v])=>`${esc(k)} <b class="num">${v}%</b>`).join('、')}（打出去 ${o.box.n} 次${o.box.small?`、黃框 ${o.box.small}`:''}）</span></div>`);
+    if(o.box&&o.box.n) L.push(`<div class="ol p5"><b>框</b><span>${o.box.top.map(([k,v])=>`${esc(k)} <b class="num">${v}%</b>`).join('、')}（打出去 ${o.box.n} 次${o.box.small?`、縮框 ${o.box.small}`:''}）</span></div>`);
     if(o.two) L.push(`<div class="ol p1"><b>兩好球</b><span>${o.two.mix.length?mixs(o.two.mix):`只有 ${o.two.n} 球`}${o.two.zone!=null?`｜好球帶外 <b class="num">${100-o.two.zone}%</b>`:''}</span></div>`);
     return `<div class="opp">${head}${cards}${L.join('')}</div>`;}).join('');
   // 放不下（3v3、小手機）：先拿掉卡的圖，再拿掉第一球、兩好球（整頁不捲動）
@@ -349,7 +349,7 @@ function renderBat(){
   $('b3').innerHTML=g.flat().map(k=>`<div class="num" style="background:rgba(var(--hot),${(k?(.2+.75*k/mx):.08).toFixed(2)})">${k||''}</div>`).join('');
   const av=$('bat-avoid');
   if(n>=3&&bx.avoid){ av.hidden=false; av.className='zin high'; av.innerHTML=`投 <b>${esc(bx.avoid)}</b>｜離他框的中心最遠`; } else av.hidden=true;
-  $('bat-note').textContent=n?`打出去 ${n} 次看到的框${bx.small?`（黃框 ${bx.small} 次）`:''}｜沒打到的球看不到框`:'只有球被打出去時看得到框（以前的直播要先補框）';
+  $('bat-note').textContent=n?`打出去 ${n} 次看到的框${bx.small?`（縮框 ${bx.small} 次）`:''}｜沒打到的球看不到框`:'只有球被打出去時看得到框（以前的直播要先補框）';
   const w=$('b3').parentElement, sz=Math.max(120,Math.floor(Math.min(w.clientWidth,w.clientHeight))); $('b3').style.width=$('b3').style.height=sz+'px';
 }
 let refitT=0; // 圖或字型晚一點才載入完：排版會變高，重畫一次再拿掉放不下的
