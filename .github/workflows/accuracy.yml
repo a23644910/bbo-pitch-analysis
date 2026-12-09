@@ -23,3 +23,5 @@ jobs:
         run: python tests/test_video.py
       - name: 資料庫（SQLite）
         run: python tests/test_store.py
+      - name: 批次讀直播
+        run: python tests/test_video_batch.py
