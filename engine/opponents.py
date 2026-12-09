@@ -1,0 +1,205 @@
+# -*- coding: utf-8 -*-
+"""對手檔案（P3-3 第一版：對手怎麼投）。
+
+比賽當下記的球（all_pitches.csv）＋自己直播讀出來的球（SQLite，source=video_own）合在一起，
+用接好的編號（store.load：影片的投手卡／玩家 → 平常比賽的編號）分到每個對手（玩家 U／S）和每張投手卡（P）。
+別人的影片（video_other）不算。
+
+- load()：所有的球（每一球有 card、pitcher_u、batter_u＝接好的編號；影片裡接不上的是「space:編號」）。
+- VideoMatcher：比賽中遇到的投手卡／玩家，在這台電腦的影片資料庫裡還沒接上的，當下比一次名字條
+  （投手卡用 store.same_card：卡色、名字條、天氣圖示、年份；玩家用認人那套比法），對上就把直播裡的球也算進來。
+  只在有影片資料庫的電腦（桌機）有用；接上的結果下次 store.link 也會寫進資料庫。
+- profile()：一個對手的摘要（遇過幾場、幾球、常用的卡、招牌球、第一球、兩好球後）。
+- relink()：這台電腦的影片資料庫重新接一次編號（比賽結束後做：比賽中新建的投手卡／玩家，下次開就接得上）。
+"""
+import csv
+import glob
+import os
+from collections import Counter
+
+import paths
+
+MIN_MIX = 5          # 有球種的球少於這個數就不算比例（只寫幾球）
+
+
+def load(db_folder=None):
+    """所有的球（比賽當下＋自己的直播）。SQLite 讀不到就只讀 all_pitches.csv"""
+    db_folder = db_folder or paths.DB
+    try:
+        import store
+        return store.load(db_folder, include_other=False)
+    except Exception as e:      # 資料庫壞掉不能讓 HUD 開不起來
+        print(f'[對手檔案] 讀直播資料失敗，只用比賽當下的紀錄：{e}')
+    rows = []
+    p = os.path.join(db_folder, 'all_pitches.csv')
+    if os.path.exists(p):
+        with open(p, encoding='utf-8-sig') as f:
+            for r in csv.DictReader(f):
+                r.update(source=r.get('source') or 'live', space='main', card=r.get('pitcher_id') or '',
+                         pitcher_u=r.get('pitcher_player') or '', batter_u=r.get('batter_player') or '')
+                rows.append(r)
+    return rows
+
+
+def video_folders():
+    """這台電腦上的影片資料庫（自己的直播）→ {space: 資料夾}"""
+    import store
+    out = {}
+    for f in sorted(glob.glob(os.path.join(paths.DATA, 'video', 'db_own'))):
+        if os.path.exists(os.path.join(f, 'space.json')):
+            out[store.space_of(f)] = f
+    return out
+
+
+def relink(main_folder=None):
+    """影片資料庫重新接編號（比賽當下的資料庫有新的卡、新的人之後）。回傳接上的投手卡＋玩家數"""
+    import store
+    n = 0
+    for f in video_folders().values():
+        (c, _), (u, _), _ = store.link(f, main_folder)
+        n += c + u
+    return n
+
+
+class VideoMatcher:
+    """比賽中遇到、還沒接到影片資料的投手卡／玩家 → 影片資料庫裡同一張卡／同一個人（space:編號）"""
+
+    def __init__(self, main_folder, rows):
+        self.main = main_folder
+        self.folders = video_folders()
+        self.free = {'P': {}, 'U': {}}         # space → 還沒接上的影片編號（rows 裡用到的）
+        for r in rows:
+            sp = r.get('space')
+            if sp not in self.folders:
+                continue
+            for kind, key in (('P', 'card'), ('U', 'pitcher_u'), ('U', 'batter_u')):
+                v = r.get(key) or ''
+                if v.startswith(sp + ':'):
+                    self.free[kind].setdefault(sp, set()).add(v.split(':', 1)[1])
+        self._cards = {}                       # space → {編號: (mask, gray, icon)}
+        self._players = {}                     # space → PitcherDB（只留還沒接上的）
+
+    def __bool__(self):
+        return bool(self.folders)
+
+    @staticmethod
+    def _card_feat(path):
+        import store
+        bar = store._read_bar(path)
+        if bar is None:
+            return None
+        m, g, i = store.bar_mask(bar), store.bar_gray(bar), store.bar_icon(bar)
+        return (m, g, i) if m is not None and i is not None else None
+
+    def card(self, pid):
+        """比賽當下的投手卡編號 → 影片裡同一張卡（還沒接上的）的 space:編號 清單"""
+        import store
+        a = self._card_feat(os.path.join(self.main, 'pitchers', f'{pid}_bar.png'))
+        if a is None:
+            return []
+        out = []
+        for sp, ids in self.free['P'].items():
+            if sp not in self._cards:
+                feats = {}
+                for vid in ids:
+                    f = self._card_feat(os.path.join(self.folders[sp], 'pitchers', f'{vid}_bar.png'))
+                    if f is not None:
+                        feats[vid] = f
+                self._cards[sp] = feats
+            out += [f'{sp}:{vid}' for vid, b in self._cards[sp].items() if store.same_card(a, b)]
+        return out
+
+    def player(self, uid):
+        """比賽當下的玩家編號（2v2 的 U）→ 影片裡同一個人（還沒接上的）的 space:編號 清單"""
+        import cv2
+        import numpy as np
+        import pitcherdb as P
+        if not uid or not uid.startswith('U'):
+            return []
+        p = os.path.join(self.main, 'players', 'pitchers', f'{uid}_mask.png')
+        try:
+            m = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
+        except (OSError, ValueError):
+            return []
+        if m is None:
+            return []
+        m = (m > 127).astype(np.uint8)
+        out = []
+        for sp, ids in self.free['U'].items():
+            if sp not in self._players:
+                db = P.PitcherDB(os.path.join(self.folders[sp], 'players'), prefix='U')
+                db.refs = {k: v for k, v in db.refs.items() if k in ids}
+                db.alts = {k: v for k, v in db.alts.items() if k in ids}
+                self._players[sp] = db
+            db = self._players[sp]
+            if not db.refs:
+                continue
+            vid, s = db.match({'mask': m, 'mask_pad': np.pad(m, 3), 'bar': None, 'color': [0, 0, 0]})
+            if vid and s >= db.match_th:
+                out.append(f'{sp}:{vid}')
+        return out
+
+
+def _date(gid):
+    """場次編號 bbo_20261208_211531_2 → 12/08"""
+    parts = (gid or '').split('_')
+    if len(parts) >= 2 and len(parts[1]) == 8 and parts[1].isdigit():
+        return f'{parts[1][4:6]}/{parts[1][6:8]}'
+    return ''
+
+
+def _f(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _in_zone(r, edge=0.05):
+    """好球帶內（擦邊算內）；沒有可靠落點回傳 None"""
+    from report import reliable_loc
+    if not reliable_loc(r):
+        return None
+    u, v = _f(r.get('zone_u')), _f(r.get('zone_v'))
+    if u is None or v is None:
+        return None
+    return -edge <= u <= 1 + edge and -edge <= v <= 1 + edge
+
+
+def _mix(rows, top=3):
+    c = Counter(r['pitch'] for r in rows if r.get('pitch'))
+    n = sum(c.values())
+    return n, [[k, round(v * 100 / n)] for k, v in c.most_common(top)] if n else []
+
+
+def _zone_pct(rows):
+    z = [x for x in (_in_zone(r) for r in rows) if x is not None]
+    return (round(sum(z) * 100 / len(z)) if z else None), len(z)
+
+
+def profile(rows, card_info=None):
+    """一個對手（他投的每一球；這場的球 game='now'）→ 摘要：以前遇過幾場、幾球（直播幾球）、上次哪天，
+    常用的卡（含這場）、招牌球、第一球、兩好球後（球種比例＋好球帶內／外）。card_info(card) → {'bar': 圖網址, …}"""
+    rows = [r for r in rows if r.get('result') in ('STRIKE', 'BALL', 'CONTACT')]
+    prev = [r for r in rows if r.get('game') != 'now']        # game='now'：這場（還沒放進資料庫）
+    games = sorted({r.get('game') or '' for r in prev} - {''})
+    n_video = sum(1 for r in prev if str(r.get('source', '')).startswith('video'))
+    out = {'games': len(games), 'n': len(prev), 'n_now': len(rows) - len(prev), 'n_video': n_video,
+           'last': max((_date(g) for g in games), default=''), 'cards': [], 'mix': [], 'first': None, 'two': None}
+    cards = Counter(r.get('card') or r.get('pitcher_id') for r in rows if r.get('card') or r.get('pitcher_id'))
+    for c, n in cards.most_common(3):
+        d = {'c': c, 'n': n}
+        d.update((card_info or (lambda _: {}))(c) or {})
+        out['cards'].append(d)
+    n, mix = _mix(rows)
+    out['mix'], out['mix_n'] = mix, n
+    first = [r for r in rows if str(r.get('balls')) == '0' and str(r.get('strikes')) == '0']
+    two = [r for r in rows if str(r.get('strikes')) == '2']
+    for key, rs in (('first', first), ('two', two)):
+        n, mix = _mix(rs, 2)
+        zp, zn = _zone_pct(rs)
+        if n or zn:
+            out[key] = {'n': n, 'mix': mix if n >= MIN_MIX else [], 'zone': zp if zn >= MIN_MIX else None, 'zn': zn}
+    zp, zn = _zone_pct(rows)
+    out['zone'] = zp if zn >= MIN_MIX else None
+    return out

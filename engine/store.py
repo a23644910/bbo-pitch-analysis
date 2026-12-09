@@ -162,29 +162,36 @@ GRAY_SIGMA = 1.0
 DIGIT_MIN = 0.6
 
 
-def _bar_masks(db_folder):
-    """資料庫裡每張投手卡的名字條圖 → (加邊的遮罩, 名字遮罩, 卡色)。兩邊都用同一套方法重算，才比得起來"""
+def _read_bar(p):
     import cv2
     import numpy as np
+    import pitcherdb as P
+    try:
+        bar = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_COLOR)
+    except (OSError, ValueError):
+        return None
+    x2, y2 = P.NAME_BOX[2:]
+    bx, by = P.BAR_BOX[:2]
+    if bar is None or bar.shape[0] < y2 - by or bar.shape[1] < x2 + P.PAD - bx:
+        return None
+    return bar
+
+
+def bar_mask(bar):
+    """一張名字條圖 → (加邊的遮罩, 名字遮罩, 卡色)；讀不到回傳 None。兩邊都用同一套方法重算，才比得起來"""
     import pitcherdb as P
     x1, y1, x2, y2 = P.NAME_BOX
     bx, by = P.BAR_BOX[:2]
     pad = P.PAD
-    out = {}
-    for p in sorted(glob.glob(os.path.join(db_folder, 'pitchers', 'P*_bar.png'))):
-        bar = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_COLOR)
-        if bar is None or bar.shape[0] < y2 - by or bar.shape[1] < x2 + pad - bx:
-            continue
-        big = bar[max(0, y1 - pad - by):y2 + pad - by, x1 - pad - bx:x2 + pad - bx]
-        oy, ox = (y1 - by) - max(0, y1 - pad - by), pad
-        mp = P._lossy_name_mask(big, (ox, oy, ox + (x2 - x1), oy + (y2 - y1)))
-        if mp is None:
-            continue
-        out[os.path.basename(p)[:5]] = (mp, mp[oy:oy + (y2 - y1), ox:ox + (x2 - x1)], P.color_name(P.bar_color(bar)))
-    return out
+    big = bar[max(0, y1 - pad - by):y2 + pad - by, x1 - pad - bx:x2 + pad - bx]
+    oy, ox = (y1 - by) - max(0, y1 - pad - by), pad
+    mp = P._lossy_name_mask(big, (ox, oy, ox + (x2 - x1), oy + (y2 - y1)))
+    if mp is None:
+        return None
+    return mp, mp[oy:oy + (y2 - y1), ox:ox + (x2 - x1)], P.color_name(P.bar_color(bar))
 
 
-def _bar_grays(db_folder):
+def bar_gray(bar):
     """名字條的灰階（模糊過）：(加邊, 名字)。兩邊清楚程度不同（比賽當下 vs 影片）時比二值遮罩穩"""
     import cv2
     import numpy as np
@@ -192,17 +199,43 @@ def _bar_grays(db_folder):
     x1, y1, x2, y2 = P.NAME_BOX
     bx, by = P.BAR_BOX[:2]
     pad = P.PAD
+    g = cv2.cvtColor(bar, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    big = g[max(0, y1 - pad - by):y2 + pad - by, x1 - pad - bx:x2 + pad - bx]
+    oy, ox = (y1 - by) - max(0, y1 - pad - by), pad
+    return (cv2.GaussianBlur(big, (0, 0), GRAY_SIGMA),
+            cv2.GaussianBlur(big[oy:oy + (y2 - y1), ox:ox + (x2 - x1)], (0, 0), GRAY_SIGMA))
+
+
+def bar_icon(bar):
+    """名字條最右邊的天氣圖示（灰階、模糊過）"""
+    import cv2
+    import numpy as np
+    import pitcherdb as P
+    x0 = P.NAME_BOX[2] - P.BAR_BOX[0] + 1
+    x1 = P.BAR_BOX[2] - P.BAR_BOX[0] - 1
+    h = P.BAR_BOX[3] - P.BAR_BOX[1]
+    if bar.shape[0] < h or bar.shape[1] < x1:
+        return None
+    g = cv2.cvtColor(bar, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return cv2.GaussianBlur(g[1:h - 1, x0:x1], (0, 0), 1.0)
+
+
+def _bars(db_folder, fn):
     out = {}
     for p in sorted(glob.glob(os.path.join(db_folder, 'pitchers', 'P*_bar.png'))):
-        bar = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_COLOR)
-        if bar is None or bar.shape[0] < y2 - by or bar.shape[1] < x2 + pad - bx:
-            continue
-        g = cv2.cvtColor(bar, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        big = g[max(0, y1 - pad - by):y2 + pad - by, x1 - pad - bx:x2 + pad - bx]
-        oy, ox = (y1 - by) - max(0, y1 - pad - by), pad
-        out[os.path.basename(p)[:5]] = (cv2.GaussianBlur(big, (0, 0), GRAY_SIGMA),
-                                        cv2.GaussianBlur(big[oy:oy + (y2 - y1), ox:ox + (x2 - x1)], (0, 0), GRAY_SIGMA))
+        bar = _read_bar(p)
+        v = fn(bar) if bar is not None else None
+        if v is not None:
+            out[os.path.basename(p)[:5]] = v
     return out
+
+
+def _bar_masks(db_folder):
+    return _bars(db_folder, bar_mask)
+
+
+def _bar_grays(db_folder):
+    return _bars(db_folder, bar_gray)
 
 
 def _gray_score(a, b):
@@ -292,6 +325,7 @@ def link_cards(src_folder, main_folder):
     """影片資料庫的每張投手卡 → 平常比賽資料庫裡同一張（卡色一樣、名字條灰階夠像、年份數字也像）。回傳 [(src, dst, 分數)]"""
     src, dst = _bar_masks(src_folder), _bar_masks(main_folder)
     gsrc, gdst = _bar_grays(src_folder), _bar_grays(main_folder)
+    isrc, idst = _bar_icons(src_folder), _bar_icons(main_folder)
     try:
         with open(os.path.join(main_folder, 'pitchers.json'), encoding='utf-8') as f:
             names = {k: v.get('name', '') for k, v in json.load(f).items()}
@@ -315,7 +349,13 @@ def link_cards(src_folder, main_folder):
                 ya = _read_year(a, lib)
             nm = names.get(did, '')
             yb = nm[:2] if len(nm) >= 3 and nm[:2].isdigit() and nm[2] == ' ' else _read_year(b, lib)
-            if ya is None or yb is None or ya != yb:
+            if ya is None or yb is None:
+                # 年份讀不出來（平常比賽的資料庫還沒有取名字的卡當數字樣板、字太糊）：改用影片自己合併那套——
+                # 年份兩個數字直接比＋天氣圖示也要一樣（v2.0.22）
+                if sid not in isrc or did not in idst or \
+                        not same_card((a, gsrc[sid], isrc[sid]), (b, gdst[did], idst[did])):
+                    continue
+            elif ya != yb:
                 continue
             cands.append((s, did in named, did))
         if cands:
@@ -339,20 +379,7 @@ CARD_SELF_YEAR = 0.55
 
 
 def _bar_icons(db_folder):
-    """名字條最右邊的天氣圖示（灰階、模糊過）"""
-    import cv2
-    import numpy as np
-    import pitcherdb as P
-    x0 = P.NAME_BOX[2] - P.BAR_BOX[0] + 1
-    x1 = P.BAR_BOX[2] - P.BAR_BOX[0] - 1
-    h = P.BAR_BOX[3] - P.BAR_BOX[1]
-    out = {}
-    for p in sorted(glob.glob(os.path.join(db_folder, 'pitchers', 'P*_bar.png'))):
-        bar = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
-        if bar is None or bar.shape[0] < h or bar.shape[1] < x1:
-            continue
-        out[os.path.basename(p)[:5]] = cv2.GaussianBlur(bar[1:h - 1, x0:x1].astype(np.float32), (0, 0), 1.0)
-    return out
+    return _bars(db_folder, bar_icon)
 
 
 def _icon_score(a, b):
@@ -375,6 +402,18 @@ def _same_year(ma, mb):
     return min(_ncc(x, y) for x, y in zip(ya, yb)) >= CARD_SELF_YEAR
 
 
+def same_card(a, b):
+    """兩張名字條是不是同一張卡（a、b＝(bar_mask, bar_gray, bar_icon)）：卡色、名字條灰階、天氣圖示、年份數字都要對上。
+    回傳名字條灰階分數，不是同一張回傳 0"""
+    (ma, ga, ia), (mb, gb, ib) = a, b
+    if ma[2] != mb[2]:
+        return 0.0
+    s = _gray_score(ga, gb)
+    if s < CARD_LINK or _icon_score(ia, ib) < CARD_SELF_ICON or not _same_year(ma, mb):
+        return 0.0
+    return s
+
+
 def self_link_cards(src_folder, linked, space):
     """影片資料庫裡同一張卡的不同編號 → 分組（像的兩兩連起來）。回傳 [(src, dst, 分數)]：
     組裡有接到平常比賽的編號（只有一個）→ 沒接上的也接到它；都沒接上 → 接到組裡最小的編號（寫成 space:編號）；
@@ -392,10 +431,8 @@ def self_link_cards(src_folder, linked, space):
     best = {}
     for n, a in enumerate(ids):
         for b in ids[n + 1:]:
-            if masks[a][2] != masks[b][2]:
-                continue
-            s = _gray_score(grays[a], grays[b])
-            if s < CARD_LINK or _icon_score(icons[a], icons[b]) < CARD_SELF_ICON or not _same_year(masks[a], masks[b]):
+            s = same_card((masks[a], grays[a], icons[a]), (masks[b], grays[b], icons[b]))
+            if not s:
                 continue
             parent[root(b)] = root(a)
             best[a] = max(best.get(a, 0.0), s)

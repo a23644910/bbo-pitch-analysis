@@ -102,6 +102,21 @@ def pitcher_player_now(sb, team, team_tracker, name_tracker):
     return None
 
 
+def opponents_now(sb, team, team_tracker, name_tracker):
+    """這場對面的玩家（2v2／3v3：對面那隊每個位置認出來的 U 編號；1v1：記分板上不是你的那一行的 S 編號）"""
+    if team:
+        me = team.get('me_side')
+        if me not in ('home', 'away'):
+            return []
+        other = 'away' if me == 'home' else 'home'
+        return [team_tracker.slot_pid[r['slot']] for r in team.get(other, []) if team_tracker.slot_pid.get(r['slot'])]
+    me = (sb or {}).get('me_row')
+    if me in ('home', 'away'):
+        p = name_tracker.pid.get('away' if me == 'home' else 'home')
+        return [p] if p else []
+    return []
+
+
 class GameSplitter:
     """開著不關、連打好幾場：看記分板判斷「新的一場開始了」。
     條件（連續兩次讀到才算；超過 1 分鐘沒看到記分板之後，一次就算）：0 好 0 壞 0 出局、局數是 1 上（或讀不到），而且
@@ -608,7 +623,8 @@ def run(args, source, hotkeys=None):
                 if len(hand_votes) >= 2:
                     hand = max(('R', 'L'), key=lambda x: hand_votes.count(x))
                 tm = team_tracker.current(now)
-                hud.update(sb_state, ptrack.current, tm, pitcher_player_now(sb_state, tm, team_tracker, name_tracker), hand)
+                hud.update(sb_state, ptrack.current, tm, pitcher_player_now(sb_state, tm, team_tracker, name_tracker), hand,
+                           opponents_now(sb_state, tm, team_tracker, name_tracker))
             if mark_det.update(len(rings)) and now - tracker.last_start >= NEW_PITCH_GAP:
                 tracker.start(now, sb_state, sb_time, tab_on, ptrack.current, team_tracker.current(now), name_tracker.pid,
                               pre=list(pre_buf))
@@ -726,6 +742,13 @@ def run(args, source, hotkeys=None):
                 print(f"[紀錄] 投手卡資料庫：{dbr}（目前 {len(db.meta)} 張卡）")
         except Exception as e:
             print(f"[紀錄] 資料庫更新失敗：{e}")
+        if not video:
+            try:   # 對手檔案：這次新建的投手卡／玩家，接到這台電腦的直播資料（下次開手機提示就算進去）
+                import opponents
+                if opponents.video_folders():
+                    print(f"[紀錄] 直播資料重新接編號：接上 {opponents.relink(db.folder)} 個")
+            except Exception as e:
+                print(f"[紀錄] 直播資料接編號失敗：{e}")
         try:
             title = f"BBO 賽後摘要 {datetime.datetime.fromtimestamp(start):%m/%d %H:%M}"
             rp = make_report(os.path.join(out_dir, "pitches.csv"), db_folder=db.folder, title=title)

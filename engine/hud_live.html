@@ -43,6 +43,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 .hand[aria-pressed=true]{background:rgb(var(--hot));border-color:rgb(var(--hot));color:#fff}
 .plw{margin-left:auto;display:flex;align-items:center;gap:6px;max-width:52%}
 .plw small{font-size:12px;color:var(--dim);white-space:nowrap}
+@media (max-width:430px){.plw small{display:none}.plw{max-width:36%}}
 .r2 .pl{height:22px;border-radius:3px;max-width:100%;object-fit:contain;object-position:right}
 .scope{display:flex;gap:6px;margin-top:6px}
 .scope button{flex:1;min-height:40px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:700 14px/1.15 "Noto Sans TC",system-ui,sans-serif;cursor:pointer;padding:2px 4px}
@@ -153,19 +154,39 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
   <ul class="recent" id="recent"></ul>
   <p class="meta" id="meta"></p>
 </section>
+
+<style>
+.opps{display:flex;flex-direction:column;gap:10px;margin-top:4px}
+.opp{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:8px 12px}
+.oh{display:flex;align-items:center;gap:10px}
+.oh img{height:22px;border-radius:3px;max-width:46%;object-fit:contain;object-position:left}
+.om{margin-left:auto;font-size:14px;font-weight:700;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.oc{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:6px}
+.oc span{display:flex;align-items:center;gap:5px}
+.oc img{height:17px;width:auto;border-radius:3px;max-width:128px}
+.oc i{font-size:13px;color:var(--dim);font-style:normal}
+.oc b{font-size:16px}
+.ol{display:grid;grid-template-columns:3.6em minmax(0,1fr);gap:8px;margin-top:6px;font-size:15px;line-height:1.35}
+.ol>b{color:var(--dim);font-weight:700}
+.ol span b{font-size:17px}
+</style>
+<section class="page" id="p-opp" aria-label="對手">
+  <h2 id="opp-h">這場的對手（以前遇過的，含自己的直播）</h2>
+  <div class="opps" id="opps"></div>
+</section>
 </main>
 
 <style>
-.off .pager{opacity:.35}
+.off .page:not(#p-opp){opacity:.35}
 .offmsg{display:none;position:fixed;left:16px;right:16px;top:45%;text-align:center;font-size:20px;font-weight:900}
-.off .offmsg{display:block}
+.off:not(.onopp) .offmsg{display:block}
 </style>
 <div class="offmsg" id="offmsg">你這隊在守備<br><span class="muted">輪到你們打擊時自動切回</span></div>
 
 <script>
 {
 let DATA = {pitches:[],recent:[],chase:[],sp:[]};
-const PAGES = [['p-loc','位置'],['p-mix','配球'],['p-eye','選球'],['p-game','這場']];
+const PAGES = [['p-loc','位置'],['p-mix','配球'],['p-eye','選球'],['p-game','這場'],['p-opp','對手']];
 const GROUPS = ['第一球','投手領先','平手','投手落後','兩好球','滿球數'];
 const COUNTS = [[0,0],[1,0],[0,1],[1,1],[2,1],[1,2],[2,2],[3,1],[3,2]];
 const st = {balls:0,strikes:0,outs:0,inning:null,half:'',defense:false,filter:'全部',page:0,v:null,ok:true,fails:0,d:null,scope:'auto',who:'',handMode:'auto',handOn:false};
@@ -189,7 +210,7 @@ function renderTop(){
   else { img.hidden=true; $('who').textContent='等對手投手出現…'; }
   const sb=st.d&&st.d.sb;
   $('inn').innerHTML=sb?`${sb.inning??'?'}局${esc(sb.half||'')}<span class="sc num">${sb.score_away??'-'}:${sb.score_home??'-'}</span>`:'';
-  $('offmsg').innerHTML=(st.d&&st.d.mode==='multi'?'你們這隊在守備':'你在投球')+'<br><span class="muted">輪到你打擊時自動切回</span>';
+  $('offmsg').innerHTML=(st.d&&st.d.mode==='multi'?'你們這隊在守備':'你在投球')+'<br><span class="muted">輪到你打擊時自動切回；「對手」頁可以看這場的對手</span>';
   $('dot').classList.toggle('bad',!st.ok); document.body.classList.toggle('lostmode',!st.ok);
   const L=(k,n,on)=>`<span class="lt ${k}">${k}${Array.from({length:n},(_,i)=>`<b class="${i<on?'on':''}"></b>`).join('')}</span>`;
   $('lights').innerHTML=L('B',3,st.balls)+L('S',2,st.strikes)+L('O',2,st.outs);
@@ -245,7 +266,8 @@ function renderGame(){
     return `<li><span class="res ${c}">${t}</span><span><span class="nm">${esc(p.k||'打到，看不到球種')}</span><span class="sp">　${esc((p.cell||'').replace('帶外-','好球帶外 '))}</span></span><span class="sp num">${p.sp?p.sp:''}</span></li>`;}).join('');
   const P=st.d&&st.d.pitcher;
   const sc=curScope(), games=new Set(DATA.sp.map(p=>p.g)).size;
-  $('meta').textContent=(P||st.d&&st.d.player)?`看的是「${SC[sc]}」${st.handOn?`、只看對${st.d.hand==='R'?'右':'左'}打`:''}：遇過 ${games} 場、共 ${DATA.sp.length} 球（這場 ${DATA.sp.filter(p=>p.g==='now').length} 球）。${P?`投手卡 ${P.name||P.pid}（${P.color||'?'}卡）。`:''}位置和球種只算沒被打到的球。`:'還沒認出對手投手：輪到你打擊、右下角出現投手名字條後就會顯示。';
+  const nv=DATA.sp.filter(p=>p.src==='v').length;
+  $('meta').textContent=(P||st.d&&st.d.player)?`看的是「${SC[sc]}」${st.handOn?`、只看對${st.d.hand==='R'?'右':'左'}打`:''}：遇過 ${games} 場、共 ${DATA.sp.length} 球（這場 ${DATA.sp.filter(p=>p.g==='now').length} 球${nv?`、自己直播 ${nv} 球`:''}）。${P?`投手卡 ${P.name||P.pid}（${P.color||'?'}卡）。`:''}位置和球種只算沒被打到的球。`:'還沒認出對手投手：輪到你打擊、右下角出現投手名字條後就會顯示。';
   fitList($('recent'));
 }
 const SC={pc:'這人＋這卡',c:'這張卡',p:'這個人'};
@@ -275,14 +297,34 @@ function renderScope(){
   const L=st.d&&st.d.player, im=$('plimg');
   if(L){ if(im.dataset.src!==L.img){im.dataset.src=L.img; im.style.visibility=''; im.src=L.img;} $('plw').hidden=false; } else $('plw').hidden=true;
 }
-function render(){ renderScope(); renderTop(); renderLoc(); renderMix(); renderEye(); renderGame(); }
+function renderOpp(){
+  const O=(st.d&&st.d.opps)||[], el=$('opps');
+  if(!O.length){ el.innerHTML='<p class="empty">還沒認出這場的對手：開場看到左右隊伍欄（2v2）或記分板上的名字（1v1）後就會出現。</p>'; return; }
+  const mixs=m=>m.map(([k,v])=>`${esc(k)} <b class="num">${v}%</b>`).join('、');
+  el.innerHTML=O.map(o=>{
+    const head=`<div class="oh">${o.img?`<img src="${esc(o.img)}" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="om num">${o.n?`${o.games} 場 ${o.n} 球${o.last?`・${esc(o.last)}`:''}`:`第一次遇到${o.n_now?`・這場 ${o.n_now} 球`:''}`}</span></div>`;
+    if(!o.n&&!o.n_now) return `<div class="opp">${head}</div>`;
+    const cards=o.cards.length?`<div class="oc p2">${o.cards.map(c=>`<span>${c.bar?`<img src="${esc(c.bar)}" alt="${esc(c.name||'投手卡')}" onload="refitOpp()" onerror="this.outerHTML='<i>${c.video?'直播裡的卡':'投手卡'}</i>'">`:'<i>直播裡的卡</i>'}<b class="num">${c.n}</b></span>`).join('')}</div>`:'';
+    const L=[`<div class="ol"><b>招牌</b><span>${o.mix_n>=5?mixs(o.mix):`有球種的只有 ${o.mix_n} 球`}</span></div>`];
+    if(o.first) L.push(`<div class="ol p3"><b>第一球</b><span>${o.first.mix.length?mixs(o.first.mix):`只有 ${o.first.n} 球`}${o.first.zone!=null?`｜好球帶內 <b class="num">${o.first.zone}%</b>`:''}</span></div>`);
+    if(o.two) L.push(`<div class="ol p1"><b>兩好球</b><span>${o.two.mix.length?mixs(o.two.mix):`只有 ${o.two.n} 球`}${o.two.zone!=null?`｜好球帶外 <b class="num">${100-o.two.zone}%</b>`:''}</span></div>`);
+    return `<div class="opp">${head}${cards}${L.join('')}</div>`;}).join('');
+  // 放不下（3v3、小手機）：先拿掉卡的圖，再拿掉第一球、兩好球（整頁不捲動）
+  const page=$('p-opp');
+  for(const cls of ['p2','p3','p1']){ if(page.scrollHeight<=page.clientHeight+1) break; page.querySelectorAll('.'+cls).forEach(e=>e.remove()); }
+}
+let refitT=0; // 圖或字型晚一點才載入完：排版會變高，重畫一次再拿掉放不下的
+window.refitOpp=()=>{ cancelAnimationFrame(refitT); refitT=requestAnimationFrame(()=>{ const pg=$('p-opp'); if(pg.scrollHeight>pg.clientHeight+1) renderOpp(); }); };
+if(document.fonts&&document.fonts.ready) document.fonts.ready.then(()=>{ renderMix(); renderEye(); renderGame(); renderOpp(); });
+function render(){ renderScope(); renderTop(); renderLoc(); renderMix(); renderEye(); renderGame(); renderOpp(); }
 
 $('tabs').innerHTML=PAGES.map(([id,t],i)=>`<button data-i="${i}" aria-current="${i===0}">${t}</button>`).join('');
 const pager=$('pager');
 const go=i=>{i=Math.max(0,Math.min(PAGES.length-1,i)); pager.scrollTo({left:i*pager.clientWidth,behavior:'smooth'});};
 $('tabs').addEventListener('click',e=>{const b=e.target.closest('button'); if(b) go(+b.dataset.i);});
 pager.addEventListener('scroll',()=>{const i=Math.round(pager.scrollLeft/pager.clientWidth); if(i!==st.page){st.page=i;
-  for(const b of $('tabs').children) b.setAttribute('aria-current', +b.dataset.i===i);}},{passive:true});
+  for(const b of $('tabs').children) b.setAttribute('aria-current', +b.dataset.i===i);
+  document.body.classList.toggle('onopp', PAGES[i]&&PAGES[i][0]==='p-opp');}},{passive:true});
 document.addEventListener('keydown',e=>{if(e.key==='ArrowRight') go(st.page+1); if(e.key==='ArrowLeft') go(st.page-1);});
 $('hand').addEventListener('click',()=>{st.handMode=st.handOn?'off':'on'; render();});
 $('scope').addEventListener('click',e=>{const b=e.target.closest('button'); if(b&&!b.disabled){st.scope=b.dataset.sc; render();}});
@@ -324,7 +366,7 @@ $('updbtn').addEventListener('click',async()=>{
   b.disabled=false;
 });
 render(); poll(); checkUpd(); setInterval(checkUpd,600000);
-const ro=new ResizeObserver(()=>{fitZone(); renderMix(); renderEye(); renderGame();}); ro.observe($('pager'));
+const ro=new ResizeObserver(()=>{fitZone(); renderMix(); renderEye(); renderGame(); renderOpp();}); ro.observe($('pager'));
 }
 </script>
 </body>

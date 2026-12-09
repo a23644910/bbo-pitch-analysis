@@ -3,9 +3,11 @@
 手機即時提示（v0.5）：收集器開一個小網頁伺服器，手機連同一個 Wi-Fi 打開網址就能看。
 - 輪到你打擊：顯示對手現在這張投手卡的習慣（這個球數最常丟什麼、位置、可以放掉的球、你常追打的球）。
 - 輪到你投球：畫面變暗，顯示「你在投球」。
+- 「對手」頁（對手檔案 P3-3 第一版）：這場對面每個人以前遇過幾次、常用哪幾張卡、招牌球、第一球和兩好球後怎麼投。
+- 以前的球＝比賽當下記的（all_pitches.csv）＋自己直播讀出來的（SQLite，opponents.load）；直播裡還沒接上編號的卡／人，
+  比賽中第一次遇到時當下比一次名字條（opponents.VideoMatcher）。
 伺服器在背景執行緒，只有手機來問的時候才整理資料；資料沒變就只回一個版本號，筆電幾乎不用多做事。
 """
-import csv
 import json
 import os
 import socket
@@ -13,6 +15,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import opponents
 import paths
 from report import CHASE_MARGIN, outside, reliable_loc
 
@@ -43,8 +46,10 @@ def compact(r):
     """一球 → 手機用的精簡格式"""
     d = {'b': _i(r.get('balls')), 's': _i(r.get('strikes')), 'k': r.get('pitch') or '',
          'r': r.get('result') or '', 'sp': r.get('speed') or '', 'cell': r.get('cell') or '',
-         'g': r.get('game') or '', 'c': r.get('pitcher_id') or '', 'pl': r.get('pitcher_player') or '',
-         'h': r.get('batter_hand') or ''}
+         'g': r.get('game') or '', 'c': r.get('card') or r.get('pitcher_id') or '',
+         'pl': r.get('pitcher_u') or r.get('pitcher_player') or '', 'h': r.get('batter_hand') or ''}
+    if str(r.get('source', '')).startswith('video'):
+        d['src'] = 'v'                    # 自己直播讀出來的
     if reliable_loc(r):
         d['u'], d['v'] = round(_f(r['zone_u']), 3), round(_f(r['zone_v']), 3)
     return d
@@ -85,9 +90,12 @@ class HudServer:
         self.live = {'sb': None, 'pid': None, 'player': None, 'side': None, 'mode': '1v1'}
         self.last_opp = (None, None)      # 你在投球時，手機繼續顯示上一個對手（投手卡, 玩家）
         self.cache = (None, b'')
-        self.hist = {}                    # 資料庫裡以前的比賽：投手卡 → 每一球
+        self.hist = {}                    # 以前的比賽（含自己的直播）：投手卡 → 每一球
         self.hist_pl = {}                 # 玩家 → 每一球（同一個人用不同的卡）
         self.opp_rows = []                # 你打擊時的每一球（算你常追打哪種球）
+        self.matcher = None               # 直播裡還沒接上的卡／人：比賽中遇到時當下比（opponents.VideoMatcher）
+        self.tried = set()
+        self.opps = ([], None)            # 這場對面的玩家（[編號…], 第幾場）
         self._load_history()
         with open(os.path.join(HERE, 'hud_live.html'), encoding='utf-8') as f:
             self.html = f.read().encode('utf-8')
@@ -133,22 +141,75 @@ class HudServer:
         return {'ok': ok, 'log': log}
 
     def _load_history(self):
-        p = os.path.join(self.db.folder, 'all_pitches.csv')
-        if not os.path.exists(p):
+        t0 = time.time()
+        rows = opponents.load(self.db.folder)
+        for r in rows:
+            pid = r.get('card')
+            if pid:
+                self.hist.setdefault(pid, []).append(r)
+            pl = r.get('pitcher_u')
+            if pl:
+                self.hist_pl.setdefault(pl, []).append(r)
+            if r.get('pitcher_side') == 'opp':
+                self.opp_rows.append(r)
+        try:
+            self.matcher = opponents.VideoMatcher(self.db.folder, rows) or None
+        except Exception as e:
+            print(f'[手機] 直播資料比對沒辦法用：{e}')
+        nv = sum(1 for r in rows if str(r.get('source', '')).startswith('video'))
+        if nv:
+            print(f'[手機] 以前的球 {len(rows)} 球（含自己直播 {nv} 球），{time.time() - t0:.1f} 秒')
+
+    def _attach(self, kind, mid):
+        """比賽當下的編號第一次出現：直播裡還沒接上的同一張卡／同一個人，那些球改算到這個編號"""
+        if not mid or (kind, mid) in self.tried or self.matcher is None:
             return
-        with open(p, encoding='utf-8-sig') as f:
-            for r in csv.DictReader(f):
-                pid = r.get('pitcher_id')
-                if pid:
-                    self.hist.setdefault(pid, []).append(r)
-                pl = r.get('pitcher_player')
-                if pl:
-                    self.hist_pl.setdefault(pl, []).append(r)
-                if r.get('pitcher_side') == 'opp':
-                    self.opp_rows.append(r)
+        self.tried.add((kind, mid))
+        try:
+            keys = self.matcher.card(mid) if kind == 'P' else self.matcher.player(mid)
+        except Exception as e:
+            print(f'[手機] 直播資料比對失敗：{e}')
+            return
+        for key in keys:
+            if kind == 'P':
+                for r in self.hist.pop(key, []):
+                    r['card'] = mid
+                    self.hist.setdefault(mid, []).append(r)
+            else:
+                for r in self.hist_pl.pop(key, []):
+                    r['pitcher_u'] = mid
+                    self.hist_pl.setdefault(mid, []).append(r)
+                for r in self.opp_rows:
+                    if r.get('batter_u') == key:
+                        r['batter_u'] = mid
+            print(f'[手機] {mid} 接上直播裡的 {key}')
+
+    def _card_info(self, c):
+        if c and ':' in c:
+            sp, vid = c.split(':', 1)
+            if self.matcher is not None and sp in self.matcher.folders:
+                return {'bar': f'/vbar/{sp}/{vid}.png', 'name': '', 'color': '', 'video': True}
+            return {'bar': '', 'name': '', 'color': '', 'video': True}
+        meta = self.db.meta.get(c, {})
+        return {'bar': f'/bar/{c}.png', 'name': meta.get('name') or '', 'color': meta.get('color') or ''}
+
+    def _opponents(self, rows, gno):
+        ids, g = self.opps
+        if g != gno:
+            return []
+        out = []
+        for uid in ids:
+            self._attach('U', uid)
+            now = [dict(r, game='now') for r in rows if r.get('pitcher_player') == uid]
+            for pid in {r.get('pitcher_id') for r in now} - {None, ''}:
+                self._attach('P', pid)        # 這場用的卡：直播裡同一張卡的球也算到這個編號（卡的清單才不會重複）
+            d = opponents.profile(self.hist_pl.get(uid, []) + now, self._card_info)
+            d.update(id=uid, img=f'/pimg/{uid}.png' if uid[:1] in ('S', 'U') else '')
+            out.append(d)
+        return out
 
     # ---- 主迴圈每一圈呼叫（很便宜：只比對幾個值）
-    def update(self, sb, pid, team, player=None, hand=None):
+    def update(self, sb, pid, team, player=None, hand=None, opps=None):
         side = None
         mode = 'multi' if team else '1v1'
         if sb and sb.get('visible'):
@@ -158,6 +219,10 @@ class HudServer:
                 side = 'bat' if bat == me else 'field'
         if side == 'bat' and (pid or player):
             self.last_opp = (pid or self.last_opp[0], player or self.last_opp[1])
+        if opps and (list(opps) != self.opps[0] or self.opps[1] != self.game_no):
+            with self.lock:
+                self.opps = (list(opps), self.game_no)
+                self.v += 1
         s = sb or {}
         key = (s.get('inning'), s.get('half'), s.get('balls'), s.get('strikes'), s.get('outs'),
                s.get('batting'), s.get('score_away'), s.get('score_home'), pid, player, side, mode, hand, self.game_no, len(self.rows))
@@ -181,6 +246,8 @@ class HudServer:
             pid, player = live['pid'], live['player']
             if pid is None:
                 pid = last_opp[0] if last_opp[1] == player else None
+        self._attach('P', pid)
+        self._attach('U', player)
         sb = live['sb'] or {}
         out = {'v': f'{self.boot}.{v}', 'side': live['side'], 'mode': live['mode'], 'hand': live.get('hand'),
                'sb': {k: sb.get(k) for k in ('inning', 'half', 'balls', 'strikes', 'outs', 'score_away',
@@ -220,6 +287,7 @@ class HudServer:
             by[k] = (n + 1, c + (r.get('result') == 'STRIKE'))
         out['chase'] = [{'k': k, 'n': n, 'c': c} for k, (n, c) in by.items() if n >= 3 and c / n >= 0.3]
         out['chase'].sort(key=lambda x: -x['c'] / x['n'])
+        out['opps'] = self._opponents(rows, self.game_no)
         data = json.dumps(out, ensure_ascii=False, default=_plain).encode('utf-8')
         self.cache = (v, data)
         return data
@@ -257,6 +325,13 @@ class HudServer:
                         if plid[:1] in ('S', 'U') and plid[1:].isdigit():
                             sub = 'players1v1' if plid[0] == 'S' else 'players'
                             p = os.path.join(hud.db.folder, sub, 'pitchers', f'{plid}_bar.png')
+                            if os.path.exists(p):
+                                with open(p, 'rb') as f:
+                                    return self._send(200, f.read(), 'image/png')
+                    if path.startswith('/vbar/') and path.endswith('.png') and hud.matcher is not None:
+                        parts = path.split('/')          # /vbar/<space>/<編號>.png：直播裡還沒接上的卡
+                        if len(parts) == 4 and parts[2] in hud.matcher.folders and parts[3][:-4].replace('P', '').isdigit():
+                            p = os.path.join(hud.matcher.folders[parts[2]], 'pitchers', f'{parts[3][:-4]}_bar.png')
                             if os.path.exists(p):
                                 with open(p, 'rb') as f:
                                     return self._send(200, f.read(), 'image/png')
