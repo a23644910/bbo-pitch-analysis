@@ -23,6 +23,8 @@ jobs:
         run: python tests/test_video.py
       - name: 資料庫（SQLite）
         run: python tests/test_store.py
+      - name: all_pitches.csv（寫入、修復、同一場兩份）
+        run: python tests/test_allpitches.py
       - name: 對手檔案
         run: python tests/test_opponents.py
       - name: 預測下一球

@@ -122,6 +122,13 @@ assert r2['box_cu'] == '' and os.path.exists(os.path.join(gd, 'pitches.pre_box.c
 assert r1['swing'] == '1' and r2['swing'] == '0', (r1['swing'], r2['swing'], r2['swing_score'])   # 打出去＝有揮；沒動＝沒揮
 
 # 揮棒：打者那一側連續兩張大變化（棒子掃過去）→ 揮；只有小晃動 → 沒揮
+def cut_scene(f):
+    yy, xx = np.indices(f.shape[:2])                                 # 換成完全不一樣的畫面（相鄰兩張差 60 以上）
+    g = np.zeros_like(f)
+    g[(yy // 80 + xx // 80) % 2 == 0] = 255
+    return g
+
+
 def batter_frames(hand, swing):
     out = []
     x0, y0, x1, y1 = B.SWING_REGION[hand]
@@ -130,9 +137,11 @@ def batter_frames(hand, swing):
         dx = 12 if k % 2 else 0                                      # 待機的小晃動
         cv2.rectangle(f, (x0 + 60 + dx, y0 + 80), (x0 + 160 + dx, y0 + 500), (200, 200, 230), -1)   # 站著的打者
         if swing and k == 4:                                         # 揮到一半：身體開始轉
-            cv2.rectangle(f, (x0 + 40, y0 + 60), (x0 + 260, y0 + 560), (20, 20, 20), -1)
-        if swing and k >= 5:                                         # 棒子掃到前面、身體轉過去
-            cv2.rectangle(f, (x0 + 200, y0 + 60), (x1 - 10, y0 + 560), (20, 20, 20), -1)
+            cv2.rectangle(f, (x0 + 40, y0 + 60), (x0 + 260, y0 + 560), (90, 90, 100), -1)
+        if swing and k >= 5:                                         # 棒子掃到前面、身體轉過去（相鄰兩張差 27、32，跟直播的揮棒差不多）
+            cv2.rectangle(f, (x0 + 200, y0 + 60), (x1 - 10, y0 + 560), (90, 90, 100), -1)
+        if swing == 'cut' and k >= 6:                                # 鏡頭切走（盜壘、暴投）：整個畫面換掉
+            f = cut_scene(f)
         out.append(f)
     return out
 for hand in ('R', 'L'):
@@ -146,6 +155,28 @@ for hand in ('R', 'L'):
         for k, f in enumerate(batter_frames(hand, sw)):
             st2.add(k * 0.1, B.swing_patch(cv2.resize(f, (3360, 1890)), hand))
         assert st2.result()[0] == res, (hand, sw, st2.result())
+        assert st.result(yes=B.SWING_YES_LIVE)[0] == res, (hand, sw)       # 比賽當下比較嚴的門檻：這兩個一樣分得出來
+    st = B.SwingTrack()                                              # 沒揮、0.6 秒鏡頭切走 → 切走之前的沒揮
+    for k, f in enumerate(batter_frames(hand, 'cut')):
+        st.add(k * 0.1, B.swing_patch(f, hand))
+    res, sc = st.result()
+    assert st.cut and res == '1' and sc < B.SWING_CUT_SUM, (hand, res, sc)   # 'cut' 也有揮（k=4、5）：切走前的揮棒還在
+    frames = batter_frames(hand, False)
+    frames = frames[:6] + [cut_scene(frames[0])] * 5
+    st = B.SwingTrack()
+    for k, f in enumerate(frames):
+        st.add(k * 0.1, B.swing_patch(f, hand))
+    res, sc = st.result()
+    assert st.cut and res == '0' and abs(st.dt - 0.1) < 1e-6, (hand, res, sc, st.dt)
+    th = B.swing_thumb(cv2.resize(frames[0], (3360, 1890)), hand)
+    assert th.shape == (188, 120, 3) and B.swing_strip([(0.0, th), (0.1, th)]).shape == (188, 240, 3)
+# 分析用：比賽當下的用分數重新判斷、直播的用存的
+assert B.swing_of({'result': 'BALL', 'swing': '1', 'swing_score': '40.6', 'source': 'live'}) == ''
+assert B.swing_of({'result': 'STRIKE', 'swing': '1', 'swing_score': '47', 'source': 'live'}) == '1'
+assert B.swing_of({'result': 'BALL', 'swing': '1', 'swing_score': '106.4'}) == ''              # 鏡頭切換
+assert B.swing_of({'result': 'STRIKE', 'swing': '1', 'swing_score': '40.6', 'source': 'video_own'}) == '1'
+assert B.swing_of({'result': 'STRIKE', 'swing': '0', 'swing_score': '', 'source': 'live'}) == '0'
+assert B.swing_of({'result': 'CONTACT'}) == '1'
 print(f"打擊框測試通過：左右打、四角／三角、黃框、1360／3360 畫面、投票、揮棒、補直播（框中心 {r1['box_cu']}, {r1['box_cv']}）")
 
 # 好球帶跟著左右打（report.zone_uv／outside）：右打右邊一點點的壞球、左打算好球帶內

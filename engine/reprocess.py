@@ -16,7 +16,8 @@ import cv2
 
 from sbreader import read_scoreboard
 from cardreader import find_header, read_name, read_speed, set_new_names_path
-from pitcherdb import PitcherDB, PitcherTracker, split_games, cpu_players, is_cpu_game
+from pitcherdb import (PitcherDB, PitcherTracker, split_games, cpu_players, is_cpu_game, read_all_pitches,
+                      repair_all_pitches, write_csv_atomic)
 from sbnames import NameTracker
 from teams import TeamTracker, pitching_row, batting_row, fill_multi
 from stance import batter_hand
@@ -233,10 +234,13 @@ def reprocess(game_dir, db_folder):
     allp = os.path.join(db_folder, 'all_pitches.csv')
     keep, head = [], ['game']
     if os.path.exists(allp):
-        with open(allp, encoding='utf-8-sig') as f:
-            rd = csv.DictReader(f)
-            head = list(rd.fieldnames or ['game'])
-            keep = [x for x in rd if x.get('game') != game_id and not str(x.get('game', '')).startswith(game_id + '_')]
+        try:
+            repair_all_pitches(db_folder)
+        except Exception as e:
+            print(f'all_pitches.csv 檢查失敗：{e}')
+        head, rd, _ = read_all_pitches(allp)
+        head = head or ['game']
+        keep = [x for x in rd if x.get('game') != game_id and not str(x.get('game', '')).startswith(game_id + '_')]
     head += [k for k in fields if k not in head]      # 欄位取聯集，舊場次的欄位不會被丟掉
     cpus = cpu_players(db_folder)
     allrows = list(keep)
@@ -245,10 +249,7 @@ def reprocess(game_dir, db_folder):
             print(f'{gid}：對手是電腦，不放進資料庫')
             continue
         allrows += [dict(x, game=gid) for x in rs]
-    with open(allp, 'w', newline='', encoding='utf-8-sig') as f:
-        w = csv.DictWriter(f, fieldnames=head, extrasaction='ignore')
-        w.writeheader()
-        w.writerows(allrows)
+    write_csv_atomic(allp, head, allrows)      # 雲端硬碟上整個檔一次換掉（pitcherdb.append_game 的說明）
     # 每張卡的場次、球數用整個資料庫重算（不會重複加）
     from collections import Counter
     n_by = Counter(x['pitcher_id'] for x in allrows if x.get('pitcher_id'))

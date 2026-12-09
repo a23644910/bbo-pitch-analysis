@@ -7,8 +7,10 @@
 2026-12-03 用第二次實測驗證：一整場分成 謝長亨（金）、17 史博威（紫）。
 """
 import csv
+import glob
 import json
 import os
+import re
 import time
 
 import cv2
@@ -353,28 +355,171 @@ class PitcherDB:
         os.replace(tmp, self.meta_path)
 
     def append_game(self, game_id, rows, fields):
-        """把一場的每一球加進 all_pitches.csv。欄位跟舊檔不一樣時整個檔重寫成聯集，舊場次的欄位不會錯位。"""
+        """把一場的每一球加進 all_pitches.csv（同一場以前放過就換掉）。欄位取聯集，舊場次的欄位不會錯位。
+        整個檔重寫到暫存檔再換掉，不用「附加」：2026-12-09 雲端硬碟（I:）上先整個重寫、馬上再附加，
+        附加的第一段（8 KB、38 球）被寫到檔案中間，蓋掉 12/3 那場 39 球。寫之前先檢查／修一次（repair_all_pitches）。"""
         path = os.path.join(self.folder, 'all_pitches.csv')
-        head = ['game'] + list(fields)
-        old = None
+        try:
+            repair_all_pitches(self.folder)
+        except Exception as e:
+            print(f'[資料庫] all_pitches.csv 檢查失敗：{e}')
+        head, old = ['game'] + list(fields), []
         if os.path.exists(path):
-            with open(path, encoding='utf-8-sig') as f:
-                rd = csv.DictReader(f)
-                oh = list(rd.fieldnames or [])
-                if oh and all(k in oh for k in head):
-                    head = oh
-                else:
-                    old = list(rd)
-                    head = oh + [k for k in head if k not in oh]
-        if old is not None or not os.path.exists(path):
-            with open(path, 'w', newline='', encoding='utf-8-sig') as f:
-                w = csv.DictWriter(f, fieldnames=head, extrasaction='ignore')
-                w.writeheader()
-                w.writerows(old or [])
-        with open(path, 'a', newline='', encoding='utf-8') as f:
+            oh, old, _ = read_all_pitches(path)
+            head = oh + [k for k in head if k not in oh]
+        old = [r for r in old if r.get('game') != game_id]
+        write_csv_atomic(path, head, old + [dict(r, game=game_id) for r in rows])
+
+
+GAME_ID = re.compile(r'^bbo_\w+$')
+
+
+def read_all_pitches(path):
+    """all_pitches.csv → (欄位, 每一球, 壞掉的行)。壞掉的行＝檔案被寫壞時留下的半行（場次名稱不對、idx 不是數字、欄位太多）"""
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        rd = csv.DictReader(f)
+        head = list(rd.fieldnames or [])
+        rows, bad = [], []
+        for r in rd:
+            if None in r or not GAME_ID.match(r.get('game') or '') or not str(r.get('idx') or '').isdigit():
+                bad.append(r)
+            else:
+                rows.append(r)
+    return head, rows, bad
+
+
+def write_csv_atomic(path, head, rows, tries=2):
+    """整個檔寫到旁邊的暫存檔、寫完再一次換掉，寫完讀回來數一下筆數（雲端硬碟上不要用附加）"""
+    for k in range(tries):
+        tmp = path + '.tmp'
+        with open(tmp, 'w', newline='', encoding='utf-8-sig') as f:
             w = csv.DictWriter(f, fieldnames=head, extrasaction='ignore')
-            for r in rows:
-                w.writerow(dict(r, game=game_id))
+            w.writeheader()
+            w.writerows(rows)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        with open(path, encoding='utf-8-sig', newline='') as f:
+            n = sum(1 for _ in csv.DictReader(f))
+        if n == len(rows):
+            return True
+        print(f'[資料庫] {os.path.basename(path)} 寫完讀回來 {n} 筆，應該是 {len(rows)} 筆' + ('，再寫一次' if k + 1 < tries else ''))
+        time.sleep(1.0)
+    return False
+
+
+def _merge_maps(folder):
+    """整理玩家（tools/merge_players.py）留下的備份：[(時間, 備份的 all_pitches.csv, 之後要換的編號 {舊: 新})]，舊的在前"""
+    out = []
+    for d in sorted(glob.glob(os.path.join(folder, 'players', '_merged_*'))):
+        logp = os.path.join(d, 'merge_log.json')
+        mp = {}
+        if os.path.exists(logp):
+            try:
+                with open(logp, encoding='utf-8') as f:
+                    mp = json.load(f).get('mapping') or {}
+            except (OSError, ValueError):
+                mp = {}
+        out.append((os.path.basename(d), os.path.join(d, 'all_pitches.csv'), mp))
+    return out
+
+
+def _restore_sources(folder, games, captures):
+    """少掉的球可以從哪裡補：這台電腦的 captures\\<場次>\\pitches.csv（那場自己的紀錄），
+    再來是整理玩家的備份（換成合併後的玩家編號）。回傳 {(game, idx): row}，先找到的優先"""
+    src = {}
+    for g in games:
+        base = g if os.path.isdir(os.path.join(captures, g)) else re.sub(r'_\d+$', '', g)
+        p = os.path.join(captures, base, 'pitches.csv')
+        if not os.path.exists(p):
+            continue
+        try:
+            with open(p, encoding='utf-8-sig', newline='') as f:
+                rs = [r for r in csv.DictReader(f) if None not in r]
+        except OSError:
+            continue
+        for gid, part in split_games(rs, base):
+            if gid == g:
+                for r in part:
+                    src.setdefault((g, str(r.get('idx'))), dict(r, game=g))
+    maps = _merge_maps(folder)
+    for i, (_, p, _) in enumerate(maps):
+        if not os.path.exists(p):
+            continue
+        try:
+            _, rs, _ = read_all_pitches(p)
+        except OSError:
+            continue
+        for r in rs:
+            if r['game'] not in games:
+                continue
+            r = dict(r)
+            for _, _, mp in maps[i:]:            # 這份備份之後的每一次合併都要換
+                for c in ('pitcher_player', 'batter_player'):
+                    if r.get(c) in mp:
+                        r[c] = mp[r[c]]
+            src.setdefault((r['game'], r['idx']), r)
+    return src
+
+
+def repair_all_pitches(folder, captures=None, apply=True):
+    """all_pitches.csv 健康檢查：① 壞掉的半行拿掉 ② 同一場同一球重複的只留一筆 ③ 一場中間少掉的球（idx 有缺口）
+    從 captures\\<場次>\\pitches.csv 或整理玩家的備份補回來 ④ 每場照時間排好。
+    有要改的、apply=True 才寫（先備份成 all_pitches.bak_<時間>.csv）。回傳 {'bad', 'dup', 'restored', 'missing', 'changed'}"""
+    import paths
+    path = os.path.join(folder, 'all_pitches.csv')
+    out = {'bad': 0, 'dup': 0, 'restored': 0, 'missing': {}, 'changed': False}
+    if not os.path.exists(path):
+        return out
+    head, rows, bad = read_all_pitches(path)
+    out['bad'] = len(bad)
+    seen, uniq = set(), []
+    for r in rows:
+        k = (r['game'], r['idx'])
+        if k in seen:
+            out['dup'] += 1
+            continue
+        seen.add(k)
+        uniq.append(r)
+    idx = {}
+    for r in uniq:
+        idx.setdefault(r['game'], set()).add(int(r['idx']))
+    gaps = {g: [i for i in range(min(s), max(s)) if i not in s] for g, s in idx.items()}
+    gaps = {g: v for g, v in gaps.items() if v}
+    if gaps:
+        src = _restore_sources(folder, set(gaps), captures or paths.CAPTURES)
+        for g, miss in gaps.items():
+            left = []
+            for i in miss:
+                r = src.get((g, str(i)))
+                if r is None:
+                    left.append(i)
+                else:
+                    uniq.append(r)
+                    out['restored'] += 1
+            if left:
+                out['missing'][g] = left
+    # 只是順序亂（例如重新整理過的場次排在最後）不算要修；有要修的才順便照時間排
+    out['changed'] = bool(out['bad'] or out['dup'] or out['restored'])
+    if out['changed'] and apply:
+        first = {}
+        for r in uniq:
+            try:
+                t = float(r.get('unix_time') or 0)
+            except ValueError:
+                t = 0.0
+            if t and (r['game'] not in first or t < first[r['game']]):
+                first[r['game']] = t
+        order = sorted(uniq, key=lambda r: (first.get(r['game'], 0.0), r['game'], int(r['idx'])))
+        import shutil
+        bk = os.path.join(folder, f'all_pitches.bak_{time.strftime("%Y%m%d_%H%M%S")}.csv')
+        shutil.copy(path, bk)
+        write_csv_atomic(path, head, order)
+        miss = sum(len(v) for v in out['missing'].values())
+        print(f'[資料庫] all_pitches.csv 修好了：拿掉壞掉的 {out["bad"]} 行、重複 {out["dup"]} 筆，補回 {out["restored"]} 球'
+              + (f'，還少 {miss} 球（{"、".join(out["missing"])}：那場的紀錄在另一台電腦）' if miss else '')
+              + f'。原本的檔備份在 {os.path.basename(bk)}')
+    return out
 
 
 def split_games(rows, base_id):

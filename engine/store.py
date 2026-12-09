@@ -587,6 +587,8 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
         if os.path.exists(p):
             with open(p, encoding='utf-8-sig') as f:
                 for r in csv.DictReader(f):
+                    if None in r or not str(r.get('game') or '').startswith('bbo_'):
+                        continue                 # 檔案被寫壞留下的半行（pitcherdb.repair_all_pitches 下次寫入時會修）
                     r['source'] = r.get('source') or 'live'
                     r['space'] = 'main'
                     rows.append(r)
@@ -595,6 +597,7 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
     ex = {} if include_excluded else excluded(db_folder)
     if ex:
         rows = [r for r in rows if not is_excluded(r.get('game'), ex)]
+    rows = drop_video_dups(rows)
 
     def canon(kind, space, v):
         if not v or space == 'main':
@@ -608,6 +611,89 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
         r['pitcher_u'] = canon('U', sp, r.get('pitcher_player'))
         r['batter_u'] = canon('U', sp, r.get('batter_player'))
     return rows
+
+
+DUP_FILL = ('box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score')
+DUP_TOL = 0.7          # 對齊之後同一球兩邊差不到這麼多秒
+LAST_DUPS = []         # 最近一次 load 找到的重複：[(比賽當下的場次, 直播的場次, 時間差, 對上幾球, 拿掉幾球)]
+
+
+def _times(rs):
+    import numpy as np
+    t = []
+    for r in rs:
+        try:
+            t.append(float(r.get('unix_time')))
+        except (TypeError, ValueError):
+            t.append(float('nan'))
+    return np.array(t)
+
+
+def _align(tl, kl, tv, kv, offs, tol):
+    """直播的時間 − 比賽當下的時間 試 offs 裡每個值，回傳 (最好的時間差, 對上幾球)：對上＝最近的那球在 tol 秒內、結果和球數一樣"""
+    import numpy as np
+    best = (0.0, -1)
+    for off in offs:
+        q = tl + off
+        i = np.searchsorted(tv, q)
+        i0, i1 = np.clip(i - 1, 0, len(tv) - 1), np.clip(i, 0, len(tv) - 1)
+        d0, d1 = np.abs(tv[i0] - q), np.abs(tv[i1] - q)
+        j = np.where(d1 < d0, i1, i0)
+        n = int(np.sum((np.minimum(d0, d1) < tol) & (kv[j] == kl)))
+        if n > best[1]:
+            best = (float(off), n)
+    return best
+
+
+def drop_video_dups(rows):
+    """同一場同時有比賽當下的紀錄（live）和自己直播讀出來的（video_own）→ 只留比賽當下的（不然 HUD、預測算兩次）。
+    直播的時間是從影片開始時間推的，會差幾秒（12/8 差 7.6 秒）→ 用每一球的結果＋球數對齊；一半以上對得上才算同一場。
+    對上的球：比賽當下沒有的打擊框、揮棒（舊版還沒做）從直播那球補（swing_src='video'）；比賽當下那段時間裡直播的球都不算。"""
+    import numpy as np
+    del LAST_DUPS[:]
+    by = {}
+    for r in rows:
+        by.setdefault((r.get('source'), r.get('game')), []).append(r)
+    live = [(g, rs) for (s, g), rs in by.items() if s == 'live']
+    vids = [(g, rs) for (s, g), rs in by.items() if s == 'video_own']
+    if not live or not vids:
+        return rows
+    keys = {}
+    key = lambda r: keys.setdefault((r.get('result'), str(r.get('balls')), str(r.get('strikes'))), len(keys))
+    drop = set()
+    for gv, rv in vids:
+        tv = _times(rv)
+        order = [i for i in np.argsort(np.where(np.isnan(tv), np.inf, tv)) if not np.isnan(tv[i])]
+        rv, tv = [rv[i] for i in order], tv[order]
+        if len(rv) < 10:
+            continue
+        kv = np.array([key(r) for r in rv])
+        for gl, rl in live:
+            tl = _times(rl)
+            ok = ~np.isnan(tl)
+            rl2, tl = [r for r, o in zip(rl, ok) if o], tl[ok]
+            if len(rl2) < 10 or tl.min() > tv.max() + 120 or tl.max() < tv.min() - 120:
+                continue
+            kl = np.array([key(r) for r in rl2])
+            off, n = _align(tl, kl, tv, kv, np.arange(-90.0, 90.0, 0.25), DUP_TOL)
+            off, n = _align(tl, kl, tv, kv, np.arange(off - 0.3, off + 0.3, 0.02), 0.5)
+            if n < max(10, 0.5 * min(len(rl2), len(rv))):
+                continue
+            q = tl + off
+            for r, t, k in zip(rl2, q, kl):
+                j = int(np.argmin(np.abs(tv - t)))
+                if abs(tv[j] - t) < DUP_TOL and kv[j] == k:
+                    v = rv[j]
+                    if any(v.get(c) not in (None, '') and r.get(c) in (None, '') for c in DUP_FILL):
+                        for c in DUP_FILL:
+                            if r.get(c) in (None, '') and v.get(c) not in (None, ''):
+                                r[c] = v[c]
+                        r['swing_src'] = 'video'
+            lo, hi = q.min() - 5, q.max() + 5
+            gone = [id(v) for v, t in zip(rv, tv) if lo <= t <= hi]
+            drop.update(gone)
+            LAST_DUPS.append((gl, gv, round(off, 2), n, len(gone)))
+    return [r for r in rows if id(r) not in drop] if drop else rows
 
 
 def video_captures():
@@ -635,6 +721,8 @@ def stats(db_folder=None, include_other=False):
         spaces.setdefault(sp, {'P': 0, 'U': 0, 'self': 0})['self' if k.get('method') == 'self' else kind] += 1
     for sp, d in sorted(spaces.items()):
         lines.append(f'  {sp}：投手卡接上 {d["P"]} 張、玩家接上 {d["U"]} 位、影片裡重複的投手卡合併 {d["self"]} 張')
+    for gl, gv, off, n, gone in LAST_DUPS:
+        lines.append(f'同一場有比賽當下和直播兩份：{gl}／{gv}（直播晚 {off:.1f} 秒、對上 {n} 球）→ 用比賽當下的，直播的 {gone} 球不算')
     ex = excluded(db_folder)
     if ex:
         lines.append('不算的場次：' + '、'.join(f"{k}（{v.get('reason') or '沒寫原因'}）" for k, v in ex.items()))

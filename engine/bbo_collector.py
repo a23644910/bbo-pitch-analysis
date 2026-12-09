@@ -196,7 +196,7 @@ class PitchTracker:
               'loc_x', 'loc_y', 'zone_u', 'zone_v', 'cell', 'loc_source', 'tab_screen',
               'pitcher_id', 'pitcher_src', 'mode', 'pitcher_slot', 'pitcher_player', 'batter_slot', 'batter_player',
               'batter_hand', 'track_n', 'game_no',
-              'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score']
+              'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt']
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -211,6 +211,8 @@ class PitchTracker:
         self.last_start = 0.0
         os.makedirs(os.path.join(out_dir, 'pitches'), exist_ok=True)
         os.makedirs(os.path.join(out_dir, 'unknown'), exist_ok=True)
+        if not getattr(writer, 'block', False):   # 比賽當下（不是讀影片）：揮棒小圖
+            os.makedirs(os.path.join(out_dir, 'swing'), exist_ok=True)
         self.f = open(os.path.join(out_dir, 'pitches.csv'), 'w', newline='', encoding='utf-8-sig')
         self.csv = csv.DictWriter(self.f, fieldnames=self.FIELDS)
         self.csv.writeheader()
@@ -236,7 +238,7 @@ class PitchTracker:
                        'diag': self.idx < DIAG_PITCHES and self.save_images and not self.heavy and not self.lossy,
                        'diag_n': 0,   # 研究用的投球過程圖：影片本身就有，不存
                        'zone': None, 'zone_hand': None, 'zone_tries': 0, 'boxv': batbox.BoxVote(), 'box_next': BOX_FROM,
-                       'sw': batbox.SwingTrack(), 'sw_next': batbox.SWING_FROM}
+                       'sw': batbox.SwingTrack(), 'sw_next': batbox.SWING_FROM, 'sw_imgs': []}
         # 好球帶白框的位置 → 打者左右打（左打整個往右 30 像素；比看頭盔準）。◎ 出現前最後一張先試
         # ◎ 出現前的畫面：打者還在打擊區站好 → 判斷左右打；前幾球存下來研究
         for t, fr in (pre or []):
@@ -297,6 +299,8 @@ class PitchTracker:
             a['sw_next'] = dt + batbox.SWING_STEP - 0.01
             try:
                 a['sw'].add(dt, batbox.swing_patch(frame, hand))
+                if not self.lossy and self.save_images:     # 比賽當下的揮棒小圖：之後標答案、定比賽當下的門檻
+                    a['sw_imgs'].append((dt, batbox.swing_thumb(frame, hand)))
             except Exception:
                 pass
         need = a['card'] is None or a['card']['pitch'] is None or a['card']['speed'] is None
@@ -425,8 +429,18 @@ class PitchTracker:
         if row['result'] == 'CONTACT':
             row['swing'] = '1'                       # 打出去一定有揮
         else:
-            row['swing'], sc = a['sw'].result()
+            # 影片用直播標答案定的門檻；比賽當下壞球分數比較高，先用 SWING_YES_LIVE（batbox 的說明）
+            row['swing'], sc = a['sw'].result(yes=batbox.SWING_YES if self.lossy else batbox.SWING_YES_LIVE)
             row['swing_score'] = '' if sc is None else sc
+            row['swing_dt'] = '' if a['sw'].dt is None else a['sw'].dt
+            if a['sw_imgs'] and row['result'] in ('STRIKE', 'BALL'):
+                try:
+                    strip = batbox.swing_strip(a['sw_imgs'])
+                    tag = {'1': 'y', '0': 'n'}.get(row['swing'], 'u')
+                    self.writer.put(os.path.join(self.out_dir, 'swing',
+                                                 f"p{self.idx:04d}_{row['result'][0]}_{tag}_{row['swing_score']}.jpg"), strip, 85)
+                except Exception:
+                    pass
         bx = a['boxv'].result()
         if bx:
             u1, v1, u2, v2 = batbox.relative(bx['rect'], a.get('zone_hand') or row['batter_hand'] or 'R', a.get('zone'))

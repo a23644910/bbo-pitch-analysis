@@ -284,18 +284,24 @@ def load_done_map(log_path, version):
 
 
 def append_log(log_path, row):
-    """把一筆結果立刻寫進 batch_log.csv（UTF-8 BOM，Excel 直接開不亂碼）"""
+    """把一筆結果立刻寫進 batch_log.csv（UTF-8 BOM，Excel 直接開不亂碼）。
+    整個檔寫到暫存檔再換掉，不用附加：雲端硬碟上附加曾經寫到檔案中間（2026-12-09 all_pitches.csv）"""
     parent = os.path.dirname(os.path.abspath(log_path))
     if parent:
         os.makedirs(parent, exist_ok=True)
-    need_header = not os.path.isfile(log_path) or os.path.getsize(log_path) == 0
-    enc = 'utf-8-sig' if need_header else 'utf-8'
-    with open(log_path, 'a', encoding=enc, newline='') as f:
+    old = []
+    if os.path.isfile(log_path):
+        with open(log_path, encoding='utf-8-sig', newline='') as f:
+            old = [r for r in csv.DictReader(f) if None not in r]
+    tmp = log_path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8-sig', newline='') as f:
         w = csv.DictWriter(f, fieldnames=FIELDS, extrasaction='ignore')
-        if need_header:
-            w.writeheader()
+        w.writeheader()
+        w.writerows(old)
         w.writerow({k: row.get(k, '') for k in FIELDS})
         f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, log_path)
 
 
 def find_existing_video(video_dir, video_id):

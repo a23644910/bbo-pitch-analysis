@@ -221,9 +221,16 @@ class BoxVote:
 #   換一部直播看門檻也一樣（11/30 深夜：沒揮 ≤35、揮 ≥38.7；12/8：沒揮 ≤31、揮 ≥37.3）。
 # 打出去的球（CONTACT）一定有揮。
 # ---------------------------------------------------------------
+# 比賽當下（桌機 1.75 倍放大畫面）12/9 三場 720 球：壞球（一定沒揮）的分數比直播高一截（壞球 ≥38 有 8.7%，直播 1.6%），
+#   原因還沒確定（截圖間隔不固定？）→ 比賽當下先用 SWING_YES_LIVE 44（壞球 ≥44 只剩 1.6%），中間的當不確定；
+#   等比賽當下的揮棒小圖（captures\<場次>\swing\）標好答案再定。
+# 鏡頭切換：直播 80 球裡相鄰兩張差最多 37（揮）、20（沒揮）；比賽當下有 100～230 的（盜壘、暴投鏡頭切走）
+#   → 相鄰兩張差 ≥ SWING_CUT 當成鏡頭切換，那之後的不算；舊資料（2.0.28）分數 ≥ SWING_CUT_SUM 的當不確定。
 SWING_REGION = {'R': (480, 380, 880, 1007), 'L': (1040, 380, 1440, 1007)}   # 1920 基準：右打站左邊、左打站右邊
 SWING_FROM, SWING_TO, SWING_STEP = 0.0, 1.0, 0.1
 SWING_YES, SWING_NO = 38.0, 33.0
+SWING_YES_LIVE = 44.0
+SWING_CUT, SWING_CUT_SUM = 55.0, 85.0
 
 
 def swing_patch(frame, hand):
@@ -243,6 +250,32 @@ def swing_patch(frame, hand):
     return cv2.resize(g, (75, 118), interpolation=cv2.INTER_LINEAR)
 
 
+THUMB = 0.3     # 揮棒小圖：1920 基準的 0.3 倍（一張 120×188）
+
+
+def swing_thumb(frame, hand):
+    """打者那一側的彩色小圖（存起來給人看圖標答案用）"""
+    h, w = frame.shape[:2]
+    s = w / 1920.0
+    x0, y0, x1, y1 = [int(round(v * s)) for v in SWING_REGION[hand]]
+    crop = frame[y0:min(y1, h), x0:min(x1, w)]
+    tw, th = int(round((x1 - x0) / s * THUMB)), int(round((y1 - y0) / s * THUMB))
+    return cv2.resize(crop, (tw, th), interpolation=cv2.INTER_AREA)
+
+
+def swing_strip(imgs):
+    """[(秒, 小圖)] → 一張橫的長條圖，每張上面寫藍圈後幾秒"""
+    h = max(im.shape[0] for _, im in imgs)
+    tiles = []
+    for t, im in imgs:
+        im = im if im.shape[0] == h else cv2.resize(im, (im.shape[1] * h // im.shape[0], h))
+        im = im.copy()
+        cv2.putText(im, f'{t:.2f}', (3, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(im, f'{t:.2f}', (3, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+        tiles.append(im)
+    return np.hstack(tiles)
+
+
 class SwingTrack:
     """一球：每 0.1 秒一張 swing_patch → 揮了沒（'1'／'0'／'' 不確定）和分數"""
 
@@ -253,12 +286,40 @@ class SwingTrack:
         if patch is not None:
             self.pts.append((t, patch))
 
-    def result(self):
-        d = []
+    def result(self, yes=SWING_YES, no=SWING_NO):
+        """→ ('1' 揮／'0' 沒揮／'' 不確定, 分數)；self.dt＝用到的相鄰兩張平均隔幾秒、self.cut＝有沒有鏡頭切換"""
+        d, dts = [], []
+        self.dt, self.cut = None, False
         for (t1, a), (t2, b) in zip(self.pts, self.pts[1:]):
             if 0.05 <= t2 - t1 <= 0.16 and a.shape == b.shape:
-                d.append(float(np.mean(np.abs(b - a))))
-        if len(d) < 4:
+                v = float(np.mean(np.abs(b - a)))
+                if v >= SWING_CUT:          # 鏡頭切走了：之後的畫面不是打者
+                    self.cut = True
+                    break
+                d.append(v)
+                dts.append(t2 - t1)
+        if dts:
+            self.dt = round(sum(dts) / len(dts), 3)
+        if len(d) < (3 if self.cut else 4):
             return '', None
         sc = round(sum(sorted(d)[-2:]), 1)
-        return ('1' if sc >= SWING_YES else '0' if sc <= SWING_NO else ''), sc
+        return ('1' if sc >= yes else '0' if sc <= no else ''), sc
+
+
+def swing_of(r):
+    """分析用：一球揮了沒（'1'／'0'／''）。打出去＝揮；直播（影片）用存的；比賽當下的用分數重新判斷
+    （門檻 SWING_YES_LIVE；2.0.28 沒擋鏡頭切換，分數 ≥ SWING_CUT_SUM 當不確定）"""
+    res = r.get('result')
+    if res == 'CONTACT':
+        return '1'
+    if res not in ('STRIKE', 'BALL'):
+        return ''
+    if str(r.get('source') or 'live').startswith('video') or r.get('swing_src') == 'video':
+        return r.get('swing') or ''
+    try:
+        sc = float(r.get('swing_score'))
+    except (TypeError, ValueError):
+        return r.get('swing') or ''          # 沒有分數：用存的
+    if sc >= SWING_CUT_SUM:
+        return ''
+    return '1' if sc >= SWING_YES_LIVE else '0' if sc <= SWING_NO else ''
