@@ -1,0 +1,44 @@
+# -*- coding: utf-8 -*-
+"""預測下一球＋自我考試（engine/predict.py）的測試：假的對手投球紀錄。
+- 球種：這張卡這個球數群的比例（樣本少往這張卡全部的比例靠）；這張卡以前不到 10 球不給球種
+- 好球帶內：所有對手這個球數群，再往這張卡調
+- exam：每一球只用它之前的資料，猜中數對得上
+GitHub Actions 每次跑（python tests/test_predict.py）。"""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'engine'))
+import predict  # noqa: E402
+
+
+def row(i, card, b, s, pitch, inside, side='opp', game='g1'):
+    return {'idx': i, 'unix_time': 1000 + i, 'game': game, 'card': card, 'balls': b, 'strikes': s, 'pitch': pitch,
+            'result': 'STRIKE' if inside else 'BALL', 'zone_u': 0.5 if inside else 1.5, 'zone_v': 0.5,
+            'loc_source': 'mark', 'pitcher_side': side}
+
+
+assert [predict.group(b, s) for b, s in ((0, 0), (0, 1), (1, 1), (2, 1), (1, 2), (3, 2))] == \
+    ['first', 'ahead', 'even', 'behind', 'two', 'full']
+
+# 卡 A：第一球都是速球、進好球帶；兩好球都是曲球、好球帶外。卡 B 沒看過
+rows = []
+for k in range(12):
+    rows.append(row(2 * k, 'A', 0, 0, '速球', True))
+    rows.append(row(2 * k + 1, 'A', 0, 2, '曲球', False))
+P = predict.Predictor(rows)
+p0, p2 = P.predict(['A'], 0, 0), P.predict(['A'], 0, 2)
+assert p0['mix'][0][0] == '速球' and p0['mix'][0][1] >= 70 and p0['zone_in'] >= 80, p0
+assert p2['mix'][0][0] == '曲球' and p2['zone_in'] <= 20, p2
+pb = P.predict(['B'], 0, 2)
+assert pb['mix'] == [] and pb['n_card'] == 0 and pb['zone_in'] <= 20, pb    # 沒看過的卡：只看球數
+assert P.predict(['A', 'B'], 0, 0)['n_card'] == 24                          # 別名一起算
+assert P.predict(['A'], None, 2) is None
+
+# 自我考試：卡 A 第 11 球（之前 10 球）起才猜球種 → 14 球都猜中；好球帶內外 24 球
+e = predict.exam(rows)
+assert (e['type_n'], e['top1'], e['top2']) == (14, 14, 14), e
+assert e['zone_n'] == 24 and e['zone_hit'] >= 20 and e['base_hit'] == 12, e
+assert predict.exam(rows, only={'zzz'}).get('zone_n') is None
+assert predict.exam(rows, is_target=lambda r: r['pitcher_side'] == 'me') == {'games': {}}
+print(f"預測下一球測試通過：{predict.summary(e)}")

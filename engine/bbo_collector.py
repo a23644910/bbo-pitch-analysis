@@ -749,6 +749,21 @@ def run(args, source, hotkeys=None):
                     print(f"[紀錄] 直播資料重新接編號：接上 {opponents.relink(db.folder)} 個")
             except Exception as e:
                 print(f"[紀錄] 直播資料接編號失敗：{e}")
+        exam_line = ''
+        if not video:
+            try:   # 預測自我考試（P4）：這次每一球只用它之前的資料猜，看猜中多少
+                import opponents
+                import predict
+                ex = predict.exam(predict.sort_rows(opponents.load(db.folder)))
+                this = collections.Counter()
+                for gid, _ in games:
+                    this.update(ex['games'].get(gid, {}))
+                exam_line = f"預測考試：這次{predict.summary(this)}。全部紀錄：{predict.summary(ex)}"
+                print(f"[紀錄] {exam_line}")
+                with open(os.path.join(out_dir, "exam.json"), "w", encoding="utf-8") as f:
+                    json.dump({'this': dict(this), 'all': {k: v for k, v in ex.items() if k != 'games'}}, f, ensure_ascii=False)
+            except Exception as e:
+                print(f"[紀錄] 預測考試失敗：{e}")
         try:
             title = f"BBO 賽後摘要 {datetime.datetime.fromtimestamp(start):%m/%d %H:%M}"
             rp = make_report(os.path.join(out_dir, "pitches.csv"), db_folder=db.folder, title=title)
@@ -768,6 +783,12 @@ def run(args, source, hotkeys=None):
                 html_txt = html_txt.replace("</h1>", "</h1><p>這次開著打了 %d 場（下面是全部合在一起）：%s</p>" % (len(games), "　".join(links)), 1)
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt)
+            if exam_line:
+                import html as _html
+                with open(rp, encoding="utf-8") as f:
+                    html_txt = f.read()
+                with open(rp, "w", encoding="utf-8") as f:
+                    f.write(html_txt.replace("</h1>", f"</h1><p>{_html.escape(exam_line)}</p>", 1))
             print(f"[紀錄] 賽後摘要：{rp}")
             if IS_WIN and not args.no_open:
                 os.startfile(rp)

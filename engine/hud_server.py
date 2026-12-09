@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import opponents
 import paths
+import predict
 from report import CHASE_MARGIN, outside, reliable_loc
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -96,6 +97,9 @@ class HudServer:
         self.matcher = None               # 直播裡還沒接上的卡／人：比賽中遇到時當下比（opponents.VideoMatcher）
         self.tried = set()
         self.opps = ([], None)            # 這場對面的玩家（[編號…], 第幾場）
+        self.pred = predict.Predictor()   # 預測下一球（P4）：以前的球＋這次記到的
+        self.pred_n = 0                   # 這次記到的球已經放進預測的有幾球
+        self.alias = {}                   # 比賽當下的投手卡 → 直播裡接上的編號（預測要一起算）
         self._load_history()
         with open(os.path.join(HERE, 'hud_live.html'), encoding='utf-8') as f:
             self.html = f.read().encode('utf-8')
@@ -156,6 +160,10 @@ class HudServer:
             self.matcher = opponents.VideoMatcher(self.db.folder, rows) or None
         except Exception as e:
             print(f'[手機] 直播資料比對沒辦法用：{e}')
+        try:
+            self.pred = predict.Predictor(predict.sort_rows(rows))
+        except Exception as e:
+            print(f'[手機] 預測下一球沒辦法用：{e}')
         nv = sum(1 for r in rows if str(r.get('source', '')).startswith('video'))
         if nv:
             print(f'[手機] 以前的球 {len(rows)} 球（含自己直播 {nv} 球），{time.time() - t0:.1f} 秒')
@@ -170,6 +178,8 @@ class HudServer:
         except Exception as e:
             print(f'[手機] 直播資料比對失敗：{e}')
             return
+        if kind == 'P' and keys:
+            self.alias.setdefault(mid, []).extend(keys)
         for key in keys:
             if kind == 'P':
                 for r in self.hist.pop(key, []):
@@ -288,6 +298,14 @@ class HudServer:
         out['chase'] = [{'k': k, 'n': n, 'c': c} for k, (n, c) in by.items() if n >= 3 and c / n >= 0.3]
         out['chase'].sort(key=lambda x: -x['c'] / x['n'])
         out['opps'] = self._opponents(rows, self.game_no)
+        try:   # 預測下一球（P4）：這張卡在這個球數群會丟什麼、好球帶內的機率
+            for r in rows[self.pred_n:]:
+                self.pred.add(r)
+            self.pred_n = len(rows)
+            if pid and sb.get('balls') is not None and sb.get('strikes') is not None:
+                out['pred'] = self.pred.predict([pid] + self.alias.get(pid, []), sb.get('balls'), sb.get('strikes'))
+        except Exception as e:
+            print(f'[手機] 預測下一球失敗：{e}')
         data = json.dumps(out, ensure_ascii=False, default=_plain).encode('utf-8')
         self.cache = (v, data)
         return data

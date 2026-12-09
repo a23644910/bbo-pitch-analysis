@@ -113,6 +113,8 @@ assert o1['first']['mix'] == [['A球', 100]] and o1['first']['zone'] is None, o1
 assert o1['zone'] == 40, o1['zone']                                     # 20 球有落點，8 球在好球帶內
 assert o1['two']['mix'] == [['C球', 100]] and o1['two']['zone'] == 0, o1['two']   # 兩好球都是好球帶外的 C球
 assert (o2['id'], o2['n'], o2['n_now']) == ('U0008', 0, 0), o2                      # 第一次遇到
+pr = d['pred']                                                         # 預測下一球（P4）：0-0，這張卡以前 16＋1 球
+assert pr['group'] == 'first' and pr['n_card'] == 17 and pr['mix'][0][0] == 'A球' and 0 <= pr['zone_in'] <= 100, pr
 # 比賽結束後重新接編號（bbo_collector 收尾會做）：下次開 HUD 不用再當下比
 assert opponents.relink() == 2
 vrows = [r for r in opponents.load() if r['source'] == 'video_own']

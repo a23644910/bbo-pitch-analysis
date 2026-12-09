@@ -93,6 +93,10 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 .z5 div{display:grid;place-items:center;border-radius:4px;font-size:20px;font-weight:700;color:#fff}
 .z5 .in{outline:0}
 .z5 .zone-frame{grid-area:2/2/5/5;border:3px solid var(--ink);border-radius:4px;pointer-events:none;z-index:1}
+.zin{margin:-6px 0 4px;font-size:16px;font-weight:700;border-radius:8px;padding:4px 10px;flex:none;border:2px solid var(--line)}
+.zin b{font-size:20px}
+.zin.low{border-color:var(--warn);color:var(--warn)}
+.zin.high{border-color:var(--keep);color:var(--keep)}
 .filt{display:flex;gap:8px;overflow-x:auto;padding:2px 0 4px;scrollbar-width:none;flex:none}
 .filt button{flex:none;min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:700 15px "Noto Sans TC",system-ui,sans-serif;cursor:pointer}
 .filt button[aria-pressed=true]{background:rgb(var(--hot));border-color:rgb(var(--hot));color:#fff}
@@ -100,6 +104,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 <section class="page" id="p-loc" aria-label="位置">
   <h2 id="loc-h"></h2>
   <p class="big" id="loc-top"></p>
+  <p class="zin" id="loc-zin" hidden></p>
   <div class="zwrap"><div class="z5" id="z5"></div></div>
   <div class="filt" id="filt"></div>
   <p class="muted oneline" id="loc-note"></p>
@@ -219,7 +224,14 @@ function renderTop(){
 function renderLoc(){
   const {g,rs,fb}=pool(); const m=mix(rs);
   $('loc-h').textContent=`${st.balls}-${st.strikes} ${g}${fb?'（樣本少，顯示全部）':''}`;
-  $('loc-top').innerHTML=m.top.length?`最常丟 ${esc(m.top[0][0])} <span class="num">${pct(m.top[0][1],m.n)}%</span>`:'還沒有資料';
+  // 預測下一球（P4）：球種＝這張卡這個球數群的比例（樣本少往這張卡全部的比例靠）；好球帶內＝所有對手這個球數群，再往這張卡調
+  const pr=st.d&&st.d.pred;
+  if(pr&&pr.mix&&pr.mix.length) $('loc-top').innerHTML=`下一球最可能 ${esc(pr.mix[0][0])} <span class="num">${pr.mix[0][1]}%</span>`;
+  else $('loc-top').innerHTML=m.top.length?`最常丟 ${esc(m.top[0][0])} <span class="num">${pct(m.top[0][1],m.n)}%</span>`:'還沒有資料';
+  const zi=$('loc-zin');
+  if(pr&&pr.zone_in!=null){ const z=pr.zone_in; zi.hidden=false; zi.className='zin'+(z<=35?' low':z>=65?' high':'');
+    zi.innerHTML=`好球帶內 <b class="num">${z}%</b>｜${z<=35?'多半好球帶外，別追':z>=65?'多半會進好球帶':'一半一半'}`; }
+  else zi.hidden=true;
   const types=['全部',...m.top.map(x=>x[0])];
   if(!types.includes(st.filter)) st.filter='全部';
   $('filt').innerHTML=types.map(t=>`<button aria-pressed="${t===st.filter}" data-f="${esc(t)}">${esc(t)}</button>`).join('');
