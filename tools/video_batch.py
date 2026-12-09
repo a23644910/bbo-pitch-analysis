@@ -434,6 +434,8 @@ def run_video_engine(video_path, kind='own'):
     env['PYTHONUTF8'] = '1'
     env['PYTHONUNBUFFERED'] = '1'
     print(f'[讀影片] {" ".join(cmd)}')
+    # 讀影片很吃 CPU：Windows 上用「低於標準」優先順序跑，批次跑到一半開遊戲時讓遊戲（和即時收集器）先用 CPU
+    flags = getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
     t0 = time.time()
     proc = subprocess.Popen(
         cmd,
@@ -443,6 +445,7 @@ def run_video_engine(video_path, kind='own'):
         encoding='utf-8',
         errors='replace',
         env=env,
+        creationflags=flags,
     )
     lines = []
     try:

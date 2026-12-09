@@ -17,30 +17,30 @@ import video_batch as vb  # noqa: E402
 
 try:
     # 1. YouTube 網址／影片 ID 與播放清單辨識
-    assert vb.extract_video_id('qjjfRLNn6Y8') == 'qjjfRLNn6Y8'
-    assert vb.extract_video_id('https://youtube.com/live/qjjfRLNn6Y8') == 'qjjfRLNn6Y8'
-    assert vb.extract_video_id('https://www.youtube.com/watch?v=y8dA4YsBqLI&t=12s') == 'y8dA4YsBqLI'
-    assert vb.extract_video_id('https://youtu.be/kLoCrdoe6Ps?si=abc') == 'kLoCrdoe6Ps'
+    assert vb.extract_video_id('testVideo01') == 'testVideo01'
+    assert vb.extract_video_id('https://youtube.com/live/testVideo01') == 'testVideo01'
+    assert vb.extract_video_id('https://www.youtube.com/watch?v=testVideo03&t=12s') == 'testVideo03'
+    assert vb.extract_video_id('https://youtu.be/testVideo02?si=abc') == 'testVideo02'
     assert vb.extract_video_id('https://www.youtube.com/playlist?list=PL123456') is None
     assert vb.is_playlist_url('https://www.youtube.com/playlist?list=PL123456') is True
     assert vb.is_playlist_url('https://www.youtube.com/@example/streams') is True
-    assert vb.is_playlist_url('https://youtube.com/live/qjjfRLNn6Y8') is False
+    assert vb.is_playlist_url('https://youtube.com/live/testVideo01') is False
 
     # 2. own_streams.csv 解析（含去重、UTF-8 BOM）
     csv_path = os.path.join(TMP, 'own_streams.csv')
     with open(csv_path, 'w', encoding='utf-8-sig', newline='') as f:
         w = csv.writer(f)
         w.writerow(['標題', '網址', '影片ID', '日期', '備註'])
-        w.writerow(['直播1', 'https://www.youtube.com/live/kLoCrdoe6Ps', 'kLoCrdoe6Ps', '2026-11-29', ''])
-        w.writerow(['直播2', 'https://www.youtube.com/watch?v=y8dA4YsBqLI', '', '2026-11-30', ''])
-        w.writerow(['重複', 'https://youtu.be/kLoCrdoe6Ps', 'kLoCrdoe6Ps', '2026-11-29', ''])
+        w.writerow(['直播1', 'https://www.youtube.com/live/testVideo02', 'testVideo02', '2026-11-29', ''])
+        w.writerow(['直播2', 'https://www.youtube.com/watch?v=testVideo03', '', '2026-11-30', ''])
+        w.writerow(['重複', 'https://youtu.be/testVideo02', 'testVideo02', '2026-11-29', ''])
     entries = vb.load_csv_entries(csv_path)
-    assert [e['id'] for e in entries] == ['kLoCrdoe6Ps', 'y8dA4YsBqLI'], entries
+    assert [e['id'] for e in entries] == ['testVideo02', 'testVideo03'], entries
     assert entries[0]['date'] == '2026-11-29'
 
     # 3. 輸出解析（正常行 + 場次資料夾備援）
     sample_lines = [
-        'BBO 讀影片 v2.0.17：qjjfRLNn6Y8.mp4（own）\n',
+        'BBO 讀影片 v2.0.17：testVideo01.mp4（own）\n',
         '[紀錄] 共 805 球、TAB 12 次、900 個檔、50.0 MB\n',
         '[影片] 資料庫：4 場放進 C:\\tmp\\bbo.sqlite；投手卡接上 27/43 張、玩家接上 5/8 位\n',
         '[影片] 完成：C:\\tmp\\bbo_20261206_210000\n',
@@ -76,10 +76,10 @@ try:
         return 1, ['[影片] 模擬錯誤\n'], 10.0
 
     # 4a. 正常 1920x1080 影片：跑一次成功，留著影片
-    mp4_ok = touch_video('qjjfRLNn6Y8')
+    mp4_ok = touch_video('testVideo01')
     done = vb.load_done_map(log_path, '2.0.17')
     r1 = vb.process_one(
-        {'id': 'qjjfRLNn6Y8', 'url': 'https://youtube.com/live/qjjfRLNn6Y8', 'date': '', 'live_status': ''},
+        {'id': 'testVideo01', 'url': 'https://youtube.com/live/testVideo01', 'date': '', 'live_status': ''},
         video_dir=vdir, log_path=log_path, version='2.0.17', done_map=done,
         delete_video=False, yt_dlp_cmd=['yt-dlp'], ffprobe_cmd='ffprobe',
         probe_fn=lambda p, c: (1920, 1080, 10869.0, 'h264'),
@@ -92,7 +92,7 @@ try:
     # 4b. 同影片同版本再跑一次：直接跳過、不重跑、不重複寫 log
     done = vb.load_done_map(log_path, '2.0.17')
     r2 = vb.process_one(
-        {'id': 'qjjfRLNn6Y8', 'url': 'https://youtube.com/live/qjjfRLNn6Y8', 'date': '', 'live_status': ''},
+        {'id': 'testVideo01', 'url': 'https://youtube.com/live/testVideo01', 'date': '', 'live_status': ''},
         video_dir=vdir, log_path=log_path, version='2.0.17', done_map=done,
         yt_dlp_cmd=['yt-dlp'], ffprobe_cmd='ffprobe',
         probe_fn=lambda p, c: (1920, 1080, 10869.0, 'h264'),
@@ -104,7 +104,7 @@ try:
     # 4c. 升版後（2.0.18）同一支會再跑，且加 --delete-video 成功後會刪掉 .mp4
     done_new = vb.load_done_map(log_path, '2.0.18')
     r3 = vb.process_one(
-        {'id': 'qjjfRLNn6Y8', 'url': 'https://youtube.com/live/qjjfRLNn6Y8', 'date': '', 'live_status': ''},
+        {'id': 'testVideo01', 'url': 'https://youtube.com/live/testVideo01', 'date': '', 'live_status': ''},
         video_dir=vdir, log_path=log_path, version='2.0.18', done_map=done_new,
         delete_video=True, yt_dlp_cmd=['yt-dlp'], ffprobe_cmd='ffprobe',
         probe_fn=lambda p, c: (1920, 1080, 10869.0, 'h264'),
@@ -112,7 +112,7 @@ try:
     )
     assert r3 == 'done', r3
     assert not os.path.isfile(mp4_ok)  # --delete-video 已刪
-    assert os.path.isfile(os.path.join(vdir, 'qjjfRLNn6Y8.info.json'))  # info.json 保留
+    assert os.path.isfile(os.path.join(vdir, 'testVideo01.info.json'))  # info.json 保留
     assert len(calls) == 2
 
     # 4d. 不是 1920x1080（例如 1280x720）→ 記「跳過：解析度」，不跑 video_run.py
@@ -158,7 +158,7 @@ try:
         rows = list(csv.DictReader(f))
     assert list(rows[0].keys()) == vb.FIELDS, list(rows[0].keys())
     assert len(rows) == 5, len(rows)
-    assert rows[0]['影片 ID'] == 'qjjfRLNn6Y8'
+    assert rows[0]['影片 ID'] == 'testVideo01'
     assert rows[0]['直播日期'] == '2026-12-06'
     assert rows[0]['長度'] == '3:01:09'
     assert rows[0]['狀態'] == '完成'
