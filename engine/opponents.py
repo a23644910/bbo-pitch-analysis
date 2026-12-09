@@ -216,6 +216,18 @@ def box_profile(rows):
     return out
 
 
+def eye_profile(rows):
+    """一個打者的選球（揮棒偵測 P3-1）：沒打出去的球裡，好球帶外（明顯的）揮了幾 %＝追打、好球帶內沒揮幾 %＝看著進。
+    打出去的球不算（落點不準）。回傳 {'chase', 'chase_n', 'take', 'take_n'}（% 或 None）"""
+    from report import CHASE_MARGIN, outside
+    ch = [r for r in rows if r.get('result') in ('STRIKE', 'BALL') and r.get('swing') in ('0', '1')
+          and outside(r, CHASE_MARGIN)]
+    tk = [r for r in rows if r.get('result') in ('STRIKE', 'BALL') and r.get('swing') in ('0', '1')
+          and outside(r) is False]
+    pct = lambda rs, v: round(sum(1 for r in rs if r['swing'] == v) * 100 / len(rs)) if rs else None
+    return {'chase': pct(ch, '1'), 'chase_n': len(ch), 'take': pct(tk, '0'), 'take_n': len(tk)}
+
+
 def profile(rows, card_info=None):
     """一個對手（他投的每一球；這場的球 game='now'）→ 摘要：以前遇過幾場、幾球（直播幾球）、上次哪天，
     常用的卡（含這場）、招牌球、第一球、兩好球後（球種比例＋好球帶內／外）。card_info(card) → {'bar': 圖網址, …}"""

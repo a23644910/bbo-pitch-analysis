@@ -211,3 +211,54 @@ class BoxVote:
         colors = [x['color'] for x in g if x['color']]
         return {'rect': rect, 'frames': len(g), 'n': max(x['n'] for x in g),
                 'color': max(set(colors), key=colors.count) if colors else None}
+
+
+# ---------------------------------------------------------------
+# 揮棒（P3-1）：打者那一側的畫面，藍圈出現後 0～1 秒每 0.1 秒一張，相鄰兩張差多少。
+# 揮棒（含揮空）是整個人轉過去、棒子掃到前面，連續兩張差很大；看著進只有待機的小晃動、火焰特效。
+# 12/9 兩部直播 80 球看圖標答案（好球 60：揮 22、沒揮 38；壞球 20）：最大的兩個差加起來
+#   沒揮 ≤35.0、揮 ≥37.3 → ≥38 算揮、≤33 算沒揮、中間不確定（80 球 0 錯、不確定 2～5 球）。
+#   換一部直播看門檻也一樣（11/30 深夜：沒揮 ≤35、揮 ≥38.7；12/8：沒揮 ≤31、揮 ≥37.3）。
+# 打出去的球（CONTACT）一定有揮。
+# ---------------------------------------------------------------
+SWING_REGION = {'R': (480, 380, 880, 1007), 'L': (1040, 380, 1440, 1007)}   # 1920 基準：右打站左邊、左打站右邊
+SWING_FROM, SWING_TO, SWING_STEP = 0.0, 1.0, 0.1
+SWING_YES, SWING_NO = 38.0, 33.0
+
+
+def swing_patch(frame, hand):
+    """打者那一側 → 小張模糊灰階（0.75 倍模糊 σ2 再縮 1/4，跟標答案時一樣）"""
+    if hand not in SWING_REGION:
+        return None
+    h, w = frame.shape[:2]
+    s = w / 1920.0
+    x0, y0, x1, y1 = [int(round(v * s)) for v in SWING_REGION[hand]]
+    crop = frame[y0:min(y1, h), x0:min(x1, w)]
+    if crop.size == 0:
+        return None
+    f = WORK / s
+    g = cv2.cvtColor(cv2.resize(crop, None, fx=f, fy=f, interpolation=cv2.INTER_AREA if f < 1 else cv2.INTER_LINEAR),
+                     cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g = cv2.GaussianBlur(g, (0, 0), 2)
+    return cv2.resize(g, (75, 118), interpolation=cv2.INTER_LINEAR)
+
+
+class SwingTrack:
+    """一球：每 0.1 秒一張 swing_patch → 揮了沒（'1'／'0'／'' 不確定）和分數"""
+
+    def __init__(self):
+        self.pts = []
+
+    def add(self, t, patch):
+        if patch is not None:
+            self.pts.append((t, patch))
+
+    def result(self):
+        d = []
+        for (t1, a), (t2, b) in zip(self.pts, self.pts[1:]):
+            if 0.05 <= t2 - t1 <= 0.16 and a.shape == b.shape:
+                d.append(float(np.mean(np.abs(b - a))))
+        if len(d) < 4:
+            return '', None
+        sc = round(sum(sorted(d)[-2:]), 1)
+        return ('1' if sc >= SWING_YES else '0' if sc <= SWING_NO else ''), sc

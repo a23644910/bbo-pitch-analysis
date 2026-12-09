@@ -121,9 +121,16 @@ bp = opponents.box_profile([{'box_cu': '0.60', 'box_cv': '0.40', 'box_color': 'w
 assert bp['n'] == 4 and bp['grid'][0][2] == 3 and bp['grid'][2][0] == 1, bp
 assert bp['top'][0] == ['右上', 75] and bp['small'] == 1 and bp['avoid'] == '左下', bp
 assert opponents.box_profile([{'box_cu': '0.5', 'box_cv': '0.4'}])['avoid'] == '左下'      # 框在正上 → 投下面的角
+ep = opponents.eye_profile([
+    {'result': 'STRIKE', 'swing': '1', 'zone_u': '1.4', 'zone_v': '0.5', 'loc_source': 'mark'},     # 好球帶外揮了
+    {'result': 'BALL', 'swing': '0', 'zone_u': '1.4', 'zone_v': '0.5', 'loc_source': 'mark'},       # 好球帶外沒揮
+    {'result': 'STRIKE', 'swing': '0', 'zone_u': '0.5', 'zone_v': '0.5', 'loc_source': 'mark'},     # 好球帶內看著進
+    {'result': 'CONTACT', 'swing': '1', 'zone_u': '0.5', 'zone_v': '0.5', 'loc_source': 'ring'}])   # 打出去的不算
+assert ep == {'chase': 50, 'chase_n': 2, 'take': 100, 'take_n': 1}, ep
 hud.update(dict(sb, batting='away'), 'P0005', {'me_side': 'home', 'home': [], 'away': []}, 'U0001', 'R', ['U0007'], 'U0007')
 d2 = json.loads(hud._payload())
 assert d2['batter']['id'] == 'U0007' and d2['batter']['box']['n'] == 0 and d2['opps'][0]['box']['n'] == 0, d2['batter']
+assert d2['batter']['eye']['chase'] is None, d2['batter']['eye']
 
 # 比賽結束後重新接編號（bbo_collector 收尾會做）：下次開 HUD 不用再當下比
 assert opponents.relink() == 2

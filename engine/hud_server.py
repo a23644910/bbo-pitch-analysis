@@ -320,7 +320,9 @@ class HudServer:
         b = self.last_batter
         if b:   # 你們守備時正在打的對手：他的框（P3-4 打者頁）
             self._attach('U', b)
-            out['batter'] = {'id': b, 'img': f'/pimg/{b}.png' if b[:1] in ('S', 'U') else '', 'box': self._box(b, rows)}
+            mine = self.hist_bat.get(b, []) + [r for r in rows if r.get('batter_player') == b and r.get('pitcher_side') in ('me', 'mate')]
+            out['batter'] = {'id': b, 'img': f'/pimg/{b}.png' if b[:1] in ('S', 'U') else '', 'box': self._box(b, rows),
+                             'eye': opponents.eye_profile(mine)}
         try:   # 預測下一球（P4）：這張卡在這個球數群會丟什麼、好球帶內的機率
             for r in rows[self.pred_n:]:
                 self.pred.add(r)

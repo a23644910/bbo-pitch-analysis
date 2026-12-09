@@ -196,7 +196,7 @@ class PitchTracker:
               'loc_x', 'loc_y', 'zone_u', 'zone_v', 'cell', 'loc_source', 'tab_screen',
               'pitcher_id', 'pitcher_src', 'mode', 'pitcher_slot', 'pitcher_player', 'batter_slot', 'batter_player',
               'batter_hand', 'track_n', 'game_no',
-              'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand']
+              'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score']
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -235,7 +235,8 @@ class PitchTracker:
                        'game_no': self.game_no, 'track': [], 'hands': [],
                        'diag': self.idx < DIAG_PITCHES and self.save_images and not self.heavy and not self.lossy,
                        'diag_n': 0,   # 研究用的投球過程圖：影片本身就有，不存
-                       'zone': None, 'zone_hand': None, 'zone_tries': 0, 'boxv': batbox.BoxVote(), 'box_next': BOX_FROM}
+                       'zone': None, 'zone_hand': None, 'zone_tries': 0, 'boxv': batbox.BoxVote(), 'box_next': BOX_FROM,
+                       'sw': batbox.SwingTrack(), 'sw_next': batbox.SWING_FROM}
         # 好球帶白框的位置 → 打者左右打（左打整個往右 30 像素；比看頭盔準）。◎ 出現前最後一張先試
         # ◎ 出現前的畫面：打者還在打擊區站好 → 判斷左右打；前幾球存下來研究
         for t, fr in (pre or []):
@@ -288,6 +289,14 @@ class PitchTracker:
             a['box_next'] = dt + BOX_STEP
             try:
                 a['boxv'].add(batbox.find_box(frame))
+            except Exception:
+                pass
+        # 揮棒（P3-1）：打者那一側每 0.1 秒一張小圖，收尾看相鄰兩張差多少
+        hand = a['zone_hand'] or (max(('R', 'L'), key=a['hands'].count) if a['hands'] else None)
+        if hand and batbox.SWING_FROM <= dt <= batbox.SWING_TO + 0.02 and dt >= a['sw_next']:
+            a['sw_next'] = dt + batbox.SWING_STEP - 0.01
+            try:
+                a['sw'].add(dt, batbox.swing_patch(frame, hand))
             except Exception:
                 pass
         need = a['card'] is None or a['card']['pitch'] is None or a['card']['speed'] is None
@@ -413,6 +422,11 @@ class PitchTracker:
             # 好球帶跟著左右打（白框）；不知道左右打才用舊的固定框
             cell, u, v = cell_of(*loc, hand=row.get('batter_hand') or None)
             row.update(loc_x=f'{loc[0]:.0f}', loc_y=f'{loc[1]:.0f}', zone_u=f'{u:.2f}', zone_v=f'{v:.2f}', cell=cell)
+        if row['result'] == 'CONTACT':
+            row['swing'] = '1'                       # 打出去一定有揮
+        else:
+            row['swing'], sc = a['sw'].result()
+            row['swing_score'] = '' if sc is None else sc
         bx = a['boxv'].result()
         if bx:
             u1, v1, u2, v2 = batbox.relative(bx['rect'], a.get('zone_hand') or row['batter_hand'] or 'R', a.get('zone'))

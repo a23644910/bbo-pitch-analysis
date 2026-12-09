@@ -119,7 +119,34 @@ with open(os.path.join(gd, 'pitches.csv'), encoding='utf-8-sig') as f:
 assert r1['batter_hand'] == 'R' and r1['zone_hand'] == 'R' and r2['batter_hand'] == 'L', (r1, r2)   # 頭盔說 L、白框是 R → 用白框
 assert abs(float(r1['box_cu']) - 0.6) < 0.04 and abs(float(r1['box_cv']) - 0.4) < 0.04 and r1['box_color'] == 'white', r1
 assert r2['box_cu'] == '' and os.path.exists(os.path.join(gd, 'pitches.pre_box.csv'))
-print(f"打擊框測試通過：左右打、四角／三角、黃框、1360／3360 畫面、投票、補直播（框中心 {r1['box_cu']}, {r1['box_cv']}）")
+assert r1['swing'] == '1' and r2['swing'] == '0', (r1['swing'], r2['swing'], r2['swing_score'])   # 打出去＝有揮；沒動＝沒揮
+
+# 揮棒：打者那一側連續兩張大變化（棒子掃過去）→ 揮；只有小晃動 → 沒揮
+def batter_frames(hand, swing):
+    out = []
+    x0, y0, x1, y1 = B.SWING_REGION[hand]
+    for k in range(11):
+        f = canvas(hand)
+        dx = 12 if k % 2 else 0                                      # 待機的小晃動
+        cv2.rectangle(f, (x0 + 60 + dx, y0 + 80), (x0 + 160 + dx, y0 + 500), (200, 200, 230), -1)   # 站著的打者
+        if swing and k == 4:                                         # 揮到一半：身體開始轉
+            cv2.rectangle(f, (x0 + 40, y0 + 60), (x0 + 260, y0 + 560), (20, 20, 20), -1)
+        if swing and k >= 5:                                         # 棒子掃到前面、身體轉過去
+            cv2.rectangle(f, (x0 + 200, y0 + 60), (x1 - 10, y0 + 560), (20, 20, 20), -1)
+        out.append(f)
+    return out
+for hand in ('R', 'L'):
+    for sw in (False, True):
+        st = B.SwingTrack()
+        for k, f in enumerate(batter_frames(hand, sw)):
+            st.add(k * 0.1, B.swing_patch(f, hand))
+        res, sc = st.result()
+        assert res == ('1' if sw else '0'), (hand, sw, res, sc)
+        st2 = B.SwingTrack()                                         # 3360×1890（Windows 放大）一樣
+        for k, f in enumerate(batter_frames(hand, sw)):
+            st2.add(k * 0.1, B.swing_patch(cv2.resize(f, (3360, 1890)), hand))
+        assert st2.result()[0] == res, (hand, sw, st2.result())
+print(f"打擊框測試通過：左右打、四角／三角、黃框、1360／3360 畫面、投票、揮棒、補直播（框中心 {r1['box_cu']}, {r1['box_cv']}）")
 
 # 好球帶跟著左右打（report.zone_uv／outside）：右打右邊一點點的壞球、左打算好球帶內
 import report as R  # noqa: E402

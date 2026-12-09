@@ -188,10 +188,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 .bhead img{height:24px;border-radius:3px;max-width:60%}
 </style>
 <section class="page" id="p-bat" aria-label="打者">
-  <div class="bhead"><img id="bat-img" alt="" hidden onerror="this.style.visibility='hidden'"><h2 id="bat-h" style="margin:0">打者的框（你們投球時看）</h2></div>
+  <div class="bhead"><img id="bat-img" alt="" hidden onerror="this.style.visibility='hidden'"><h2 id="bat-h" style="margin:0">你們投球：打者的框</h2></div>
   <p class="big" id="bat-top" style="margin-top:6px"></p>
   <div class="bwrap"><div class="b3" id="b3"></div></div>
-  <p class="zin" id="bat-avoid" hidden></p>
+  <p class="zin" id="bat-avoid" hidden style="margin:6px 0 4px"></p>
+  <p class="oneline" id="bat-eye" style="font-size:15px;font-weight:700"></p>
   <p class="muted oneline" id="bat-note"></p>
 </section>
 </main>
@@ -349,12 +350,16 @@ function renderBat(){
   $('b3').innerHTML=g.flat().map(k=>`<div class="num" style="background:rgba(var(--hot),${(k?(.2+.75*k/mx):.08).toFixed(2)})">${k||''}</div>`).join('');
   const av=$('bat-avoid');
   if(n>=3&&bx.avoid){ av.hidden=false; av.className='zin high'; av.innerHTML=`投 <b>${esc(bx.avoid)}</b>｜離他框的中心最遠`; } else av.hidden=true;
-  $('bat-note').textContent=n?`打出去 ${n} 次看到的框${bx.small?`（縮框 ${bx.small} 次）`:''}｜沒打到的球看不到框`:'只有球被打出去時看得到框（以前的直播要先補框）';
+  const ey=B&&B.eye, eparts=[];
+  if(ey&&ey.chase_n>=3) eparts.push(`好球帶外追打 ${ey.chase}%`);
+  if(ey&&ey.take_n>=3) eparts.push(`好球帶內不揮 ${ey.take}%`);
+  $('bat-eye').textContent=eparts.join('｜');
+  $('bat-note').textContent=(n?`打出去 ${n} 次看到的框${bx.small?`（縮框 ${bx.small} 次）`:''}`:'只有球被打出去時看得到框')+(ey&&(ey.chase_n||ey.take_n)?`｜選球看 ${ey.chase_n+ey.take_n} 球`:'');
   const w=$('b3').parentElement, sz=Math.max(120,Math.floor(Math.min(w.clientWidth,w.clientHeight))); $('b3').style.width=$('b3').style.height=sz+'px';
 }
 let refitT=0; // 圖或字型晚一點才載入完：排版會變高，重畫一次再拿掉放不下的
 window.refitOpp=()=>{ cancelAnimationFrame(refitT); refitT=requestAnimationFrame(()=>{ const pg=$('p-opp'); if(pg.scrollHeight>pg.clientHeight+1) renderOpp(); }); };
-if(document.fonts&&document.fonts.ready) document.fonts.ready.then(()=>{ renderMix(); renderEye(); renderGame(); renderOpp(); });
+if(document.fonts&&document.fonts.ready) document.fonts.ready.then(()=>{ renderMix(); renderEye(); renderGame(); renderOpp(); renderBat(); });
 function render(){ renderScope(); renderTop(); renderLoc(); renderMix(); renderEye(); renderGame(); renderOpp(); renderBat(); }
 
 $('tabs').innerHTML=PAGES.map(([id,t],i)=>`<button data-i="${i}" aria-current="${i===0}">${t}</button>`).join('');

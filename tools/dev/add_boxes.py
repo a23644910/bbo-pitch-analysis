@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
-"""讀過的直播補上打擊框（P3-2）和白框左右打：不用整部重跑，只跳到每一球的時間看幾格。
+"""讀過的直播補上打擊框（P3-2）、揮棒（P3-1）和白框左右打：不用整部重跑，只跳到每一球的時間看幾格。
 
     python tools/dev/add_boxes.py 場次資料夾 [場次資料夾…] [--video 影片檔] [--no-store]
 
 - 場次資料夾＝讀影片的結果（data\\video\\captures\\bbo_…），要有 meta.json（影片在哪、影片第 0 秒的時間）和 pitches.csv。
 - 每一球：藍圈出現前 0.3 秒那格看好球帶白框（左右打）；被打出去的球（CONTACT）再看藍圈後 0.2～1.0 秒，
-  每 0.09 秒找一次打者框的四個角（batbox.find_box），投票留最多格一致的框。
+  每 0.09 秒找一次打者框的四個角（batbox.find_box），投票留最多格一致的框；好球、壞球看藍圈後 0～1 秒打者那一側
+  每 0.1 秒一張，判斷有沒有揮棒（batbox.SwingTrack）。
 - 寫回 pitches.csv（原本的先備份成 pitches.pre_box.csv，已經有備份就不再備份）：box_cu、box_cv、box_w、box_h（相對好球帶白框）、
-  box_color、box_frames、zone_hand；batter_hand 改用白框看到的。之後放進 SQLite（store.import_game）、重新接編號。
+  box_color、box_frames、zone_hand、swing（1 揮／0 沒揮／空白不確定）、swing_score；batter_hand 改用白框看到的。之後放進 SQLite（store.import_game）、重新接編號。
 """
 import argparse
 import csv
@@ -22,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, 'engine'))
 import batbox  # noqa: E402
 
-NEW = ['box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand']
+NEW = ['box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score']
 BOX_FROM, BOX_TO, BOX_STEP = 0.2, 1.0, 0.09
 
 
@@ -70,7 +71,7 @@ def add_boxes(game_dir, video=None, log=print):
             return fr[y1:y2, x1:x2]
         return fr
 
-    n_zone = n_box = n_contact = 0
+    n_zone = n_box = n_contact = n_swing = 0
     for i, r in enumerate(rows, 1):
         if not r.get('unix_time'):
             continue
@@ -83,7 +84,17 @@ def add_boxes(game_dir, video=None, log=print):
         if hand:
             r['zone_hand'] = r['batter_hand'] = hand
             n_zone += 1
+        if r.get('result') in ('STRIKE', 'BALL') and (hand or r.get('batter_hand')) in batbox.SWING_REGION:
+            st, nxt = batbox.SwingTrack(), t0 + batbox.SWING_FROM
+            for t, fr in _frames(cap, t0 + batbox.SWING_FROM, t0 + batbox.SWING_TO, fps):
+                if t >= nxt - 0.004:
+                    nxt = t + batbox.SWING_STEP - 0.004
+                    st.add(t - t0, batbox.swing_patch(game(fr), hand or r.get('batter_hand')))
+            sw, sc = st.result()
+            r['swing'], r['swing_score'] = sw, '' if sc is None else sc
+            n_swing += sw != ''
         if r.get('result') == 'CONTACT':
+            r['swing'] = '1'
             n_contact += 1
             vote, nxt = batbox.BoxVote(), t0 + BOX_FROM
             for t, fr in _frames(cap, t0 + BOX_FROM, t0 + BOX_TO, fps):
@@ -106,7 +117,8 @@ def add_boxes(game_dir, video=None, log=print):
         w = csv.DictWriter(f, fieldnames=fields, extrasaction='ignore')
         w.writeheader()
         w.writerows(rows)
-    log(f'{os.path.basename(game_dir)}：{len(rows)} 球，白框看到 {n_zone} 球；打出去 {n_contact} 球，看到框 {n_box} 球')
+    log(f'{os.path.basename(game_dir)}：{len(rows)} 球，白框看到 {n_zone} 球；打出去 {n_contact} 球，看到框 {n_box} 球；'
+        f'好壞球判斷得出有沒有揮 {n_swing} 球')
     return len(rows), n_zone, n_contact, n_box
 
 
