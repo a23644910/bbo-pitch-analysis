@@ -87,6 +87,28 @@ check('每一場分開算', set(res['games']) == {'g1'})
 r = row(200, 'g1', 0.1, 0.1, my=(0, 0), side='me')
 check('守備時的不算', G.compare(rows + [r], only={'g1'})['all']['n'] == 7)
 
+# 手機 HUD 的建議放框（Suggester）：每一球都要跟賽後比的「程式猜」一樣
+import random  # noqa: E402
+rng = random.Random(7)
+mix = []
+for i in range(300):
+    mix.append(row(1000 + i, 'g2', rng.uniform(-.3, 1.3), rng.uniform(-.3, 1.3), card=rng.choice(['P0001', 'P0002']),
+                   my=(rng.randint(0, 2), rng.randint(0, 2)), res=rng.choice(['STRIKE', 'BALL']),
+                   hand=rng.choice('RL'), b=rng.randint(0, 3), s=rng.randint(0, 2)))
+det = G.compare(mix)['pitches']
+S = G.Suggester()
+diff = 0
+for r, d in zip(mix, det):
+    sg = S.suggest([r['card']], r['balls'], r['strikes'], r['zone_hand'])
+    diff += (sg['name'] if sg else '正中') != d['prog']
+    S.add(r)
+check('建議放框＝程式猜（300 球）', diff == 0 and len(det) == 300, f'不一樣 {diff}')
+S = G.Suggester([row(2000 + i, 'g3', 0.1, 0.1, b=0, s=0) for i in range(6)])     # 右打者都投畫面左上（靠近打者那邊）
+sr, sl = S.suggest(['P0001'], 0, 0, 'R'), S.suggest(['P0001'], 0, 0, 'L')
+check('建議放框：左打翻回畫面上的格子', (sr['col'], sr['row'], sr['name'], sr['pct'], sr['n']) == (0, 0, '左上', 100, 6)
+      and (sl['col'], sl['row'], sl['name']) == (2, 0, '右上'), f'{sr} {sl}')
+check('建議放框：沒資料', G.Suggester().suggest(['P0001'], 0, 0, 'R') is None)
+
 print()
 if fails:
     print(f'失敗 {len(fails)} 項：' + '、'.join(fails))

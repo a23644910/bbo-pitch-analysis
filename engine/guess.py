@@ -93,6 +93,47 @@ def _best(pts, base):
     return max(CENTERS, key=score)
 
 
+class Suggester:
+    """手機 HUD 的「建議放框」（v2.0.36）：跟賽後比的「程式猜」同一個算法（_best），一球一球加進來。
+    學的時候左打翻過來跟右打一起算，suggest() 再翻回畫面上的格子，HUD 拿去畫淡藍框。"""
+
+    def __init__(self, rows=()):
+        self.hist = defaultdict(list)
+        for r in rows:
+            self.add(r)
+
+    def add(self, r):
+        import predict
+        if r.get('pitcher_side') not in ('opp', '', None):
+            return
+        g = predict.group(r.get('balls'), r.get('strikes'))
+        c = predict._card(r)
+        p = _uv(r)
+        if not g or not c or p is None:
+            return
+        pi = _io(p, _hand(r))
+        self.hist[(c, g)].append(pi)
+        self.hist[('g', g)].append(pi)
+
+    def suggest(self, cards, balls, strikes, hand=None):
+        """cards：這張卡＋直播裡接上的編號＋同選手的卡。回傳
+        {'col', 'row'（畫面左→右、上→下 0～2）, 'u', 'v'（框中心，相對好球帶）, 'name'（畫面上九格的名字）,
+         'pct'（這張卡這個球數群最常來這格幾 %）, 'n'（這張卡這個球數群幾球）}；沒資料回傳 None"""
+        import predict
+        g = predict.group(balls, strikes)
+        if not g:
+            return None
+        pts = [x for k in dict.fromkeys(c for c in cards if c) for x in self.hist.get((k, g), [])]
+        base = self.hist.get(('g', g), [])
+        if not pts and not base:
+            return None
+        cell = _best(pts, base)
+        u, v = _io(cell, hand if hand in ('R', 'L') else 'R')
+        hit = sum(1 for x in pts if _cell(x) == cell)
+        return {'col': GRID.index(u), 'row': GRID.index(v), 'u': u, 'v': v, 'name': where((u, v)),
+                'pct': round(hit * 100 / len(pts)) if pts else None, 'n': len(pts)}
+
+
 def me_ids(rows):
     """你是哪個（些）打者編號：出手前看得到框的打者（只有你自己的看得到）；
     舊資料再加上「有框、沒打出去」的打者（隊友的框只有打出去時看得到）"""

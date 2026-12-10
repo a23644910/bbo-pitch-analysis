@@ -15,6 +15,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import guess
 import opponents
 import paths
 import predict
@@ -104,6 +105,7 @@ class HudServer:
         self.opps = ([], None)            # 這場對面的玩家（[編號…], 第幾場）
         self.pred = predict.Predictor()   # 預測下一球（P4）：以前的球＋這次記到的
         self.pred_n = 0                   # 這次記到的球已經放進預測的有幾球
+        self.sug = guess.Suggester()      # 建議放框（跟賽後比的「程式猜」同一個算法）
         self.alias = {}                   # 比賽當下的投手卡 → 直播裡接上的編號（預測要一起算）
         self.alias_pl = {}                # 比賽當下的玩家 → 直播裡接上的編號（預測球種看「這個人用這張卡」）
         self.fam_tried = set()            # 已經找過同選手的卡的投手卡
@@ -179,6 +181,10 @@ class HudServer:
             self.pred = predict.Predictor(predict.sort_rows(rows), family=family)
         except Exception as e:
             print(f'[手機] 預測下一球沒辦法用：{e}')
+        try:
+            self.sug = guess.Suggester(predict.sort_rows(rows))
+        except Exception as e:
+            print(f'[手機] 建議放框沒辦法用：{e}')
         nv = sum(1 for r in rows if str(r.get('source', '')).startswith('video'))
         if nv:
             print(f'[手機] 以前的球 {len(rows)} 球（含自己直播 {nv} 球），{time.time() - t0:.1f} 秒')
@@ -336,6 +342,7 @@ class HudServer:
         try:   # 預測下一球（P4）：這張卡在這個球數群會丟什麼、好球帶內的機率
             for r in rows[self.pred_n:]:
                 self.pred.add(r)
+                self.sug.add(r)
             self.pred_n = len(rows)
             if pid and pid not in self.fam_tried:      # 這次第一次出現的卡：當下找同一個選手的卡（一張約 0.3 秒，只做一次）
                 self.fam_tried.add(pid)
@@ -353,6 +360,13 @@ class HudServer:
                                                 [player] + self.alias_pl.get(player, []) if player else [])
         except Exception as e:
             print(f'[手機] 預測下一球失敗：{e}')
+        try:   # 建議放框：這張卡（＋同選手的卡）在這個球數群最常來的那一格
+            if pid and sb.get('balls') is not None and sb.get('strikes') is not None:
+                cards = [pid] + self.alias.get(pid, [])
+                cards += [d for c in cards for d in self.pred.family.get(c, ())]
+                out['box'] = self.sug.suggest(cards, sb.get('balls'), sb.get('strikes'), live.get('hand'))
+        except Exception as e:
+            print(f'[手機] 建議放框失敗：{e}')
         data = json.dumps(out, ensure_ascii=False, default=_plain).encode('utf-8')
         self.cache = (v, data)
         return data

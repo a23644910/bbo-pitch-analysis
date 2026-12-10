@@ -15,7 +15,7 @@
 :root{color-scheme:light dark;
 --bg:light-dark(#e9edf4,#0b1220);--panel:light-dark(#ffffff,#15203a);--line:light-dark(#d5dbe6,#24314f);
 --ink:light-dark(#0f1a2e,#eef2fa);--dim:light-dark(#5b6478,#8d98b3);--hot:61,139,255;
---s:#f5c400;--b:#2fc26a;--o:#ff4d4d;--warn:light-dark(#d62f2f,#ff6b6b);--keep:light-dark(#1f9d55,#4ade80)}
+--s:#f5c400;--b:#2fc26a;--o:#ff4d4d;--box:light-dark(#0284c7,#7dd3fc);--warn:light-dark(#d62f2f,#ff6b6b);--keep:light-dark(#1f9d55,#4ade80)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
@@ -38,8 +38,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 .lost{display:none;background:var(--warn);color:#fff;text-align:center;font-weight:700;font-size:14px;padding:4px}
 .lostmode .lost{display:block}
 .r2{display:flex;align-items:center;gap:10px;margin-top:6px}
-.lights{display:flex;gap:16px}
-.hand{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:999px;font:700 13px "Noto Sans TC",sans-serif;padding:4px 10px;min-height:30px;cursor:pointer;white-space:nowrap}
+.lights{display:flex;gap:14px;flex:none}
+.hand{flex:none;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:999px;font:700 13px "Noto Sans TC",sans-serif;padding:4px 10px;min-height:30px;cursor:pointer;white-space:nowrap}
 .hand[aria-pressed=true]{background:rgb(var(--hot));border-color:rgb(var(--hot));color:#fff}
 .plw{margin-left:auto;display:flex;align-items:center;gap:6px;max-width:52%}
 .plw small{font-size:12px;color:var(--dim);white-space:nowrap}
@@ -51,8 +51,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 .scope button[aria-pressed=true]{background:rgb(var(--hot));border-color:rgb(var(--hot));color:#fff}
 .scope button[aria-pressed=true] small{color:#fff}
 .scope button:disabled{opacity:.35}
-.lt{display:flex;align-items:center;gap:5px;font-weight:900;font-size:16px}
-.lt b{width:16px;height:16px;border-radius:50%;background:var(--line)}
+.lt{display:flex;align-items:center;gap:5px;font-weight:900;font-size:16px;flex:none}
+.lt b{flex:none;width:16px;height:16px;border-radius:50%;background:var(--line)}
 .lt.S b.on{background:var(--s)}.lt.B b.on{background:var(--b)}.lt.O b.on{background:var(--o)}
 .tabs{display:flex;gap:4px;padding:6px 10px 0}
 .tabs button{flex:1;min-height:40px;border:0;border-bottom:3px solid transparent;background:none;color:var(--dim);font:700 15px "Noto Sans TC",system-ui,sans-serif;cursor:pointer}
@@ -82,6 +82,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 .page h2{margin:0 0 4px;font-size:15px;color:var(--dim);font-weight:700}
 .big{font-size:26px;font-weight:900;margin:0 0 12px;line-height:1.2}
 .big .num{font-size:32px}
+#loc-top{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}   /* 一定一行：球種名字長短不會讓下面的熱區跳動 */
 .muted{color:var(--dim);font-size:13px}
 .oneline{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;margin:6px 0 0}
 </style>
@@ -97,6 +98,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 .zin b{font-size:20px}
 .zin.low{border-color:var(--warn);color:var(--warn)}
 .zin.high{border-color:var(--keep);color:var(--keep)}
+.btip{margin:0 0 4px;font-size:16px;font-weight:700;border-radius:8px;padding:4px 10px;flex:none;border:2px solid var(--box);display:flex;align-items:baseline;gap:8px;white-space:nowrap;overflow:hidden}
+.btip>b{font-size:20px;color:var(--box)}
+.btip .bp{margin-left:auto;font-size:14px;color:var(--dim)}
+.btip .bp b{font-size:17px;color:var(--ink)}
+.z5 .mybox{position:absolute;display:block;border:3px solid var(--box);border-radius:6px;background:rgba(255,255,255,.22);box-shadow:inset 0 0 0 1px rgba(255,255,255,.6),0 0 0 1px rgba(0,0,0,.3);pointer-events:none;z-index:2}
 .filt{display:flex;gap:8px;overflow-x:auto;padding:2px 0 4px;scrollbar-width:none;flex:none}
 .filt button{flex:none;min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:700 15px "Noto Sans TC",system-ui,sans-serif;cursor:pointer}
 .filt button[aria-pressed=true]{background:rgb(var(--hot));border-color:rgb(var(--hot));color:#fff}
@@ -105,6 +111,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
   <h2 id="loc-h"></h2>
   <p class="big" id="loc-top"></p>
   <p class="zin" id="loc-zin" hidden></p>
+  <p class="btip" id="loc-box" style="display:none"></p>
   <div class="zwrap"><div class="z5" id="z5"></div></div>
   <div class="filt" id="filt"></div>
   <p class="muted oneline" id="loc-note"></p>
@@ -242,7 +249,7 @@ function renderLoc(){
   $('loc-h').textContent=`${st.balls}-${st.strikes} ${g}${fb?'（樣本少，顯示全部）':''}`;
   // 預測下一球（P4）：球種＝這張卡這個球數群的比例（樣本少往這張卡全部的比例靠）；好球帶內＝所有對手這個球數群，再往這張卡調
   const pr=st.d&&st.d.pred;
-  if(pr&&pr.mix&&pr.mix.length) $('loc-top').innerHTML=`下一球最可能 ${esc(pr.mix[0][0])} <span class="num">${pr.mix[0][1]}%</span>`;
+  if(pr&&pr.mix&&pr.mix.length) $('loc-top').innerHTML=`下一球 ${esc(pr.mix[0][0])} <span class="num">${pr.mix[0][1]}%</span>`;
   else $('loc-top').innerHTML=m.top.length?`最常丟 ${esc(m.top[0][0])} <span class="num">${pct(m.top[0][1],m.n)}%</span>`:'還沒有資料';
   const zi=$('loc-zin');
   if(pr&&pr.zone_in!=null){ const z=pr.zone_in; zi.hidden=false; zi.className='zin'+(z<=35?' low':z>=65?' high':'');
@@ -257,9 +264,12 @@ function renderLoc(){
     grid[r*5+c]++; tot++; }
   const mx=Math.max(1,...grid);
   $('z5').innerHTML=grid.map((n,i)=>{const inner=i%5>0&&i%5<4&&i>4&&i<20;const a=n?(.2+.75*n/mx):(inner?.08:.03);
-    return `<div class="num" style="grid-area:${Math.floor(i/5)+1}/${i%5+1};background:rgba(var(--hot),${a.toFixed(2)})">${n||''}</div>`;}).join('')+'<div class="zone-frame"></div>';
+    return `<div class="num" style="grid-area:${Math.floor(i/5)+1}/${i%5+1};background:rgba(var(--hot),${a.toFixed(2)})">${n||''}</div>`;}).join('')+'<div class="zone-frame"></div><div class="mybox" id="mybox" style="display:none"></div>';
   const out=rs.filter(p=>p.u!=null&&(st.filter==='全部'||p.k===st.filter)&&isOut(p)).length;
-  $('loc-note').textContent=`${tot} 球｜好球帶外 ${pct(out,tot)}%｜粗框是好球帶，外圈是好球帶外`;
+  const B=st.d&&st.d.box, bt=$('loc-box');   // 建議放框（程式猜的那一格；賽後跟你放的比）
+  if(B){ bt.style.display=''; bt.innerHTML=`建議框 <b>${boxName(B.col,B.row)}</b><span class="bp">${B.n>=5&&B.pct!=null?`<b class="num">${B.pct}%</b>`:'樣本少'}</span>`; }
+  else bt.style.display='none';
+  $('loc-note').textContent=`${tot} 球｜好球帶外 ${pct(out,tot)}%｜粗框＝好球帶${B?'、淡藍框＝建議放框':'，外圈是好球帶外'}`;
   fitZone();
 }
 function renderMix(){
@@ -287,7 +297,14 @@ function fitList(el){ // 放不下就從最後一個開始拿掉，整頁不捲�
   while(page.scrollHeight>page.clientHeight+1 && el.children.length>1 && guard--) el.lastElementChild.remove();
 }
 function fitZone(){ const w=$('z5').parentElement; const sz=Math.max(150,Math.floor(Math.min(w.clientWidth,w.clientHeight)));
-  $('z5').style.width=$('z5').style.height=sz+'px'; }
+  $('z5').style.width=$('z5').style.height=sz+'px'; placeBox(sz); }
+const boxName=(c,r)=>c===1&&r===1?'正中':['左','中','右'][c]+['上','中','下'][r];   // 畫面上九格的全名（2.0.35：不講內外角）
+function placeBox(sz){ // 框中心在好球帶的 0.25／0.5／0.75，大約蓋到中心 ±0.45（遊戲知識庫 12/10）
+  const el=$('mybox'), B=st.d&&st.d.box; if(!el) return;
+  if(!B||B.u==null){ el.style.display='none'; return; }
+  const c=(sz-12)/5, x0=c+3, W=3*c+6, H=.45, L=k=>Math.max(0,Math.min(sz,x0+k*W));
+  const l=L(B.u-H), t=L(B.v-H);
+  Object.assign(el.style,{display:'block',left:l+'px',top:t+'px',width:(L(B.u+H)-l)+'px',height:(L(B.v+H)-t)+'px'}); }
 function renderGame(){
   const R={STRIKE:['S','好'],BALL:['B','壞'],CONTACT:['C','擊']};
   $('recent').innerHTML=(DATA.recent.length?'':'<li><span></span><span class="empty">這場還沒有這位投手的球</span><span></span></li>')+DATA.recent.map(p=>{const [c,t]=R[p.r]||['C','?'];
@@ -319,7 +336,7 @@ function renderScope(){
   if(st.handOn) sp=same;
   DATA.sp=sp;
   if(H){ hb.hidden=false; hb.setAttribute('aria-pressed',st.handOn);
-    hb.textContent=st.handOn?`只看對${H==='R'?'右':'左'}打`:'左右打合併'; } else hb.hidden=true;
+    hb.textContent=st.handOn?`只看${H==='R'?'右':'左'}打`:'左右合併'; } else hb.hidden=true;
   $('scope').innerHTML=['pc','c','p'].map(k=>{const n=scopeN(k);
     return `<button data-sc="${k}" aria-pressed="${k===cur}" ${n?'':'disabled'}>${SC[k]}<small>${n} 球</small></button>`;}).join('');
   const L=st.d&&st.d.player, im=$('plimg');
