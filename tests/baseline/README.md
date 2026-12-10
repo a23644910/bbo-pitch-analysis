@@ -122,3 +122,5 @@ Claude 逐球看「投球前」最後一張有隊伍欄的畫面標的：214 球
 
 ## tab（TAB 卡片標題列，v2.0.38）
 `tab/`：12/10 中午那場（桌機 1.75 倍、存回 1920）30 張 TAB 畫面的 Pitcher、Batter 卡標題列（1920 畫面 x 1790～1900、「投」字上面 9 像素起 30 像素高；只有訓練種類的尾巴和「右投/右打」，沒有玩家 ID）。`labels.csv`：看圖標的右投／左投（Pitcher 左投 5 張，Batter 全部右投）。`engine/tab_templates.npz` 就是用它們做的（`tools/dev/build_tab_templates.py`）；`tests/test_tabcards.py` 貼回畫面測。
+
+`tab/b1210_*.png`（v2.0.40）：同一場 12 張 TAB 的打者卡那塊（1920 畫面左上角 (1625,904)、290×171；卡名是遊戲裡的選手名，沒有玩家 ID），`batters.csv`：看圖標的五項等級（看顏色）和卡的天氣（10 張卡，黃龍義、林智勝 是傳說卡的深色圓框圖示）。

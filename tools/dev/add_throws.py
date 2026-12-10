@@ -1,14 +1,16 @@
 # -*- coding: utf-8 -*-
-"""以前的場次補上投手左右投（v2.0.38，P4-7）：讀場次資料夾裡存下來的 TAB 畫面，不用重看影片。
+"""以前的場次補上投手左右投（v2.0.38，P4-7）＋打者卡（v2.0.40，P4-4）：讀場次資料夾裡存下來的 TAB 畫面，不用重看影片。
 
     python tools/dev/add_throws.py 場次資料夾 [場次資料夾…] [--no-store]
 
 - 每張 TAB 畫面（tab\\tabNNNN.png／jpg，時間在 events.csv）讀 Pitcher 卡的「右投／左投」（tabcards.hand）；
   那時候的投手卡＝TAB 之後 60 秒內的第一球（沒有就之前 30 秒內最後一球）的 pitcher_id。
-- 同一張卡讀到的多數決（tabcards.vote），這張卡的每一球寫 throws（R／L）。寫回 pitches.csv（原本的先備份成
-  pitches.pre_throws.csv，已經有就不再備份）。
+- 同一張卡讀到的多數決（tabcards.vote），這張卡的每一球寫 throws（R／L）。
+- 打者卡（tabcards.batter：五項等級看顏色、卡的天氣）：只算打擊畫面（看得到好球帶白框）的 TAB，寫進 TAB 之後 60 秒內第一球
+  那個打席的每一球（bat_power、bat_hit、bat_speed、bat_arm、bat_def、bat_wx；tabcards.fill_batters）。
+- 寫回 pitches.csv（原本的先備份成 pitches.pre_throws.csv，已經有就不再備份）。
 - 讀影片的場次（meta.json 有 video）：再放進 SQLite（store.import_game）、重新接編號；
-  比賽當下的場次：資料庫的 all_pitches.csv 裡這場的球也寫 throws（整個檔寫到暫存檔再換掉，寫之前先檢查／修一次）。
+  比賽當下的場次：資料庫的 all_pitches.csv 裡這場的球也寫（整個檔寫到暫存檔再換掉，寫之前先檢查／修一次）。
 """
 import argparse
 import csv
@@ -25,6 +27,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'engine'))
 import tabcards  # noqa: E402
+import batbox  # noqa: E402
 
 NEXT_SEC, PREV_SEC = 60.0, 30.0
 
@@ -36,8 +39,8 @@ def _imread(p):
         return None
 
 
-def tab_votes(game_dir, rows, log=print):
-    """場次資料夾的 TAB 畫面 → {投手卡: Counter(R／L)}"""
+def tab_votes(game_dir, rows, log=print, bat=None):
+    """場次資料夾的 TAB 畫面 → {投手卡: Counter(R／L)}；bat 給一個 list 就順便放打者卡 [(時間, bat_fields)]"""
     ev = os.path.join(game_dir, 'events.csv')
     if not os.path.exists(ev):
         return {}
@@ -53,6 +56,10 @@ def tab_votes(game_dir, rows, log=print):
             continue
         n_img += 1
         hd = tabcards.hand(img, 'pitcher', 1.0)     # 存下來的 TAB 畫面已經縮回遊戲原尺寸
+        if bat is not None:
+            b = tabcards.batter(img, 1.0, lossy=fs[0].lower().endswith(('.jpg', '.jpeg')))   # 直播存 jpg：藍色天氣圖示不認
+            if b and batbox.zone_frame(img)[1] is not None:     # 打擊畫面才算（打出去後鏡頭在外野不知道是哪個打席）
+                bat.append((t, tabcards.bat_fields(b)))
         if not hd:
             continue
         nxt = [p for u, p in pts if t <= u <= t + NEXT_SEC and p]
@@ -61,7 +68,7 @@ def tab_votes(game_dir, rows, log=print):
         if card:
             votes[card][hd] += 1
             n_read += 1
-    log(f'  TAB 畫面 {n_img} 張，讀到左右投 {n_read} 張、{len(votes)} 張投手卡')
+    log(f'  TAB 畫面 {n_img} 張，讀到左右投 {n_read} 張、{len(votes)} 張投手卡' + (f'；打者卡 {len(bat)} 張' if bat is not None else ''))
     return votes
 
 
@@ -72,49 +79,51 @@ def add_throws(game_dir, log=print):
         rd = csv.DictReader(f)
         head = list(rd.fieldnames or [])
         rows = list(rd)
-    votes = tab_votes(game_dir, rows, log)
+    bat = []
+    votes = tab_votes(game_dir, rows, log, bat)
     hands = {k: tabcards.vote(v) for k, v in votes.items()}
     n = tabcards.fill_throws(rows, votes)
-    if n:
+    nb = tabcards.fill_batters(rows, bat) if bat else 0
+    if n or nb:
         bak = os.path.join(game_dir, 'pitches.pre_throws.csv')
         if not os.path.exists(bak):
             shutil.copy2(src, bak)
-        if 'throws' not in head:
-            head.append('throws')
+        head += [k for k in ('throws',) + tabcards.BAT_FIELDS if k not in head]
         with open(src, 'w', newline='', encoding='utf-8-sig') as f:
             w = csv.DictWriter(f, fieldnames=head, extrasaction='ignore')
             w.writeheader()
             w.writerows(rows)
     log(f"  右投 {sum(1 for v in hands.values() if v == 'R')} 張、左投 {sum(1 for v in hands.values() if v == 'L')} 張、"
-        f"分不出來 {sum(1 for v in hands.values() if not v)} 張；寫了 {n} 球")
+        f"分不出來 {sum(1 for v in hands.values() if not v)} 張；寫了 {n} 球；打者卡寫了 {nb} 球")
     return {k: v for k, v in hands.items() if v}, rows
 
 
 def update_all_pitches(db_folder, game_id, rows, log=print):
-    """比賽當下的場次：all_pitches.csv 裡這場（含分出來的 _1、_2…）的球照 idx 寫 throws"""
+    """比賽當下的場次：all_pitches.csv 裡這場（含分出來的 _1、_2…）的球照 idx 寫 throws 和打者卡"""
     import pitcherdb
     path = os.path.join(db_folder, 'all_pitches.csv')
     if not os.path.exists(path):
         return 0
     pitcherdb.repair_all_pitches(db_folder)
     head, allr, _ = pitcherdb.read_all_pitches(path)
-    by = {str(r.get('idx')): r.get('throws') for r in rows if r.get('throws')}
+    keys = ('throws',) + tabcards.BAT_FIELDS
+    by = {str(r.get('idx')): {k: r[k] for k in keys if r.get(k)} for r in rows}
     n = 0
     for r in allr:
         g = r.get('game') or ''
-        if (g == game_id or g.startswith(game_id + '_')) and by.get(str(r.get('idx'))) and r.get('throws') != by[str(r['idx'])]:
-            r['throws'] = by[str(r['idx'])]
+        new = by.get(str(r.get('idx'))) if (g == game_id or g.startswith(game_id + '_')) else None
+        if new and any(r.get(k) != v for k, v in new.items()):
+            r.update(new)
             n += 1
     if n:
-        if 'throws' not in head:
-            head.append('throws')
+        head += [k for k in keys if k not in head]
         pitcherdb.write_csv_atomic(path, head, allr)
     log(f'  all_pitches.csv 寫了 {n} 球')
     return n
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='以前的場次補上投手左右投（讀存下來的 TAB 畫面）')
+    ap = argparse.ArgumentParser(description='以前的場次補上投手左右投和打者卡（讀存下來的 TAB 畫面）')
     ap.add_argument('games', nargs='+')
     ap.add_argument('--no-store', action='store_true', help='不要寫進資料庫（SQLite／all_pitches.csv）')
     a = ap.parse_args(argv)

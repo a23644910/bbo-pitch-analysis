@@ -1,4 +1,4 @@
 {
-  "version": "2.0.39",
-  "notes": "修 add_throws.py：events.csv 第一欄是 type（以前查 kind，以前的場次補投手左右投都讀到 0 張）"
+  "version": "2.0.40",
+  "notes": "TAB 也讀右下 Batter 卡（五項等級看顏色、卡的天氣），寫進那個打席的每一球；add_throws.py 也補以前場次的打者卡"
 }

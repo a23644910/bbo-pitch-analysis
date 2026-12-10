@@ -355,6 +355,15 @@ def main():
         print('框的大小（寬×高，好球帶＝1；跟著打者卡的力量、打擊、天氣相剋、潛能）：')
         for line in lines:
             print('  ' + line)
+    try:     # 框的大小 × 打者卡（v2.0.40：TAB 讀到的力量、打擊等級、卡的天氣跟這局的天氣）
+        import tabcards
+        lines = tabcards.size_lines(rows, mine=lambda r: (mybox(r) or (None, ''))[1] == 'pre' and r.get('pitcher_side') in ('opp', ''))
+    except Exception:
+        lines = []
+    if lines:
+        print('框的大小 × 打者卡（TAB 讀到的；寬×高的中位數，好球帶＝1）：')
+        for line in lines:
+            print('  ' + line)
     line = chase_line(res)
     if line:
         print('全部紀錄 ' + line)

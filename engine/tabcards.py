@@ -148,3 +148,194 @@ def build_templates(samples, out=None):
 
 
 TOU_X, TOU_Y = 48, 9      # tests/baseline/tab 的標題列小圖（1920 畫面 x 1790～1900、「投」字上面 9 像素起）裡「投」字的位置
+
+
+# ---------------------------------------------------------------
+# 打者卡（Batter）：五項等級（看顏色）、卡的天氣（v2.0.40，P4-4）
+# 位置都是 1920 畫面上的（UI 固定像素、貼右下角 → 用離右下角的距離換到其他畫面）
+GRADE_CELLS = {'power': (1733, 975, 1816, 990), 'hit': (1819, 975, 1903, 990), 'speed': (1733, 995, 1816, 1010),
+               'arm': (1819, 995, 1903, 1010), 'defense': (1733, 1016, 1816, 1030)}
+GRADE_NAME = {'power': '力量', 'hit': '打擊', 'speed': '速度', 'arm': '傳球', 'defense': '守備力'}
+GRADES = ('上', '最上', '超上', '極上')
+WX_BOX = (1704, 941, 1723, 961)      # 卡圖右上角上面那個圖示＝卡的天氣（下面小的是第二個天氣，還沒讀）
+WX_FILL_RAIN, WX_FILL_SNOW = 0.6, 0.52   # 藍色那塊佔外框幾成：雨傘 0.65～0.71、雪花 0.44～0.49
+COUNTER = {'晴': '陰', '陰': '晴', '雨': '雪', '雪': '雨'}   # 相剋（遊戲知識庫）
+PANEL_X, PANEL_Y = 1625, 904         # tests/baseline/tab 的打者卡小圖（b1210_*.png）左上角在 1920 畫面的位置
+
+
+def _crop_br(frame, box, ui_scale=1.0):
+    """1920 畫面上貼右下角的 UI 區域 → 這張畫面上那塊（換回遊戲原尺寸）"""
+    h, w = frame.shape[:2]
+    s = ui_scale or 1.0
+    x1, y1, x2, y2 = box
+    X1, X2 = int(round(w - (1920 - x1) * s)), int(round(w - (1920 - x2) * s))
+    Y1, Y2 = int(round(h - (1080 - y1) * s)), int(round(h - (1080 - y2) * s))
+    if X1 < 0 or Y1 < 0 or X2 > w or Y2 > h:
+        return None
+    c = frame[Y1:Y2, X1:X2]
+    if abs(s - 1.0) > 0.01:
+        c = cv2.resize(c, (x2 - x1, y2 - y1), interpolation=cv2.INTER_AREA)
+    return c
+
+
+def grade_of(cell):
+    """一格（數值名稱＋等級字）的顏色 → 上（橘）／最上（紅）／超上（黃）／極上（紫）；看不出來 ''。
+    使用者 12/10 確認紅字＝最上；12/10 那場 30 張 TAB 的打者卡每張卡每次都讀到一樣的等級"""
+    if cell is None or cell.size == 0:
+        return ''
+    hsv = cv2.cvtColor(cell, cv2.COLOR_BGR2HSV)
+    m = (hsv[..., 1] > 90) & (hsv[..., 2] > 140)
+    if int(m.sum()) < 15:
+        return ''
+    hue = hsv[..., 0][m].astype(int)
+    med = float(np.median(np.where(hue >= 165, hue - 180, hue)))   # 紅色繞一圈：170～179 當成負的
+    if -15 <= med <= 7:
+        return '最上'
+    if 10 <= med <= 23:
+        return '上'
+    if 24 <= med <= 38:
+        return '超上'
+    if 130 <= med <= 165:
+        return '極上'
+    return ''
+
+
+def card_weather(icon, lossy=False):
+    """卡的天氣圖示 → 晴／陰／雨／雪（認不出來 ''）。圖示裡的符號：晴＝紅色太陽、陰＝灰色雲、雪＝藍色雪花（細線）、
+    雨＝藍色雨傘（實心）。一般卡是白色八角框、傳說卡是深色圓框（位置差 2 像素，WX_BOX 兩種都框得到）。
+    12/10 那場 30 張 TAB（10 張卡）全對；雨傘只看過傳說卡那一種（黃龍義），一般卡的雨還沒看過。
+    lossy（直播、jpg）：雪花的細線被壓掉只剩中間一團，看起來像雨傘（存成 jpg 試：雪 → 雨）→ 藍色的一律不認（回 ''），晴、陰照認。"""
+    if icon is None or icon.size == 0:
+        return ''
+    hsv = cv2.cvtColor(icon, cv2.COLOR_BGR2HSV).astype(int)
+    hh, ss, vv = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    blue = ((hh >= 95) & (hh <= 125) & (ss > 90) & (vv > 120)).astype(np.uint8)
+    red = int((((hh <= 8) | (hh >= 170)) & (ss > 120) & (vv > 150)).sum())
+    gray = int(((ss < 40) & (vv > 110) & (vv < 215)).sum())
+    nb, fill = 0, 0.0
+    n, _, st, _ = cv2.connectedComponentsWithStats(blue, connectivity=8)
+    if n > 1:
+        i = 1 + int(np.argmax(st[1:, 4]))
+        nb, fill = int(st[i, 4]), st[i, 4] / float(st[i, 2] * st[i, 3])   # 最大那塊藍色、佔它外框的幾成（雨傘實心、雪花細線）
+    if red >= 12 and nb < 10:
+        return '晴'
+    if nb >= 20 and red <= 6:
+        if lossy:
+            return ''
+        return '雨' if fill >= WX_FILL_RAIN else '雪' if fill <= WX_FILL_SNOW else ''
+    if gray >= 50 and red <= 6 and nb <= 10:
+        return '陰'
+    return ''
+
+
+def batter(frame, ui_scale=1.0, lossy=False):
+    """TAB 畫面右下的打者卡：{'power','hit','speed','arm','defense'：等級, 'wx'：卡的天氣}；不是 TAB 畫面回傳 None。
+    lossy：直播／jpg（藍色的天氣圖示不認，見 card_weather）"""
+    if hand(frame, 'batter', ui_scale) is None:      # 標題列的「右投／左投」讀得到＝打者卡在
+        return None
+    out = {k: grade_of(_crop_br(frame, b, ui_scale)) for k, b in GRADE_CELLS.items()}
+    out['wx'] = card_weather(_crop_br(frame, WX_BOX, ui_scale), lossy)
+    return out
+
+
+def wx_match(card_wx, inning_wx):
+    """卡的天氣跟這局的天氣：same（一樣，數值 +10%）／against（被剋，−10%）／neutral／''（不知道）"""
+    if not card_wx or not inning_wx:
+        return ''
+    if card_wx == inning_wx:
+        return 'same'
+    return 'against' if COUNTER.get(card_wx) == inning_wx else 'neutral'
+
+
+def card_key(b):
+    """打者卡的「長相」：五項等級＋卡的天氣（同一隊裡幾乎每張卡都不一樣；還沒讀名字條之前先用它分卡）"""
+    if not b:
+        return ''
+    return '/'.join(b.get(k) or '?' for k in GRADE_CELLS) + '|' + (b.get('wx') or '?')
+
+
+# 打者卡 → 每一球（這個打席的球都寫同一張卡）
+BAT_FIELDS = ('bat_power', 'bat_hit', 'bat_speed', 'bat_arm', 'bat_def', 'bat_wx')
+BAT_NEXT_SEC = 60.0      # TAB 之後多久內的第一球才算同一個打席
+
+
+def bat_fields(b):
+    """batter() → 每一球要寫的欄位"""
+    return {'bat_power': b.get('power', ''), 'bat_hit': b.get('hit', ''), 'bat_speed': b.get('speed', ''),
+            'bat_arm': b.get('arm', ''), 'bat_def': b.get('defense', ''), 'bat_wx': b.get('wx', '')}
+
+
+def _num(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def pa_groups(rows):
+    """照時間排好的球 → 一個一個打席（球數 0-0 開始新的打席；換半局也是）。球數讀不到的跟著上一球"""
+    out, cur, key = [], [], None
+    for r in rows:
+        k = (r.get('game') or '', r.get('inning') or '', r.get('half') or '')
+        new = _num(r.get('balls')) == 0 and _num(r.get('strikes')) == 0
+        if cur and (new or (k != key and all(k) and all(key))):
+            out.append(cur)
+            cur = []
+        cur.append(r)
+        key = k if all(k) else key
+    if cur:
+        out.append(cur)
+    return out
+
+
+def fill_batters(rows, reads):
+    """reads：[(時間, bat_fields)]——TAB 畫面在打擊畫面（看得到好球帶白框）時讀到的打者卡。
+    每一個讀到的算給它之後 BAT_NEXT_SEC 秒內第一球的那個打席，那個打席每一球都寫（一個打席讀到不一樣的就不寫）。回傳寫了幾球"""
+    rs = sorted(rows, key=lambda r: float(r.get('unix_time') or 0))
+    groups = pa_groups(rs)
+    start = [(float(g[0].get('unix_time') or 0), float(g[-1].get('unix_time') or 0), i) for i, g in enumerate(groups)]
+    got = {}
+    for t, f in sorted(reads, key=lambda x: x[0]):
+        for t0, t1, i in start:
+            if t1 >= t and t0 <= t + BAT_NEXT_SEC:
+                got.setdefault(i, []).append(f)
+                break
+    n = 0
+    for i, fs in got.items():
+        if any(x != fs[0] for x in fs):
+            continue
+        for r in groups[i]:
+            if any(r.get(k) != fs[0][k] for k in BAT_FIELDS):
+                r.update(fs[0])
+                n += 1
+    return n
+
+
+def size_lines(rows, mine=None):
+    """你的框的大小（出手前量到的寬×高，好球帶＝1；中位數）照打者卡的力量、打擊等級、卡的天氣跟這局的天氣分開。
+    mine(r)：這球是不是你打擊（預設：有出手前量到的框）"""
+    from collections import defaultdict as dd
+
+    def f(v):
+        try:
+            return float(v) if v not in ('', None) else None
+        except (TypeError, ValueError):
+            return None
+    g = dd(list)
+    for r in rows:
+        if mine is not None and not mine(r):
+            continue
+        w, h = f(r.get('mybox_w')), f(r.get('mybox_h'))
+        if not w or not r.get('bat_power'):
+            continue
+        m = wx_match(r.get('bat_wx'), r.get('weather'))
+        g[(r.get('bat_power'), r.get('bat_hit'), {'same': '天氣對到', 'against': '天氣被剋', 'neutral': '天氣無關'}.get(m, '天氣?'),
+           'yellow' if r.get('mybox_color') == 'yellow' else 'white')].append((w, h))
+    out = []
+    for k in sorted(g, key=lambda k: (GRADES.index(k[0]) if k[0] in GRADES else 9, GRADES.index(k[1]) if k[1] in GRADES else 9, k[2], k[3])):
+        v = g[k]
+        ws = sorted(x[0] for x in v)
+        hs = sorted(x[1] for x in v if x[1])
+        out.append(f"力量 {k[0]}、打擊 {k[1]}、{k[2]}{'、縮框' if k[3] == 'yellow' else ''}：{len(v)} 球，寬 {ws[len(ws) // 2]:.2f}"
+                   + (f"×高 {hs[len(hs) // 2]:.2f}" if hs else ''))
+    return out

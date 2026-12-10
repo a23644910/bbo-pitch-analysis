@@ -130,6 +130,83 @@ with open(os.path.join(dbf, 'all_pitches.csv'), encoding='utf-8-sig') as f:
     got = [(r['game'][-6:], r.get('throws')) for r in csv.DictReader(f)]
 check('all_pitches.csv 只改這場', nw == 3 and got == [('123202', 'L'), ('123202', 'L'), ('123202', 'R'), ('123202', ''), ('200000', '')], str(got))
 
+# ---- 打者卡（v2.0.40，P4-4）：五項等級看顏色、卡的天氣
+with open(os.path.join(D, 'batters.csv'), encoding='utf-8') as f:
+    blabels = list(csv.DictReader(f))
+KEYS = ('power', 'hit', 'speed', 'arm', 'defense', 'wx')
+
+
+def bframe(crop, zone=False):
+    f = np.full((1080, 1920, 3), 40, np.uint8)
+    if zone:                                   # 打擊畫面：好球帶白框（右打）
+        f[:] = (60, 140, 90)
+        cv2.rectangle(f, (867, 749), (1034, 909), (225, 230, 230), 3)
+    f[T.PANEL_Y:T.PANEL_Y + crop.shape[0], T.PANEL_X:T.PANEL_X + crop.shape[1]] = crop
+    return f
+
+
+ok = Counter()
+bad = []
+for r in blabels:
+    want = {k: r[k] for k in KEYS}
+    f = bframe(cv2.imread(os.path.join(D, r['file'])))
+    for name, im, s, lossy in (('1920', f, 1.0, False), ('3360', cv2.resize(f, (3360, 1890), interpolation=cv2.INTER_CUBIC), 1.75, False),
+                               ('1360', f[1080 - 768:, 1920 - 1360:], 1.0, False),
+                               ('jpg', cv2.imdecode(cv2.imencode('.jpg', f, [cv2.IMWRITE_JPEG_QUALITY, 80])[1], 1), 1.0, True)):
+        got = T.batter(im, s, lossy)
+        w2 = dict(want, wx=want['wx'] if not lossy or want['wx'] in ('晴', '陰') else '')   # jpg：藍色的（雨、雪）不認
+        ok[name] += got == w2
+        if got != want:
+            bad.append((r['file'], name, got))
+nb = len(blabels)
+check(f'打者卡 {nb} 張（12/10 那場 10 張卡）：等級＋卡的天氣，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認、其他都對',
+      all(v == nb for v in ok.values()) and len(ok) == 4, f'{dict(ok)} {bad[:3]}')
+check('沒有 TAB 的畫面 → 沒有打者卡', T.batter(blank) is None)
+check('卡的天氣跟這局的天氣：一樣／被剋／無關',
+      (T.wx_match('雨', '雨'), T.wx_match('雨', '雪'), T.wx_match('晴', '陰'), T.wx_match('晴', '雨'), T.wx_match('', '晴'))
+      == ('same', 'against', 'against', 'neutral', ''))
+
+# 一個一個打席：TAB 讀到的打者卡寫進那個打席的每一球
+A = {'bat_power': '極上', 'bat_hit': '超上', 'bat_speed': '極上', 'bat_arm': '極上', 'bat_def': '超上', 'bat_wx': '雨'}
+Bc = dict(A, bat_power='最上', bat_wx='陰')
+pr = [{'unix_time': t, 'balls': b, 'strikes': s, 'inning': '3', 'half': '上', 'game': 'g'} for t, b, s in
+      ((10, 0, 0), (15, 0, 1), (20, 1, 1), (40, 0, 0), (45, 0, 1), (70, 0, 0), (75, '', ''), (90, 0, 0))]
+check('一個一個打席（0-0 開始新的；球數讀不到跟著上一球）', [len(g) for g in T.pa_groups(pr)] == [3, 2, 2, 1])
+nfb = T.fill_batters(pr, [(8, A), (42, Bc), (69, A), (72, Bc), (200, A)])
+check('打者卡寫進那個打席（TAB 在打席中間按也算；同一個打席讀到兩張不一樣的不寫；太久以後的不算）',
+      nfb == 5 and [r.get('bat_wx') for r in pr] == ['雨', '雨', '雨', '陰', '陰', None, None, None],
+      str([r.get('bat_wx') for r in pr]))
+check('pitches.csv 有打者卡的欄', all(k in bcol.PitchTracker.FIELDS for k in T.BAT_FIELDS))
+srows = [dict(A, mybox_w=w, mybox_h=h, weather=wx, mybox_color='white') for w, h, wx in
+         ((1.02, 1.03, '雨'), (1.00, 1.01, '雨'), (0.94, 0.95, '晴'), (0.90, 0.92, '雪'))] + [{'mybox_w': 0.9}]
+sl = T.size_lines(srows)
+check('框的大小照打者卡等級、天氣對到／被剋分開', sl == ['力量 極上、打擊 超上、天氣對到：2 球，寬 1.02×高 1.03',
+                                                  '力量 極上、打擊 超上、天氣無關：1 球，寬 0.94×高 0.95',
+                                                  '力量 極上、打擊 超上、天氣被剋：1 球，寬 0.90×高 0.92'], str(sl))
+
+# 以前的場次：打擊畫面的 TAB → 打者卡寫進那個打席；鏡頭在外野時按的不算
+gd2 = os.path.join(os.environ['BBO_DATA'], 'captures', 'bbo_20261210_200000')
+os.makedirs(os.path.join(gd2, 'tab'))
+c1 = cv2.imread(os.path.join(D, blabels[0]['file']))      # 黃龍義（雨）
+c2 = cv2.imread(os.path.join(D, blabels[1]['file']))      # 林立（陰）
+cv2.imwrite(os.path.join(gd2, 'tab', 'tab0001.png'), bframe(c1, zone=True))
+cv2.imwrite(os.path.join(gd2, 'tab', 'tab0002.png'), bframe(c2, zone=False))   # 鏡頭在外野（沒有好球帶）
+with open(os.path.join(gd2, 'events.csv'), 'w', newline='', encoding='utf-8-sig') as f:
+    w = csv.writer(f)
+    w.writerow(['type', 'idx', 'unix_time', 'time', 'info'])
+    w.writerows([['tab', 1, '100.0', '', ''], ['tab', 2, '150.0', '', '']])
+head2 = ['idx', 'unix_time', 'pitcher_id', 'result', 'balls', 'strikes', 'inning', 'half']
+prow2 = [{'idx': i, 'unix_time': t, 'pitcher_id': 'P0001', 'result': 'STRIKE', 'balls': b, 'strikes': s, 'inning': '1', 'half': '下'}
+         for i, t, b, s in ((1, '104.0', 0, 0), (2, '110.0', 0, 1), (3, '155.0', 0, 0))]
+with open(os.path.join(gd2, 'pitches.csv'), 'w', newline='', encoding='utf-8-sig') as f:
+    w = csv.DictWriter(f, fieldnames=head2)
+    w.writeheader()
+    w.writerows(prow2)
+_, out2 = AT.add_throws(gd2, log=lambda *a: None)
+with open(os.path.join(gd2, 'pitches.csv'), encoding='utf-8-sig') as f:
+    got = [(r.get('bat_power'), r.get('bat_wx')) for r in csv.DictReader(f)]
+check('以前的場次補打者卡（打擊畫面才算）', got == [('極上', '雨'), ('極上', '雨'), ('', '')], str(got))
+
 shutil.rmtree(TMP, ignore_errors=True)
 print()
 if fails:

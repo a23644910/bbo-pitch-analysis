@@ -199,13 +199,14 @@ class PitchTracker:
               'pitcher_id', 'pitcher_src', 'mode', 'pitcher_slot', 'pitcher_player', 'batter_slot', 'batter_player',
               'batter_hand', 'track_n', 'game_no',
               'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
-              'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws']
+              'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws'] + list(tabcards.BAT_FIELDS)
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
         self.db = db
         self.ptrack = None      # run() 會接上 PitcherTracker
         self.throws = collections.defaultdict(collections.Counter)   # 投手卡 → TAB 畫面讀到右投／左投幾次（v2.0.38）
+        self.bat_reads = []     # TAB 畫面讀到的打者卡 [(時間, 等級＋卡的天氣)]，收尾寫進那個打席的每一球（v2.0.40）
         self.team_tracker = None
         self.rows = []
         self.writer = writer
@@ -674,16 +675,25 @@ def run(args, source, hotkeys=None):
             if tab_on:
                 in_game_t = now
                 # 投手左右投（v2.0.38，P4-7）：TAB 右下 Pitcher 卡寫「右投／左投」→ 畫面穩下來後讀一次，記到現在的投手卡
-                if not tab_read and now - tab_start >= TAB_HAND_AFTER and ptrack.current:
+                # 打者卡（v2.0.40，P4-4）：同一張畫面讀右下 Batter 卡的五項等級（看顏色）和卡的天氣；只在打擊畫面
+                # （看得到好球帶白框）才算，打出去後鏡頭在外野時按的 TAB 不知道是哪個打席
+                if not tab_read and now - tab_start >= TAB_HAND_AFTER:
+                    hd = bt = None
                     try:
                         hd = tabcards.hand(frame, 'pitcher', ui_scale)
+                        bt = tabcards.batter(frame, ui_scale, lossy=video)
+                        if bt and batbox.zone_frame(frame)[1] is None:
+                            bt = None
                     except Exception:
-                        hd, tab_read = None, True
-                    if hd or now - tab_start > TAB_HAND_UNTIL:
                         tab_read = True
-                    if hd:
+                    if hd or bt or now - tab_start > TAB_HAND_UNTIL:
+                        tab_read = True
+                    if hd and ptrack.current:
                         tracker.throws[ptrack.current][hd] += 1
                         log("throws", tab_idx, now, f"{ptrack.current} {hd}")
+                    if bt:
+                        tracker.bat_reads.append((now, tabcards.bat_fields(bt)))
+                        log("batter", tab_idx, now, tabcards.card_key(bt))
 
             # ---- 記分板
             sb_crop = crop(frame, regions["scoreboard"])
@@ -835,7 +845,10 @@ def run(args, source, hotkeys=None):
             hands = {k: tabcards.vote(v) for k, v in tracker.throws.items()}
             print(f"[紀錄] 投手左右投：{sum(1 for v in hands.values() if v == 'R')} 張右投、"
                   f"{sum(1 for v in hands.values() if v == 'L')} 張左投（TAB 讀到）、補寫 {filled} 球")
-        if filled or any(r.get('mode') == 'multi' for r in tracker.rows):
+        n_bat = tabcards.fill_batters(tracker.rows, tracker.bat_reads) if tracker.bat_reads else 0
+        if tracker.bat_reads:       # 打者卡（TAB 讀到的）→ 那個打席的每一球
+            print(f"[紀錄] 打者卡：TAB 讀到 {len(tracker.bat_reads)} 次、寫了 {n_bat} 球")
+        if filled or n_bat or any(r.get('mode') == 'multi' for r in tracker.rows):
             try:
                 with open(os.path.join(out_dir, "pitches.csv"), "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.DictWriter(f, fieldnames=PitchTracker.FIELDS, extrasaction="ignore")
