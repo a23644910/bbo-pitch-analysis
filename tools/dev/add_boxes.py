@@ -5,7 +5,7 @@
 
 - 場次資料夾＝讀影片的結果（data\\video\\captures\\bbo_…），要有 meta.json（影片在哪、影片第 0 秒的時間）和 pitches.csv。
 - 每一球：藍圈出現前 0.3 秒那格看好球帶白框（左右打）＋你自己的框放哪一格（batbox.find_mybox，你這隊打擊時；
-  mybox_col、mybox_row、mybox_color、mybox_src、mybox_w）；被打出去的球（CONTACT）再看藍圈後 0.2～1.0 秒，
+  mybox_col、mybox_row、mybox_color、mybox_src、框的大小 mybox_w、mybox_h）；被打出去的球（CONTACT）再看藍圈後 0.2～1.0 秒，
   每 0.09 秒找一次打者框的四個角（batbox.find_box），投票留最多格一致的框；好球、壞球看藍圈後 0～1 秒打者那一側
   每 0.1 秒一張，判斷有沒有揮棒（batbox.SwingTrack）。
 - 寫回 pitches.csv（原本的先備份成 pitches.pre_box.csv，已經有備份就不再備份）：box_cu、box_cv、box_w、box_h（相對好球帶白框）、
@@ -26,8 +26,8 @@ sys.path.insert(0, os.path.join(ROOT, 'engine'))
 import batbox  # noqa: E402
 
 NEW = ['box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score',
-       'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w']
-MY = ('mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w')
+       'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h']
+MY = ('mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h')
 BOX_FROM, BOX_TO, BOX_STEP = 0.2, 1.0, 0.09
 
 
@@ -95,7 +95,7 @@ def add_boxes(game_dir, video=None, log=print, mybox_only=False):
             r[k] = ''
         if mb:
             r.update(mybox_col=mb['col'], mybox_row=mb['row'], mybox_color=mb['color'] or '', mybox_src=mb['src'],
-                     mybox_w='' if mb['w'] is None else mb['w'])
+                     mybox_w='' if mb['w'] is None else mb['w'], mybox_h='' if mb['h'] is None else mb['h'])
             n_my += 1
         if mybox_only:
             if i % 100 == 0:

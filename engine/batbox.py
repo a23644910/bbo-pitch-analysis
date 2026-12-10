@@ -6,7 +6,7 @@
   鏡頭切到球場就沒了。大多是白色；黃色的是**縮框**（使用者 12/9 確認；兩好球後從沒出現過）。
 - 你這隊打擊、輪到你自己打時，整個打席都看得到：四個角＋**你真正的框**（半透明白底、淡藍色邊的方塊，只有你自己的看得到）。
   12/10 看兩部直播 32 球你自己打擊、投手出手前的畫面：淡藍框只在 3×3 九個位置（中心約在白框的 0.25／0.5／0.75），
-  大小跟著打者卡（寬約白框的 0.7～1.16 倍、有的比較高或比較寬）；四個角圍住白框和你的框，**四個角的中心只會在 0.4／0.5／0.6**，
+  大小跟著打者卡的力量、打擊、天氣相剋、潛能（使用者 12/10；寬約白框的 0.7～1.16 倍、高 0.7～1.15 倍，有的比較寬或比較高）；四個角圍住白框和你的框，**四個角的中心只會在 0.4／0.5／0.6**，
   跟淡藍框的九個位置一對一（32 球全對得上）→ 四個角的中心＝框放在哪一格（左中右、上中下），不是框真正的中心。
   投手出手後框不能移動（使用者 12/10）→ 出手後到藍圈出現前那張畫面的框＝你猜這球會來哪一格。
 - 好球帶白框（3D 畫面，照畫面比例縮放）：右打 x 867～1033、左打往右約 30 像素 897～1064，y 749～909（1920 基準）。
@@ -14,7 +14,7 @@
 
 find_box(frame)：一張畫面裡的四個角 → {'rect': (x1, y1, x2, y2) 1920 基準, 'color': 'white'|'yellow', 'n': 找到幾個角, 'score'}
 zone_frame(frame)：好球帶白框 → ((x1, y1, x2, y2) 1920 基準, 'R'|'L')
-find_mybox(frame, hand)：藍圈出現前那張畫面裡你自己的框放哪一格 → {'col': 0～2（左→右）, 'row': 0～2（上→下）, 'color', 'src', 'w'}
+find_mybox(frame, hand)：藍圈出現前那張畫面裡你自己的框放哪一格 → {'col': 0～2（左→右）, 'row': 0～2（上→下）, 'color', 'src', 'w', 'h'}
 BoxVote：一球的好幾格畫面投票，留最多格一致的框。
 """
 import os
@@ -198,7 +198,8 @@ def relative(rect, hand=None, zone=None):
 MY_ROI = (780, 660, 1160, 1010)        # 1920 基準：四個角（ROI）和淡藍框（SQ_ROI）都在裡面
 SQ_ROI = (790, 670, 1150, 1000)
 SQ_RIDGE = 10.0                         # 細亮線：比左右（上下）3 像素外亮多少
-SQ_FILL = 16.0                          # 框裡比框外白多少（三個顏色裡最小的那個；半透明白底）：真的框 25～45、別的 ≤10
+SQ_ADJ = 15.0                           # 緊貼著邊，框裡比框外白多少（三個顏色裡最小的那個；半透明白底）：真的框 25～45、別的 ≤10
+SQ_PLATE = 15.0                         # 下緣壓在本壘板上：綠減紅比上下 3 像素外大多少
 SQ_COV = 0.6                            # 邊上有線的比例
 SQ_K = 0.96                             # 下緣常壓到本壘板看不清楚：用寬度估高度
 MYBOX_CENTER = (0.25, 0.5, 0.75)        # 九個位置的框中心（相對白框，大約；框的大小跟著打者卡）
@@ -225,7 +226,10 @@ def _peaks(p, k=10, sup=3, mn=25):
 
 
 def find_square(frame, s=None, off=(0, 0)):
-    """淡藍框（半透明白底）→ (x1, y1, x2, y2) 1920 基準；沒有回傳 None"""
+    """淡藍框（半透明白底）→ {'rect': (x1, y1, x2, y2) 1920 基準, 'bottom': 下緣有沒有真的找到（沒有＝用寬度估）}；沒有回傳 None
+    - 邊：細亮線（灰階比左右／上下 3 像素外亮 SQ_RIDGE）；下緣壓在白色本壘板上時線看不出亮，改看「紅色變暗、綠色不變」
+    - 框裡比框外白（三個顏色最小的那個；半透明白底）：只看緊貼著線的幾個像素（SQ_ADJ），
+      好球帶白框的線離淡藍框只有 8 像素時（框在中間那一行／列）才分得開"""
     h, w = frame.shape[:2]
     s = s or w / 1920.0
     x0, y0, x1, y1 = SQ_ROI
@@ -238,27 +242,43 @@ def find_square(frame, s=None, off=(0, 0)):
         crop = cv2.resize(crop, (W, H), interpolation=cv2.INTER_AREA if s > 1 else cv2.INTER_LINEAR)
     g = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
     white = crop.min(2).astype(np.float32)          # 半透明白底：三個顏色裡最小的那個變大最多
-    mx = np.zeros(g.shape, bool)
-    my = np.zeros(g.shape, bool)
-    mx[:, 3:-3] = g[:, 3:-3] - np.maximum(g[:, :-6], g[:, 6:]) > SQ_RIDGE
-    my[3:-3, :] = g[3:-3, :] - np.maximum(g[:-6, :], g[6:, :]) > SQ_RIDGE
+    gr = crop[..., 1].astype(np.float32) - crop[..., 2].astype(np.float32)
+    md = np.zeros(g.shape, bool)
+    rx = np.zeros(g.shape, np.float32)
+    ry = np.zeros(g.shape, np.float32)
+    rx[:, 3:-3] = g[:, 3:-3] - np.maximum(g[:, :-6], g[:, 6:])
+    ry[3:-3, :] = g[3:-3, :] - np.maximum(g[:-6, :], g[6:, :])
+    mx, my = rx > SQ_RIDGE, ry > SQ_RIDGE
+    md[3:-3, :] = gr[3:-3, :] - np.maximum(gr[:-6, :], gr[6:, :]) > SQ_PLATE      # 淡藍線壓在本壘板上
     cols, rows = _peaks(mx.sum(0)), _peaks(my.sum(1))
+    rows_b = _peaks((my | md).sum(1), k=14)
 
     def vcov(x, ya, yb):
         return float(mx[ya:yb, max(0, x - 2):x + 3].any(1).mean()) if yb > ya else 0.0
 
-    def hcov(y, xa, xb):
-        return float(my[max(0, y - 2):y + 3, xa:xb].any(0).mean()) if xb > xa else 0.0
+    def hcov(y, xa, xb, m=my):
+        return float(m[max(0, y - 2):y + 3, xa:xb].any(0).mean()) if xb > xa else 0.0
 
-    def fill_v(x, ya, yb, side):     # side=1：框在右邊
-        i = white[ya:yb, x + 5:x + 11] if side > 0 else white[ya:yb, max(0, x - 10):x - 4]
-        o = white[ya:yb, max(0, x - 10):x - 4] if side > 0 else white[ya:yb, x + 5:x + 11]
-        return float(np.median(i.mean(1) - o.mean(1))) if i.size and o.size else -99.0
+    def _step_v(x, ya, yb, side):
+        i = white[ya:yb, x + 3:x + 7] if side > 0 else white[ya:yb, max(0, x - 6):x - 2]
+        o = white[ya:yb, max(0, x - 6):x - 2] if side > 0 else white[ya:yb, x + 3:x + 7]
+        return float(np.median(np.median(i, 1) - np.median(o, 1))) if i.size and o.size else -99.0
 
-    def fill_h(y, xa, xb, side):     # side=1：框在下面
-        i = white[y + 5:y + 11, xa:xb] if side > 0 else white[max(0, y - 10):y - 4, xa:xb]
-        o = white[max(0, y - 10):y - 4, xa:xb] if side > 0 else white[y + 5:y + 11, xa:xb]
-        return float(np.median(i.mean(0) - o.mean(0))) if i.size and o.size else -99.0
+    def _step_h(y, xa, xb, side):
+        i = white[y + 3:y + 7, xa:xb] if side > 0 else white[max(0, y - 6):y - 2, xa:xb]
+        o = white[max(0, y - 6):y - 2, xa:xb] if side > 0 else white[y + 3:y + 7, xa:xb]
+        return float(np.median(np.median(i, 0) - np.median(o, 0))) if i.size and o.size else -99.0
+
+    def step_v(x, ya, yb, side):     # side=1：框在右邊；緊貼著線（3～6 像素）框裡比框外白多少
+        # 先把位置對到線最亮的那一行（差 1～2 像素，兩邊的窗就不對稱、單純的線也會像有落差）
+        xs = [x + d for d in (-2, -1, 0, 1, 2) if 3 <= x + d < W - 3]
+        xc = max(xs, key=lambda v: float(np.median(rx[ya:yb, v]))) if xs and yb > ya else x
+        return _step_v(xc, ya, yb, side)
+
+    def step_h(y, xa, xb, side):     # side=1：框在下面
+        ys = [y + d for d in (-2, -1, 0, 1, 2) if 3 <= y + d < H - 3]
+        yc = max(ys, key=lambda v: float(np.median(ry[v, xa:xb]))) if ys and xb > xa else y
+        return _step_h(yc, xa, xb, side)
 
     best = None
     for xl in cols:
@@ -267,46 +287,73 @@ def find_square(frame, s=None, off=(0, 0)):
             if not 100 <= wd <= 200:
                 continue
             for yt in rows:
-                yb_est = yt + int(round(wd * SQ_K))
-                if yb_est >= H - 2:
-                    continue
-                ym = yt + int(wd * 0.7)     # 左右兩邊只看上面 70%（下面常壓到本壘板）
+                ym = min(H - 2, yt + int(wd * 0.6))     # 左右兩邊只看上面 60%（下面常壓到本壘板）
                 c = (vcov(xl, yt + 8, ym), vcov(xr, yt + 8, ym), hcov(yt, xl + 8, xr - 8))
                 if min(c) < SQ_COV:
                     continue
-                f = (fill_v(xl, yt + 10, ym, 1), fill_v(xr, yt + 10, ym, -1), fill_h(yt, xl + 10, xr - 10, 1))
-                if min(f) < SQ_FILL:
+                f = (step_v(xl, yt + 10, ym, 1), step_v(xr, yt + 10, ym, -1), step_h(yt, xl + 10, xr - 10, 1))
+                if min(f) < SQ_ADJ:
                     continue
-                yb = yb_est
-                for r in rows:
-                    if abs(r - yb_est) <= 10 and hcov(r, xl + 8, xr - 8) >= 0.5 and fill_h(r, xl + 10, xr - 10, -1) >= SQ_FILL:
-                        yb = r
-                key = (min(c), min(f))
+                yb, hb = None, None
+                for r in rows_b:
+                    if not 0.7 * wd <= r - yt <= 1.4 * wd:
+                        continue
+                    ca = hcov(r, xl + 8, xr - 8, my | md)
+                    fb = step_h(r, xl + 10, xr - 10, -1) >= SQ_ADJ
+                    if (fb and ca >= 0.5) or hcov(r, xl + 8, xr - 8, md) >= 0.5:
+                        if hb is None or (fb, ca) > hb:
+                            yb, hb = r, (fb, ca)
+                key = min(c) * 20 + min(f)
                 if best is None or key > best[0]:
-                    best = (key, (xl + x0, yt + y0, xr + x0, yb + y0))
-    return None if best is None else tuple(float(v) for v in best[1])
+                    yy = yb if yb is not None else min(H - 1, yt + int(round(wd * SQ_K)))
+                    best = (key, (xl + x0, yt + y0, xr + x0, yy + y0), yb is not None)
+    if best is None:
+        return None
+    return {'rect': tuple(float(v) for v in best[1]), 'bottom': best[2]}
 
 
 def _lvl(x, lo, hi):
     return 0 if x < lo else 2 if x > hi else 1
 
 
+def _size(q, hand, col, row):
+    """淡藍框的寬、高（相對白框）；邊被好球帶白框的線混到、下緣沒找到的就不算（None）"""
+    zx1 = ZONE_X[hand]
+    zx2 = zx1 + ZONE_W / WORK
+    x1, y1, x2, y2 = q['rect']
+    # 往左（右、上、下）那一格：那一邊一定在白框外面；中間那一格：兩邊都貼著白框的線＝找到的是白框，不算
+    ok_w = ((col == 1 and not (abs(x1 - zx1) <= 4 and abs(x2 - zx2) <= 4)) or (col == 0 and x1 < zx1 - 6) or
+            (col == 2 and x2 > zx2 + 6))
+    ok_h = q['bottom'] and ((row == 1 and not (abs(y1 - ZONE_Y[0]) <= 4 and abs(y2 - ZONE_Y[1]) <= 4)) or
+                            (row == 0 and y1 < ZONE_Y[0] - 6) or (row == 2 and y2 > ZONE_Y[1] + 6))
+    return (round((x2 - x1) / (zx2 - zx1), 2) if ok_w else None,
+            round((y2 - y1) / (ZONE_Y[1] - ZONE_Y[0]), 2) if ok_h else None)
+
+
 def find_mybox(frame, hand=None, s=None, off=(0, 0)):
     """藍圈出現前那張畫面裡你自己的框 → {'col': 0／1／2（畫面左→右）, 'row': 0／1／2（上→下）,
-    'color': 'white'|'yellow'|None, 'src': 'corner'|'square', 'w': 框寬（相對白框，淡藍框才有）}；沒有回傳 None。
-    frame 也可以是 my_crop 切下來的那塊（s、off 照 my_crop 回傳的給）。"""
+    'color': 'white'|'yellow'|None, 'src': 'corner'|'square', 'w', 'h': 淡藍框的寬、高（相對白框；量不準的是 None）}；
+    沒有回傳 None。frame 也可以是 my_crop 切下來的那塊（s、off 照 my_crop 回傳的給）。
+    框的大小跟著打者卡的力量、打擊、天氣相剋、潛能（使用者 12/10）→ 每球都記，之後跟打者卡、天氣一起看。"""
     hand = hand if hand in ZONE_X else 'R'
     b = find_box(frame, s, off)
+    q = find_square(frame, s, off)
+    qg = None
+    if q:
+        u1, v1, u2, v2 = relative(q['rect'], hand)
+        qg = (_lvl((u1 + u2) / 2, 0.4, 0.6), _lvl((v1 + v2) / 2, 0.4, 0.6))
     if b:
         u1, v1, u2, v2 = relative(b['rect'], hand)
-        return {'col': _lvl((u1 + u2) / 2, 0.45, 0.55), 'row': _lvl((v1 + v2) / 2, 0.45, 0.55),
-                'color': b['color'], 'src': 'corner', 'w': None}
-    q = find_square(frame, s, off)
-    if q:
-        u1, v1, u2, v2 = relative(q, hand)
-        return {'col': _lvl((u1 + u2) / 2, 0.4, 0.6), 'row': _lvl((v1 + v2) / 2, 0.4, 0.6),
-                'color': None, 'src': 'square', 'w': round(u2 - u1, 2)}
-    return None
+        col, row = _lvl((u1 + u2) / 2, 0.45, 0.55), _lvl((v1 + v2) / 2, 0.45, 0.55)
+        out = {'col': col, 'row': row, 'color': b['color'], 'src': 'corner', 'w': None, 'h': None}
+    elif q:
+        col, row = qg
+        out = {'col': col, 'row': row, 'color': None, 'src': 'square', 'w': None, 'h': None}
+    else:
+        return None
+    if q and qg == (col, row):          # 淡藍框跟四個角同一格才量大小
+        out['w'], out['h'] = _size(q, hand, col, row)
+    return out
 
 
 class BoxVote:

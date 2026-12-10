@@ -197,7 +197,7 @@ class PitchTracker:
               'pitcher_id', 'pitcher_src', 'mode', 'pitcher_slot', 'pitcher_player', 'batter_slot', 'batter_player',
               'batter_hand', 'track_n', 'game_no',
               'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
-              'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w']
+              'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h']
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -436,8 +436,9 @@ class PitchTracker:
             except Exception:
                 mb = None
             if mb:
+                # 框的大小（相對白框）跟著打者卡的力量、打擊、天氣相剋、潛能 → 每球都記（量不準的留空）
                 row.update(mybox_col=mb['col'], mybox_row=mb['row'], mybox_color=mb['color'] or '', mybox_src=mb['src'],
-                           mybox_w='' if mb['w'] is None else mb['w'])
+                           mybox_w='' if mb['w'] is None else mb['w'], mybox_h='' if mb['h'] is None else mb['h'])
         if loc is not None:
             # 好球帶跟著左右打（白框）；不知道左右打才用舊的固定框
             cell, u, v = cell_of(*loc, hand=row.get('batter_hand') or None)

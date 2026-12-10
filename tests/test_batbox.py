@@ -199,6 +199,9 @@ for lb in labs:
     want = (int(lb['col']), int(lb['row']), lb['src']) if lb['col'] != '' else None
     if (got and (got['col'], got['row'], got['src'])) != want and not (got is None and want is None):
         bad.append((lb['file'], want, got))
+    for k in ('w', 'h'):     # 看圖量過大小的：差 0.04 以內（框的大小跟著打者卡、天氣，要記）
+        if lb.get(k) and (not got or got[k] is None or abs(got[k] - float(lb[k])) > 0.04):
+            bad.append((lb['file'], k, lb[k], got and got[k]))
 assert not bad, bad
 n_my = sum(1 for lb in labs if lb['col'] != '')
 assert n_my >= 15 and len(labs) - n_my >= 12, (n_my, len(labs))

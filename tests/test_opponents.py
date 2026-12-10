@@ -121,6 +121,8 @@ bp = opponents.box_profile([{'box_cu': '0.60', 'box_cv': '0.40', 'box_color': 'w
 assert bp['n'] == 4 and bp['grid'][0][2] == 3 and bp['grid'][2][0] == 1, bp
 assert bp['top'][0] == ['右上', 75] and bp['small'] == 1 and bp['avoid'] == '左下', bp
 assert opponents.box_profile([{'box_cu': '0.5', 'box_cv': '0.4'}])['avoid'] == '左下'      # 框在正上 → 投下面的角
+assert [opponents.cell_name(c, rr) for rr in range(3) for c in range(3)] == \
+    ['左上', '中上', '右上', '左中', '正中', '右中', '左下', '中下', '右下']                   # 畫面上的九格（不講內外角）
 ep = opponents.eye_profile([
     {'result': 'STRIKE', 'swing': '1', 'zone_u': '1.4', 'zone_v': '0.5', 'loc_source': 'mark'},     # 好球帶外揮了
     {'result': 'BALL', 'swing': '0', 'zone_u': '1.4', 'zone_v': '0.5', 'loc_source': 'mark'},       # 好球帶外沒揮

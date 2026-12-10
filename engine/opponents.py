@@ -189,12 +189,9 @@ def box_cell(r):
 
 
 def cell_name(c, rr):
+    """畫面上九格的名字：左上、中上、右上、左中、正中、右中、左下、中下、右下（使用者 12/10：不講內外角）"""
     if c == 1 and rr == 1:
         return '正中'
-    if c == 1:
-        return BOX_ROWS[rr]
-    if rr == 1:
-        return BOX_COLS[c]
     return BOX_COLS[c] + BOX_ROWS[rr]
 
 
