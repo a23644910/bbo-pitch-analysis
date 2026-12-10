@@ -106,6 +106,7 @@ class HudServer:
         self.pred = predict.Predictor()   # 預測下一球（P4）：以前的球＋這次記到的
         self.pred_n = 0                   # 這次記到的球已經放進預測的有幾球
         self.sug = guess.Suggester()      # 建議放框（跟賽後比的「程式猜」同一個算法）
+        self.mvp = None                   # 每張卡每個球種最後怎麼跑（v2.0.43，movement.Profile）
         self.alias = {}                   # 比賽當下的投手卡 → 直播裡接上的編號（預測要一起算）
         self.alias_pl = {}                # 比賽當下的玩家 → 直播裡接上的編號（預測球種看「這個人用這張卡」）
         self.fam_tried = set()            # 已經找過同選手的卡的投手卡
@@ -185,6 +186,11 @@ class HudServer:
             self.sug = guess.Suggester(predict.sort_rows(rows))
         except Exception as e:
             print(f'[手機] 建議放框沒辦法用：{e}')
+        try:
+            import movement
+            self.mvp = movement.Profile(rows)
+        except Exception as e:
+            print(f'[手機] 球最後怎麼跑沒算成：{e}')
         nv = sum(1 for r in rows if str(r.get('source', '')).startswith('video'))
         if nv:
             print(f'[手機] 以前的球 {len(rows)} 球（含自己直播 {nv} 球），{time.time() - t0:.1f} 秒')
@@ -343,6 +349,8 @@ class HudServer:
             for r in rows[self.pred_n:]:
                 self.pred.add(r)
                 self.sug.add(r)
+                if self.mvp is not None:
+                    self.mvp.add(r)
             self.pred_n = len(rows)
             if pid and pid not in self.fam_tried:      # 這次第一次出現的卡：當下找同一個選手的卡（一張約 0.3 秒，只做一次）
                 self.fam_tried.add(pid)
@@ -358,6 +366,11 @@ class HudServer:
             if pid and sb.get('balls') is not None and sb.get('strikes') is not None:
                 out['pred'] = self.pred.predict([pid] + self.alias.get(pid, []), sb.get('balls'), sb.get('strikes'),
                                                 [player] + self.alias_pl.get(player, []) if player else [])
+                pr = out['pred']
+                if pr and pr.get('mix') and self.mvp is not None:   # 下一球那個球種最後怎麼跑（這張卡＋直播別名＋同選手的卡）
+                    cards = [pid] + self.alias.get(pid, [])
+                    pr['move'] = self.mvp.text(cards, pr['mix'][0][0]) or \
+                        self.mvp.text(cards + [d for c in cards for d in self.pred.family.get(c, ())], pr['mix'][0][0]) or ''
         except Exception as e:
             print(f'[手機] 預測下一球失敗：{e}')
         try:   # 建議放框：這張卡（＋同選手的卡）在這個球數群最常來的那一格

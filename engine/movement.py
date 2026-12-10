@@ -1,0 +1,438 @@
+# -*- coding: utf-8 -*-
+"""藍圈整條路線：球最後怎麼跑（變化幅度）＋出手判斷好壞球（只記錄）（P5-0／P5-1，v2.0.43）。
+
+畫面上的藍圈跟著球跑：球進好球帶前約 0.5 秒（155 以上約 0.43 秒）在好球帶上方或附近出現、一路移動到落點停住。
+- tracks_full.jsonl：每一球一行 {"idx", "t0", "fps", "pts": [[距 ◎ 出現幾秒, [[x, y, 圈的大小], …]], …]}（1920 基準）。
+  讀過的直播用 tools/dev/add_tracks.py 補（影片每一格）；比賽當下收集器自己記（v2.0.43：在 TRACK_ROI 找藍圈，
+  看到就讀快一點，跟 add_tracks 同一種格式，只是每秒 30 張（桌機放大畫面 15 張））。
+- 變化幅度（`late`）：從停住的落點往回追同一個圈，到達前 LATE 0.25 秒藍圈在哪 → 最後這段往哪跑、跑多少
+  （mv_du 往右＋、mv_dv 往下＋，單位＝好球帶寬／高；1 格＝1/3）。9 部直播 5,577 球：四縫線幾乎不動（0.1）、
+  銳叔指叉往下 0.75、NH曲球往下 1.2、AP卡特球往左 1.3、JK滑球往左 0.9。
+- 出手判斷（`release`）：藍圈第一次看到後 REL_DT 0.2 秒，用那時的路線（位置、方向）跟以前的球比（kNN，
+  engine/release_model.npz，tools/dev/build_release_model.py 做）→ 這球在好球帶外的機率 rel_p、最像的球種 rel_votes。
+  只記錄，不出聲、不碰鍵盤。12/11 用 9 部直播換一部考：好球帶內外對 69～72%（一律猜好球帶內 54%）、
+  ≥80% 才說壞球的球 9 成真的在好球帶外；判斷時離球到約 0.27 秒（桌機放大畫面約 0.22 秒）。
+
+    python engine/movement.py              # 每張卡每個球種最後怎麼跑（全部紀錄）
+    python engine/movement.py exam         # 出手判斷（只記錄）的成績：每場、全部
+"""
+import json
+import math
+import os
+import statistics as st
+import sys
+from collections import defaultdict
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TRACK_ROI = (560, 380, 1360, 1010)   # 1920 基準：投手丘到本壘、好球帶下面一點（藍圈會經過的地方）
+ZW, ZH = 166.7, 160.0                # 好球帶白框寬、高（1920 基準；左右打一樣大）
+ZX = {'R': 867.0, 'L': 897.5}
+ZY = 749.0
+LATE = 0.25          # 最後幾秒的變化
+JUMP = 140           # 往回追同一個圈：相鄰兩格最多跳幾像素
+STOP = 3             # 離落點幾像素內算停住了
+MIN_PTS = 6
+FIELDS = ('mv_du', 'mv_dv', 'mv_vis', 'rel_p', 'rel_left', 'rel_votes')
+REL_DT = 0.2         # 藍圈第一次看到後幾秒判斷
+REL_K = 30
+REL_SURE = 0.8       # 把握多少才算「說壞球」
+MODEL = os.path.join(HERE, 'release_model.npz')
+
+
+# ---------------------------------------------------------------- 找圈
+def stride_for(s):
+    """畫面倍率 s（寬/1920）→ 找圈時隔幾個像素取一個（約縮到 0.55 倍：圈 36～42 像素 → 20 像素還找得到）"""
+    return max(1, int(round(s / 0.55)))
+
+
+def rings_in(frame, stride=1):
+    """這張畫面（遊戲範圍）在 TRACK_ROI 裡的藍圈 → [[x, y, 大小], …]（1920 基準）"""
+    from bbo_core import find_rings
+    h, w = frame.shape[:2]
+    s = w / 1920.0
+    x1, y1, x2, y2 = (int(round(v * s)) for v in TRACK_ROI)
+    c = frame[y1:y2, x1:x2]
+    if stride > 1:
+        c = c[::stride, ::stride]
+    ss = s / stride
+    out = []
+    for (x, y, rw, rh) in find_rings(c, ss):
+        out.append([round(x1 / s + (x + rw / 2) / ss, 1), round(y1 / s + (y + rh / 2) / ss, 1), round(rw / ss, 1)])
+    return out
+
+
+def load_full(game_dir):
+    """場次資料夾的 tracks_full.jsonl → {idx: 那一行}"""
+    p = os.path.join(game_dir, 'tracks_full.jsonl')
+    out = {}
+    if not os.path.exists(p):
+        return out
+    with open(p, encoding='utf-8') as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+                out[int(d['idx'])] = d
+            except (ValueError, KeyError, TypeError):
+                continue
+    return out
+
+
+# ---------------------------------------------------------------- 路線
+def _fl(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def path_of(pts, final):
+    """從落點往回追同一個圈 → (移動中的路線 [(t, x, y)]（到到達那一格為止）, 到達時間)；追不到回傳 None"""
+    seq, prev = [], final
+    for t, rs in reversed(pts or []):
+        if not rs:
+            continue
+        best = min(rs, key=lambda q: math.hypot(q[0] - prev[0], q[1] - prev[1]))
+        if math.hypot(best[0] - prev[0], best[1] - prev[1]) > JUMP:
+            continue
+        seq.append((t, best[0], best[1]))
+        prev = (best[0], best[1])
+    seq.reverse()
+    if len(seq) < MIN_PTS:
+        return None
+    k = len(seq)
+    while k > 0 and math.hypot(seq[k - 1][1] - final[0], seq[k - 1][2] - final[1]) <= STOP:
+        k -= 1
+    mv = seq[:k]
+    if len(mv) < 4:
+        return None
+    ia = min(range(len(mv)), key=lambda i: math.hypot(mv[i][1] - final[0], mv[i][2] - final[1]))
+    if ia < 2:
+        return None
+    # 到達時間：最靠近落點那一格之後還要再跑一小段 → 照最後一段的速度推到落點（不超過下一格的時間）。
+    # 不推的話每秒 15 張（桌機放大畫面）到達會早最多 1/15 秒，最後 0.25 秒的變化被算大
+    a, b = mv[ia - 1], mv[ia]
+    rest = math.hypot(final[0] - b[1], final[1] - b[2])
+    v = math.hypot(b[1] - a[1], b[2] - a[2]) / max(1e-6, b[0] - a[0])
+    nxt = seq[seq.index(b) + 1][0] if seq.index(b) + 1 < len(seq) else b[0] + (b[0] - a[0])
+    out = mv[:ia + 1]
+    if rest > 0.5 and v > 1e-6:
+        ta = min(nxt, b[0] + rest / v)
+        out = out + [(ta, final[0], final[1])]
+    return out, out[-1][0]
+
+
+def pos(mv, t):
+    if t < mv[0][0] - 1e-6 or t > mv[-1][0] + 1e-6:
+        return None
+    for a, b in zip(mv, mv[1:]):
+        if a[0] <= t <= b[0]:
+            w = (t - a[0]) / max(1e-6, b[0] - a[0])
+            return (a[1] + w * (b[1] - a[1]), a[2] + w * (b[2] - a[2]))
+    return (mv[-1][1], mv[-1][2])
+
+
+def _final(row):
+    x, y = _fl(row.get('loc_x')), _fl(row.get('loc_y'))
+    return None if x is None or y is None else (x, y)
+
+
+def late(row, d, dl=LATE):
+    """這一球最後 dl 秒往哪跑 → {'mv_du', 'mv_dv', 'mv_vis'}（看得到藍圈幾秒）；算不出來回傳 {}"""
+    fin = _final(row)
+    if fin is None or not d:
+        return {}
+    p = path_of(d.get('pts'), fin)
+    if p is None:
+        return {}
+    mv, ta = p
+    q = pos(mv, ta - dl)
+    if q is None:
+        return {}
+    return {'mv_du': f'{(fin[0] - q[0]) / ZW:.2f}', 'mv_dv': f'{(fin[1] - q[1]) / ZH:.2f}', 'mv_vis': f'{ta - mv[0][0]:.2f}'}
+
+
+# ---------------------------------------------------------------- 出手判斷
+def _hand(row):
+    h = row.get('zone_hand') or row.get('batter_hand')
+    return h if h in ('R', 'L') else None
+
+
+def rel_feat(mv, hand, dt=REL_DT):
+    """藍圈第一次看到後 dt 秒：那時的路線 → 特徵（位置×4、最後一段和整段的方向、左右打）；不夠長回傳 None"""
+    t0 = mv[0][0]
+    ps = [pos(mv, t0 + k * dt / 3) for k in range(4)]
+    if any(p is None for p in ps):
+        return None
+    us = [((p[0] - ZX[hand]) / ZW, (p[1] - ZY) / ZH) for p in ps]
+    return [c for q in us for c in q] + [us[3][0] - us[2][0], us[3][1] - us[2][1], us[3][0] - us[0][0], us[3][1] - us[0][1],
+                                          1.0 if hand == 'L' else 0.0]
+
+
+def out_of_zone(row):
+    """落點在好球帶外？（好壞球、落點可靠才算；report.outside）"""
+    if row.get('result') not in ('STRIKE', 'BALL'):
+        return None
+    try:
+        import report
+        return report.outside(row)
+    except Exception:
+        return None
+
+
+class ReleaseModel:
+    """kNN（release_model.npz：以前直播的球的特徵、在不在好球帶外、球種）"""
+
+    def __init__(self, path=MODEL):
+        z = np.load(path, allow_pickle=False)
+        self.X = z['X'].astype(np.float32)
+        self.out = z['out'].astype(np.float32)
+        self.pitch = z['pitch'].astype(np.int32)
+        self.names = [str(x) for x in z['names']]
+        self.mu = self.X.mean(0)
+        self.sd = self.X.std(0) + 1e-6
+        self.A = (self.X - self.mu) / self.sd
+
+    def predict(self, feat, k=REL_K):
+        b = (np.asarray(feat, np.float32) - self.mu) / self.sd
+        d = ((self.A - b) ** 2).sum(1)
+        idx = np.argpartition(d, k)[:k]
+        w = 1.0 / (np.sqrt(d[idx]) + 0.3)
+        p = float((self.out[idx] * w).sum() / w.sum())
+        votes = defaultdict(float)
+        for j, ww in zip(self.pitch[idx], w):
+            if j >= 0:
+                votes[self.names[j]] += float(ww)
+        tot = sum(votes.values()) or 1.0
+        top = sorted(votes.items(), key=lambda x: -x[1])[:5]
+        return p, [(n, round(v / tot, 2)) for n, v in top]
+
+
+_MODEL = None
+
+
+def model():
+    global _MODEL
+    if _MODEL is None:
+        _MODEL = ReleaseModel() if os.path.exists(MODEL) else False
+    return _MODEL or None
+
+
+def release(row, d, m=None):
+    """出手判斷（只記錄）：藍圈第一次看到後 0.2 秒 → {'rel_p', 'rel_left', 'rel_votes'}；判斷不了回傳 {}"""
+    m = m or model()
+    hand = _hand(row)
+    fin = _final(row)
+    if m is None or hand is None or fin is None or not d:
+        return {}
+    p = path_of(d.get('pts'), fin)
+    if p is None:
+        return {}
+    mv, ta = p
+    if mv[0][0] + REL_DT > ta - 0.02:
+        return {}
+    f = rel_feat(mv, hand)
+    if f is None:
+        return {}
+    pr, votes = m.predict(f)
+    return {'rel_p': f'{pr:.2f}', 'rel_left': f'{ta - mv[0][0] - REL_DT:.2f}',
+            'rel_votes': '|'.join(f'{n}:{v}' for n, v in votes)}
+
+
+def fill(row, d):
+    """收尾／補舊資料：一球的變化幅度＋出手判斷寫進 row，回傳寫了幾個欄位"""
+    vals = {}
+    vals.update(late(row, d))
+    try:
+        vals.update(release(row, d))
+    except Exception:
+        pass
+    row.update(vals)
+    return len(vals)
+
+
+# ---------------------------------------------------------------- 分析
+def _card(r):
+    return r.get('card') or r.get('pitcher_id') or ''
+
+
+def cells_text(du, dv):
+    """變化（好球帶單位）→「往下 2.2 格、往左 1 格」（1 格＝好球帶的 1/3）；都不到半格寫「幾乎直直進來」"""
+    parts = []
+    if abs(dv) * 3 >= 0.5:
+        parts.append(f"往{'下' if dv > 0 else '上'} {abs(dv) * 3:.1f} 格")
+    if abs(du) * 3 >= 0.5:
+        parts.append(f"往{'右' if du > 0 else '左'} {abs(du) * 3:.1f} 格")
+    return '、'.join(parts) if parts else '幾乎直直進來'
+
+
+class Profile:
+    """每張卡每個球種最後 0.25 秒的變化（中位數）。一球一球加（HUD），`text(卡們, 球種)` 給一句話"""
+    MIN_N = 3
+
+    def __init__(self, rows=()):
+        self.d = defaultdict(list)     # (卡, 球種) → [(du, dv)]
+        for r in rows:
+            self.add(r)
+
+    def add(self, r):
+        if r.get('result') not in ('STRIKE', 'BALL'):
+            return
+        du, dv = _fl(r.get('mv_du')), _fl(r.get('mv_dv'))
+        k, p = _card(r), r.get('pitch') or ''
+        if du is None or dv is None or not k or not p:
+            return
+        self.d[(k, p)].append((du, dv))
+
+    def get(self, cards, pitch):
+        v = [x for c in cards for x in self.d.get((c, pitch), ())]
+        if len(v) < self.MIN_N:
+            return None
+        return st.median(x[0] for x in v), st.median(x[1] for x in v), len(v)
+
+    def text(self, cards, pitch):
+        g = self.get(cards, pitch)
+        return None if g is None else cells_text(g[0], g[1])
+
+    def table(self, min_n=MIN_N):
+        """[(卡, 球種, 幾球, du, dv)]，球多的先"""
+        out = []
+        for (k, p), v in self.d.items():
+            if len(v) >= min_n:
+                out.append((k, p, len(v), st.median(x[0] for x in v), st.median(x[1] for x in v)))
+        out.sort(key=lambda x: -x[2])
+        return out
+
+
+def game_lines(rows, hist=(), top=6):
+    """賽後摘要：這場對手的卡用的球種最後怎麼跑（這場的球＋以前的紀錄一起算中位數）→ ['NH曲球：往下 3.6 格（74 球）', …]
+    同一個球種名字這場有好幾張卡在用才在前面寫卡的編號"""
+    this = [r for r in rows if r.get('pitcher_side') in ('opp', '') and r.get('result') in ('STRIKE', 'BALL')]
+    if not this:
+        return []
+    prof = Profile(list(hist) + list(rows))
+    use = defaultdict(int)
+    for r in this:
+        if _card(r) and r.get('pitch'):
+            use[(_card(r), r['pitch'])] += 1
+    names = defaultdict(int)
+    for (k, p) in use:
+        names[p] += 1
+    out = []
+    for (k, p), n in sorted(use.items(), key=lambda x: -x[1]):
+        g = prof.get([k], p)
+        if g is None:
+            continue
+        out.append(f"{k + ' ' if names[p] > 1 else ''}{p}：{cells_text(g[0], g[1])}（{g[2]} 球）")
+        if len(out) >= top:
+            break
+    return out
+
+
+def game_line(rows, hist=()):
+    """賽後摘要的一行"""
+    ls = game_lines(rows, hist)
+    return ('對手的球最後 0.25 秒怎麼跑（1 格＝好球帶的 1/3）：' + '｜'.join(ls)) if ls else ''
+
+
+def exam(rows, hist=()):
+    """出手判斷（只記錄）的成績：有 rel_p、落點可靠的好壞球。回傳 dict"""
+    seen = defaultdict(lambda: defaultdict(int))
+    for r in hist:
+        if _card(r) and r.get('pitch'):
+            seen[_card(r)][r['pitch']] += 1
+    res = {'n': 0, 'ok': 0, 'inz': 0, 'sure': 0, 'sure_ok': 0, 'left': [], 'chase': 0, 'chase_warn': 0,
+           'pn': 0, 'p1': 0, 'p2': 0}
+    try:
+        import batbox
+    except Exception:
+        batbox = None
+    for r in rows:
+        p = _fl(r.get('rel_p'))
+        o = out_of_zone(r) if p is not None else None
+        if p is not None and o is not None:
+            res['n'] += 1
+            res['ok'] += (p >= 0.5) == bool(o)
+            res['inz'] += not o
+            if p >= REL_SURE:
+                res['sure'] += 1
+                res['sure_ok'] += bool(o)
+            lf = _fl(r.get('rel_left'))
+            if lf is not None:
+                res['left'].append(lf)
+            if o and r.get('pitcher_side') == 'opp' and batbox is not None and batbox.swing_of(r) == '1':
+                res['chase'] += 1
+                res['chase_warn'] += p >= REL_SURE
+        votes = [v.split(':')[0] for v in (r.get('rel_votes') or '').split('|') if v]
+        rep = seen.get(_card(r), {})
+        if votes and r.get('pitch') and sum(rep.values()) >= 10:
+            cand = [v for v in votes if v in rep][:2]
+            if cand:
+                res['pn'] += 1
+                res['p1'] += cand[0] == r['pitch']
+                res['p2'] += r['pitch'] in cand
+        if _card(r) and r.get('pitch'):
+            seen[_card(r)][r['pitch']] += 1
+    return res
+
+
+def exam_line(res):
+    if not res or not res['n']:
+        return ''
+    s = (f"出手判斷（只記錄，沒出聲）：{res['n']} 球，好球帶內外猜對 {100 * res['ok'] / res['n']:.0f}%"
+         f"（一律猜好球帶內 {100 * res['inz'] / res['n']:.0f}%）；很有把握說壞球 {res['sure']} 球、真的在好球帶外 {res['sure_ok']} 球")
+    if res['chase']:
+        s += f"；你追打的 {res['chase']} 球會提醒到 {res['chase_warn']} 球"
+    if res['left']:
+        s += f"；判斷時離球到中位數 {st.median(res['left']):.2f} 秒"
+    if res['pn']:
+        s += f"；球種（這張卡投過的裡面挑）第一名 {100 * res['p1'] / res['pn']:.0f}%、前兩名 {100 * res['p2'] / res['pn']:.0f}%"
+    return s
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    import store
+    rows = store.load()
+    rows.sort(key=lambda r: (r.get('game') or '', int(_fl(r.get('idx')) or 0)))
+    if argv and argv[0] == 'exam':
+        by = defaultdict(list)
+        for r in rows:
+            by[r.get('game')].append(r)
+        hist = []
+        for g, rs in by.items():
+            res = exam(rs, hist)
+            if res['n']:
+                print(g, exam_line(res))
+            hist += rs
+        print('全部：', exam_line(exam(rows)) or '還沒有出手判斷的紀錄（收集器 2.0.43 以後、或 add_tracks 補過的直播）')
+        return 0
+    prof = Profile(rows)
+    tab = prof.table()
+    if not tab:
+        print('還沒有變化幅度的紀錄（收集器 2.0.43 以後、或 add_tracks 補過的直播）')
+        return 0
+    print('每張卡每個球種最後 0.25 秒怎麼跑（中位數，1 格＝好球帶的 1/3）')
+    by = defaultdict(list)
+    for r in rows:
+        if r.get('result') in ('STRIKE', 'BALL') and _fl(r.get('mv_du')) is not None and r.get('pitch'):
+            by[r['pitch']].append((_fl(r['mv_du']), _fl(r['mv_dv']), r.get('throws') or ''))
+    print('\n球種（全部的卡；左右投分開）')
+    for p, v in sorted(by.items(), key=lambda x: -len(x[1]))[:30]:
+        parts = []
+        for t, name in (('R', '右投'), ('L', '左投'), ('', '不知道')):
+            w = [x for x in v if x[2] == t]
+            if len(w) >= 5:
+                parts.append(f"{name} {cells_text(st.median(x[0] for x in w), st.median(x[1] for x in w))}（{len(w)}）")
+        print(f"  {p}：{'｜'.join(parts) or f'{len(v)} 球'}")
+    print('\n每張卡')
+    for k, p, n, du, dv in tab[:60]:
+        print(f"  {k} {p}：{cells_text(du, dv)}（{n} 球）")
+    return 0
+
+
+if __name__ == '__main__':
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
+    sys.exit(main())

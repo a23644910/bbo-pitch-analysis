@@ -249,7 +249,7 @@ function renderLoc(){
   $('loc-h').textContent=`${st.balls}-${st.strikes} ${g}${fb?'（樣本少，顯示全部）':''}`;
   // 預測下一球（P4）：球種＝這張卡這個球數群的比例（樣本少往這張卡全部的比例靠）；好球帶內＝所有對手這個球數群，再往這張卡調
   const pr=st.d&&st.d.pred;
-  if(pr&&pr.mix&&pr.mix.length) $('loc-top').innerHTML=`下一球 ${esc(pr.mix[0][0])} <span class="num">${pr.mix[0][1]}%</span>`;
+  if(pr&&pr.mix&&pr.mix.length) $('loc-top').innerHTML=`下一球 ${esc(pr.mix[0][0])} <span class="num">${pr.mix[0][1]}%</span>${pr.move?`<span class="muted">・最後${esc(pr.move)}</span>`:''}`;
   else $('loc-top').innerHTML=m.top.length?`最常丟 ${esc(m.top[0][0])} <span class="num">${pct(m.top[0][1],m.n)}%</span>`:'還沒有資料';
   const zi=$('loc-zin');
   if(pr&&pr.zone_in!=null){ const z=pr.zone_in; zi.hidden=false; zi.className='zin'+(z<=35?' low':z>=65?' high':'');
@@ -351,13 +351,14 @@ function renderOpp(){
     if(!o.n&&!o.n_now) return `<div class="opp">${head}</div>`;
     const cards=o.cards.length?`<div class="oc p2">${o.cards.map(c=>`<span>${c.bar?`<img src="${esc(c.bar)}" alt="${esc(c.name||'投手卡')}" onload="refitOpp()" onerror="this.outerHTML='<i>${c.video?'直播裡的卡':'投手卡'}</i>'">`:'<i>直播裡的卡</i>'}<b class="num">${c.n}</b></span>`).join('')}</div>`:'';
     const L=[`<div class="ol"><b>招牌</b><span>${o.mix_n>=5?mixs(o.mix):`有球種的只有 ${o.mix_n} 球`}</span></div>`];
+    if(o.move&&o.move.length) L.push(`<div class="ol p6"><b>變化</b><span>${o.move.map(([k,t])=>`${esc(k)} ${esc(t)}`).join('｜')}</span></div>`);
     if(o.first) L.push(`<div class="ol p3"><b>第一球</b><span>${o.first.mix.length?mixs(o.first.mix):`只有 ${o.first.n} 球`}${o.first.zone!=null?`｜好球帶內 <b class="num">${o.first.zone}%</b>`:''}</span></div>`);
     if(o.box&&o.box.n) L.push(`<div class="ol p5"><b>框</b><span>${o.box.top.map(([k,v])=>`${esc(k)} <b class="num">${v}%</b>`).join('、')}（打出去 ${o.box.n} 次${o.box.small?`、縮框 ${o.box.small}`:''}）</span></div>`);
     if(o.two) L.push(`<div class="ol p1"><b>兩好球</b><span>${o.two.mix.length?mixs(o.two.mix):`只有 ${o.two.n} 球`}${o.two.zone!=null?`｜好球帶外 <b class="num">${100-o.two.zone}%</b>`:''}</span></div>`);
     return `<div class="opp">${head}${cards}${L.join('')}</div>`;}).join('');
-  // 放不下（3v3、小手機）：先拿掉卡的圖，再拿掉第一球、兩好球（整頁不捲動）
+  // 放不下（3v3、小手機）：先拿掉球的變化、卡的圖，再拿掉第一球、框、兩好球（整頁不捲動）
   const page=$('p-opp');
-  for(const cls of ['p2','p3','p5','p1']){ if(page.scrollHeight<=page.clientHeight+1) break; page.querySelectorAll('.'+cls).forEach(e=>e.remove()); }
+  for(const cls of ['p6','p2','p3','p5','p1']){ if(page.scrollHeight<=page.clientHeight+1) break; page.querySelectorAll('.'+cls).forEach(e=>e.remove()); }
 }
 function renderBat(){
   const B=st.d&&st.d.batter, img=$('bat-img');

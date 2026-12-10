@@ -9,11 +9,15 @@
   在投手到本壘那一大塊（TRACK_ROI，1920 基準）找藍圈（bbo_core.find_rings），每一格記下所有找到的圈。
 - 結果寫 `場次資料夾\\tracks_full.jsonl`：每一球一行 {"idx", "t0"（影片秒數）, "fps", "pts": [[距藍圈出現幾秒, [[x, y, 圈的大小], …]], …]}，
   座標都是 1920 基準（直播畫面有黑邊、倍率不同也換好了）。只記藍圈位置，沒有玩家 ID，可以整個傳給 Claude 分析。
-- 不改 pitches.csv、不動資料庫。一部 3 小時的直播（約 700 球）大概跟 add_boxes 差不多久。
+- v2.0.43：算完每一球最後 0.25 秒往哪跑（mv_du、mv_dv、mv_vis）和出手判斷（rel_p、rel_left、rel_votes，只記錄）寫回 pitches.csv
+  （原本的先備份成 pitches.pre_tracks.csv）、放進 SQLite（--no-store 不放）。已經有 tracks_full.jsonl 的場次加 --reuse：
+  不讀影片，只用那個檔重算（幾秒）。一部 3 小時的直播（約 700 球）讀影片大概跟 add_boxes 差不多久。
 """
 import argparse
+import csv
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -21,9 +25,8 @@ import cv2
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'engine'))
-from bbo_core import find_rings  # noqa: E402
-
-TRACK_ROI = (560, 380, 1360, 1010)   # 1920 基準：投手丘到本壘、好球帶下面一點（藍圈會經過的地方）
+import movement  # noqa: E402
+from movement import TRACK_ROI  # noqa: E402,F401  （以前在這裡定義；收集器也用同一個）
 BEFORE, AFTER = 0.6, 1.0     # 慢的球（蝴蝶球、曲球）藍圈出現後還會跑 0.5 秒以上，字卡約 0.8 秒出現
 
 
@@ -44,14 +47,8 @@ def _frames(cap, start, end, fps):
 
 
 def rings_in(frame):
-    """這一格畫面（遊戲範圍）在 TRACK_ROI 裡的藍圈 → [[x, y, 大小], …]（1920 基準）"""
-    h, w = frame.shape[:2]
-    s = w / 1920.0
-    x1, y1, x2, y2 = (int(round(v * s)) for v in TRACK_ROI)
-    out = []
-    for (x, y, rw, rh) in find_rings(frame[y1:y2, x1:x2], s):
-        out.append([round((x1 + x + rw / 2) / s, 1), round((y1 + y + rh / 2) / s, 1), round(rw / s, 1)])
-    return out
+    """這一格畫面（遊戲範圍）在 TRACK_ROI 裡的藍圈 → [[x, y, 大小], …]（1920 基準；影片每一格都看，不跳像素）"""
+    return movement.rings_in(frame, 1)
 
 
 def add_tracks(game_dir, video=None, before=BEFORE, after=AFTER, log=print):
@@ -103,17 +100,61 @@ def add_tracks(game_dir, video=None, before=BEFORE, after=AFTER, log=print):
     return len(rows), n_ok
 
 
+def fill_rows(game_dir, log=print):
+    """tracks_full.jsonl → 每一球的變化幅度＋出手判斷寫回 pitches.csv（備份 pitches.pre_tracks.csv）。回傳 (球數, 有變化幅度, 有出手判斷)"""
+    src = os.path.join(game_dir, 'pitches.csv')
+    with open(src, encoding='utf-8-sig') as f:
+        rd = csv.DictReader(f)
+        fields = list(rd.fieldnames or [])
+        rows = list(rd)
+    tracks = movement.load_full(game_dir)
+    n_mv = n_rel = 0
+    for r in rows:
+        for c in movement.FIELDS:
+            r[c] = ''
+        try:
+            d = tracks.get(int(r.get('idx')))
+        except (TypeError, ValueError):
+            d = None
+        movement.fill(r, d)
+        n_mv += r.get('mv_du', '') != ''
+        n_rel += r.get('rel_p', '') != ''
+    for c in movement.FIELDS:
+        if c not in fields:
+            fields.append(c)
+    bak = os.path.join(game_dir, 'pitches.pre_tracks.csv')
+    if not os.path.exists(bak):
+        shutil.copy(src, bak)
+    tmp = src + '.tmp'
+    with open(tmp, 'w', newline='', encoding='utf-8-sig') as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction='ignore')
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(tmp, src)
+    log(f'{os.path.basename(game_dir)}：{len(rows)} 球，算出最後怎麼跑 {n_mv} 球、出手判斷 {n_rel} 球（寫回 pitches.csv）')
+    return len(rows), n_mv, n_rel
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='讀過的直播：每一球藍圈從出現到進好球帶的整條路線（量球移動的幅度）')
     ap.add_argument('games', nargs='+')
     ap.add_argument('--video', default=None)
     ap.add_argument('--before', type=float, default=BEFORE, help='藍圈出現前幾秒開始看（預設 0.6）')
     ap.add_argument('--after', type=float, default=AFTER, help='藍圈出現後看到幾秒（預設 1.0）')
+    ap.add_argument('--reuse', action='store_true', help='已經有 tracks_full.jsonl 就不讀影片，只重算變化幅度和出手判斷')
+    ap.add_argument('--no-store', action='store_true', help='不要放進 SQLite')
     a = ap.parse_args(argv)
     if a.video and len(a.games) > 1:
         ap.error('--video 只能配一個場次資料夾')
     for g in a.games:
-        add_tracks(g.rstrip('\\/'), a.video, a.before, a.after)
+        g = g.rstrip('\\/')
+        if not (a.reuse and os.path.exists(os.path.join(g, 'tracks_full.jsonl'))):
+            add_tracks(g, a.video, a.before, a.after)
+        fill_rows(g)
+        if not a.no_store:
+            import store
+            ids = store.import_game(g)
+            print(f'  放進資料庫：{len(ids)} 場')
     return 0
 
 

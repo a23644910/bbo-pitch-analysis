@@ -48,6 +48,7 @@ from teams import TeamTracker, pitching_row, batting_row, fill_multi
 from sbnames import NameTracker
 from stance import batter_hand
 import batbox
+import movement
 import tabcards
 from dbreport import make_db_report
 
@@ -65,6 +66,11 @@ NEW_PITCH_GAP = 1.5     # 兩球的 ◎ 至少隔幾秒
 BURST_SEC = 1.2         # ◎ 出現後這段時間畫面讀快一點，記藍圈的移動路線
 BOX_FROM, BOX_TO, BOX_STEP = 0.2, 1.0, 0.09   # 打擊框：◎ 出現後這段時間找（打出去在 0.3～0.5 秒，框停約半秒）
 BURST_FPS = 30
+# 藍圈整條路線（v2.0.43，P5-0）：藍圈在好球帶附近（marker 區）之前就會出現 → 每一圈也在投手丘到本壘那一大塊（movement.TRACK_ROI，
+# 跳像素找，約 1 ms）找藍圈；看到了（◎ 還沒出現）就先讀快一點，那段也記進 tracks_full.jsonl
+EARLY_SEC = 0.8         # 最後一次在大範圍看到藍圈後，這麼久還沒有 ◎ 就不再讀快
+EARLY_KEEP = 1.0        # ◎ 出現時，往前留幾秒的藍圈位置
+EARLY_STATIC = 2.0      # 一直都看得到（不是球）超過這麼久就不理它（不讓收集器一直讀快）
 PRE_FRAMES = 8          # ◎ 出現前保留幾張畫面（看打者左右打、診斷用）
 TAB_HAND_AFTER, TAB_HAND_UNTIL = 0.25, 1.5   # 按下 TAB 後多久讀投手左右投（等卡片出來）、讀不到最多試到幾秒
 DIAG_PITCHES = 15       # 每場前幾球把投球過程的畫面存下來（給 Claude 研究軌跡）
@@ -199,7 +205,8 @@ class PitchTracker:
               'pitcher_id', 'pitcher_src', 'mode', 'pitcher_slot', 'pitcher_player', 'batter_slot', 'batter_player',
               'batter_hand', 'track_n', 'game_no',
               'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
-              'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws'] + list(tabcards.BAT_FIELDS)
+              'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws'] + list(tabcards.BAT_FIELDS) + \
+        list(movement.FIELDS)
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -225,6 +232,8 @@ class PitchTracker:
         self.count_by_kind = {'STRIKE': 0, 'BALL': 0, 'CONTACT': 0}
         self.game_no = 1
         self.tf = open(os.path.join(out_dir, 'tracks.jsonl'), 'a', encoding='utf-8')   # 每球藍圈的移動路線
+        self.tff = open(os.path.join(out_dir, 'tracks_full.jsonl'), 'a', encoding='utf-8')   # 藍圈整條路線（跟 add_tracks 同一種格式）
+        self.burst_fps = BURST_FPS
         self.prev_card = None   # (時間, 結果, 球種, 球速)：同一張字卡換鏡頭後又出現，不重複記
         self.duplicates = 0
         self.ui_scale = 1.0     # UI 放大倍率（即時遊戲＝1；影片由來源決定）
@@ -232,7 +241,7 @@ class PitchTracker:
         self.heavy = False      # 截圖很吃效能（Windows 放大過的大畫面）：少存研究用的軌跡圖、少看幾次左右打
         self.lossy = False      # 影片（壓縮過）：字卡每格都讀、留最清楚的
 
-    def start(self, now, sb_state, sb_time, tab, pid=None, team=None, names=None, pre=None):
+    def start(self, now, sb_state, sb_time, tab, pid=None, team=None, names=None, pre=None, early=None):
         if self.active is not None:
             self.finish()
         self.last_start = now
@@ -243,7 +252,8 @@ class PitchTracker:
                        'diag': self.idx < DIAG_PITCHES and self.save_images and not self.heavy and not self.lossy,
                        'diag_n': 0,   # 研究用的投球過程圖：影片本身就有，不存
                        'zone': None, 'zone_hand': None, 'zone_tries': 0, 'boxv': batbox.BoxVote(), 'box_next': BOX_FROM,
-                       'sw': batbox.SwingTrack(), 'sw_next': batbox.SWING_FROM, 'sw_imgs': []}
+                       'sw': batbox.SwingTrack(), 'sw_next': batbox.SWING_FROM, 'sw_imgs': [],
+                       'full': [[round(t - now, 3), rs] for t, rs in (early or []) if rs and now - EARLY_KEEP <= t < now]}
         # 好球帶白框的位置 → 打者左右打（左打整個往右 30 像素；比看頭盔準）。◎ 出現前最後一張先試
         # ◎ 出現前的畫面：打者還在打擊區站好 → 判斷左右打；前幾球存下來研究
         for t, fr in (pre or []):
@@ -281,13 +291,15 @@ class PitchTracker:
             a['diag_n'] += 1
             a.setdefault('diag_frames', []).append((round(t - a['t0'], 3), frame[int(y1 * sy):int(y2 * sy), int(x1 * sx):int(x2 * sx)].copy()))
 
-    def update(self, now, frame, regions, rings_frame):
+    def update(self, now, frame, regions, rings_frame, trk=None):
         a = self.active
         if a is None:
             return
         h, w = frame.shape[:2]
         if rings_frame:
             a['ring'] = rings_frame[:2]
+        if now - a['t0'] <= BURST_SEC and trk:
+            a['full'].append([round(now - a['t0'], 3), trk])
         if now - a['t0'] <= BURST_SEC:
             a['track'].append([round(now - a['t0'], 3)] + ([round(v, 1) for v in rings_frame] if rings_frame else []))
             self._look(now, frame)
@@ -448,6 +460,17 @@ class PitchTracker:
             # 好球帶跟著左右打（白框）；不知道左右打才用舊的固定框
             cell, u, v = cell_of(*loc, hand=row.get('batter_hand') or None)
             row.update(loc_x=f'{loc[0]:.0f}', loc_y=f'{loc[1]:.0f}', zone_u=f'{u:.2f}', zone_v=f'{v:.2f}', cell=cell)
+        # 藍圈整條路線（P5-0）：最後 0.25 秒往哪跑＋出手判斷（只記錄，不出聲）
+        try:
+            movement.fill(row, {'pts': a['full']})
+        except Exception:
+            pass
+        try:
+            self.tff.write(json.dumps({'idx': self.idx, 't0': round(a['t0'], 3), 'fps': self.burst_fps, 'live': True,
+                                       'pts': a['full']}, ensure_ascii=False) + '\n')
+            self.tff.flush()
+        except (OSError, ValueError):
+            pass
         if row['result'] == 'CONTACT':
             row['swing'] = '1'                       # 打出去一定有揮
         else:
@@ -497,6 +520,7 @@ class PitchTracker:
             self.finish()
         self.f.close()
         self.tf.close()
+        self.tff.close()
 
 
 def run(args, source, hotkeys=None):
@@ -549,6 +573,9 @@ def run(args, source, hotkeys=None):
     regions = frame_size = None
     light_det = mark_det = None
     ring_scale = 1.0
+    trk_stride = 1
+    early_buf = collections.deque(maxlen=60)   # ◎ 出現前在大範圍看到的藍圈 (時間, [[x, y, 大小], …])
+    early_seen, trk_on_since = -1e9, None
     # UI 放大倍率：即時遊戲不管解析度都是 1（UI 固定像素）；影片來源自己帶 ui_scale（記分板框寬 ÷ 331）
     ui_scale = float(getattr(source, "ui_scale", 1.0) or 1.0)
     tracker.ui_scale = ui_scale
@@ -628,6 +655,7 @@ def run(args, source, hotkeys=None):
                     ui_scale = 1.0
                     tracker.ui_scale = team_tracker.ui_scale = ui_scale
                     period, burst_fps, tracker.heavy = base_period, BURST_FPS, False
+                    tracker.burst_fps = burst_fps
                     if hasattr(source, "set_fast"):
                         source.set_fast(False)
                 if not cal_done and now - cal_last >= 1.0:
@@ -642,6 +670,7 @@ def run(args, source, hotkeys=None):
                             frame_size = None          # 區域、燈號門檻照新倍率重算
                             # 大畫面截一次很貴：平常每秒 5 次、球在飛每秒 15 次，研究用的軌跡圖先不存（2026-12-05 桌機掉幀）
                             period, burst_fps, tracker.heavy = max(base_period, 0.2), 15, True
+                            tracker.burst_fps = burst_fps
                             if hasattr(source, "set_fast"):
                                 source.set_fast(True)   # 大畫面改用 dxcam（12/5 擷取測試：45 ms → 9 ms）
                             lw, lh = int(round(raw_w / s_det)), int(round(raw_h / s_det))
@@ -659,6 +688,7 @@ def run(args, source, hotkeys=None):
                 light_det = ChangeDetector(light_min_pixels(ui_scale))
                 mark_det = MarkDetector(3)
                 ring_scale = w / BASE_W
+                trk_stride = movement.stride_for(ring_scale)
                 print(f"[紀錄] 遊戲畫面 {w}x{h}（UI 倍率 {ui_scale:g}）")
 
             # ---- TAB（看畫面）
@@ -734,6 +764,16 @@ def run(args, source, hotkeys=None):
                 x, y, rw, rh = max(rings, key=lambda q: q[2] * q[3])
                 ring_frame = tuple(to_base(regions["marker"][0] + x + rw / 2, regions["marker"][1] + y + rh / 2, w, h)) + \
                     (rw / ring_scale,)   # 第三個數字：圈的大小（1920 基準）
+            try:
+                trk = movement.rings_in(frame, trk_stride)
+            except Exception:
+                trk = []
+            if trk:
+                trk_on_since = now if trk_on_since is None else trk_on_since
+                if tracker.active is None and now - trk_on_since < EARLY_STATIC:
+                    early_seen = now         # 藍圈出現了、◎ 還沒：先讀快一點
+            else:
+                trk_on_since = None
             st0 = sb_state or {}
             ptrack.update(now, crop(frame, regions["players"]), (st0.get('inning'), st0.get('half')))
             team_tracker.update(now, frame)
@@ -752,9 +792,12 @@ def run(args, source, hotkeys=None):
                            batter_player_now(sb_state, tm, team_tracker, name_tracker))
             if mark_det.update(len(rings)) and now - tracker.last_start >= NEW_PITCH_GAP:
                 tracker.start(now, sb_state, sb_time, tab_on, ptrack.current, team_tracker.current(now), name_tracker.pid,
-                              pre=list(pre_buf))
-            tracker.update(now, frame, regions, ring_frame)
+                              pre=list(pre_buf), early=list(early_buf))
+                early_buf.clear()
+            tracker.update(now, frame, regions, ring_frame, trk=trk)
             pre_buf.append((now, frame))
+            if trk and tracker.active is None:
+                early_buf.append((now, trk))
 
             # ---- F8
             if hotkeys is not None and hotkeys.manual:
@@ -800,7 +843,8 @@ def run(args, source, hotkeys=None):
             tot_proc += max(0.0, dt - grab_dt)
             tot_n += 1
             act = tracker.active
-            p_now = (1.0 / burst_fps) if act is not None and now - act['t0'] <= BURST_SEC else period   # 球在飛：讀快一點
+            flying = (act is not None and now - act['t0'] <= BURST_SEC) or (act is None and now - early_seen <= EARLY_SEC)
+            p_now = (1.0 / burst_fps) if flying else period   # 球在飛：讀快一點
             if video and act is None and now - in_game_t > IDLE_AFTER:
                 p_now = IDLE_PERIOD     # 影片：大廳、選單（30 秒沒看到記分板也沒有 TAB）→ 每秒看 2 格就好
             if video:
@@ -892,6 +936,7 @@ def run(args, source, hotkeys=None):
         exam_line = ''
         guess_line = ''
         chase_line = ''
+        move_line = rel_line = ''
         if not video:
             try:   # 你猜 vs 程式猜（v2.0.34）：你打擊時框放哪＝你猜的位置，跟程式建議的框比誰離落點近
                 import opponents
@@ -921,6 +966,20 @@ def run(args, source, hotkeys=None):
                     json.dump({'this': dict(this), 'all': {k: v for k, v in ex.items() if k != 'games'}}, f, ensure_ascii=False)
             except Exception as e:
                 print(f"[紀錄] 預測考試失敗：{e}")
+            try:   # 藍圈整條路線（v2.0.43，P5）：對手的球最後怎麼跑＋出手判斷（只記錄，沒出聲）
+                import opponents
+                import predict
+                allr = predict.sort_rows(opponents.load(db.folder))
+                gids = {gid for gid, _ in games}
+                this_rows = [r for r in allr if r.get('game') in gids]
+                hist = [r for r in allr if r.get('game') not in gids]
+                move_line = movement.game_line(this_rows, hist)
+                rel_line = movement.exam_line(movement.exam(this_rows, hist))
+                for x in (move_line, rel_line):
+                    if x:
+                        print(f"[紀錄] {x}")
+            except Exception as e:
+                print(f"[紀錄] 球最後怎麼跑／出手判斷沒算成：{e}")
         try:
             title = f"BBO 賽後摘要 {datetime.datetime.fromtimestamp(start):%m/%d %H:%M}"
             rp = make_report(os.path.join(out_dir, "pitches.csv"), db_folder=db.folder, title=title)
@@ -940,11 +999,11 @@ def run(args, source, hotkeys=None):
                 html_txt = html_txt.replace("</h1>", "</h1><p>這次開著打了 %d 場（下面是全部合在一起）：%s</p>" % (len(games), "　".join(links)), 1)
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt)
-            if exam_line or guess_line:
+            if exam_line or guess_line or move_line or rel_line:
                 import html as _html
                 with open(rp, encoding="utf-8") as f:
                     html_txt = f.read()
-                extra = ''.join(f"<p>{_html.escape(x)}</p>" for x in (exam_line, guess_line, chase_line) if x)
+                extra = ''.join(f"<p>{_html.escape(x)}</p>" for x in (exam_line, guess_line, chase_line, move_line, rel_line) if x)
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt.replace("</h1>", f"</h1>{extra}", 1))
             print(f"[紀錄] 賽後摘要：{rp}")
