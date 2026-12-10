@@ -429,7 +429,7 @@ class PitchTracker:
         if row['result'] == 'CONTACT':
             row['swing'] = '1'                       # 打出去一定有揮
         else:
-            # 影片用直播標答案定的門檻；比賽當下壞球分數比較高，先用 SWING_YES_LIVE（batbox 的說明）
+            # 影片用直播標答案定的門檻；比賽當下（桌機放大畫面取樣隔 0.133 秒）分數比較高，用 SWING_YES_LIVE（batbox 的說明）
             row['swing'], sc = a['sw'].result(yes=batbox.SWING_YES if self.lossy else batbox.SWING_YES_LIVE)
             row['swing_score'] = '' if sc is None else sc
             row['swing_dt'] = '' if a['sw'].dt is None else a['sw'].dt

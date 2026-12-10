@@ -173,6 +173,9 @@ for hand in ('R', 'L'):
 # 分析用：比賽當下的用分數重新判斷、直播的用存的
 assert B.swing_of({'result': 'BALL', 'swing': '1', 'swing_score': '40.6', 'source': 'live'}) == ''
 assert B.swing_of({'result': 'STRIKE', 'swing': '1', 'swing_score': '47', 'source': 'live'}) == '1'
+# 12/10 標答案：比賽當下 44.2、44.7 是沒揮（看完球放鬆、鏡頭拉近）→ 45 以下不算揮；45.0 是揮
+assert B.swing_of({'result': 'STRIKE', 'swing': '1', 'swing_score': '44.7', 'source': 'live'}) == ''
+assert B.swing_of({'result': 'STRIKE', 'swing': '1', 'swing_score': '45.0', 'source': 'live'}) == '1'
 assert B.swing_of({'result': 'BALL', 'swing': '1', 'swing_score': '106.4'}) == ''              # 鏡頭切換
 assert B.swing_of({'result': 'STRIKE', 'swing': '1', 'swing_score': '40.6', 'source': 'video_own'}) == '1'
 assert B.swing_of({'result': 'STRIKE', 'swing': '0', 'swing_score': '', 'source': 'live'}) == '0'
