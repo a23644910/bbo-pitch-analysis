@@ -613,7 +613,8 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
     return rows
 
 
-DUP_FILL = ('box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score')
+DUP_FILL = ('box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score',
+            'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w')
 DUP_TOL = 0.7          # 對齊之後同一球兩邊差不到這麼多秒
 LAST_DUPS = []         # 最近一次 load 找到的重複：[(比賽當下的場次, 直播的場次, 時間差, 對上幾球, 拿掉幾球)]
 

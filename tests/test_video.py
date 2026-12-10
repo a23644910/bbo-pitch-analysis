@@ -152,3 +152,22 @@ for gap, want_rows in ((5.0, 2), (2.0, 1)):
     assert len(tk.rows) == want_rows, (gap, len(tk.rows))
 bcol.read_card = _orig_read_card
 print('字卡投票測試通過（只出現一格的誤認不會蓋過讀到好幾格的球種；隔 5 秒一樣的兩顆都記、隔 2 秒算重複）')
+
+# 4. 你自己的框（2.0.34）：◎ 出現前那張畫面切下框那塊、收尾找 → mybox_col／mybox_row（直播真的畫面：框在左上那格）
+import batbox  # noqa: E402
+smp = cv2.imdecode(np.fromfile(os.path.join(ROOT, 'tests', 'baseline', 'mybox', 's1130_p0009.jpg'), np.uint8), cv2.IMREAD_COLOR)
+c75 = np.zeros((810, 1440, 3), np.uint8)
+x0, y0 = int(batbox.MY_ROI[0] * 0.75), int(batbox.MY_ROI[1] * 0.75)
+c75[y0:y0 + smp.shape[0], x0:x0 + smp.shape[1]] = smp
+pre_fr = cv2.resize(c75, (1920, 1080), interpolation=cv2.INTER_CUBIC)
+for side_sb, want in (({}, ('0', '0')), ({'visible': True, 'batting': 'home', 'me_row': 'away'}, ('', ''))):
+    bcol.read_card = _fake_cards([('羅曼V2', 0.9, 169.4)] * 2)
+    tk = bcol.PitchTracker(os.path.join(TMP, 'mybox'), _NoWriter(), None, save_images=False)
+    tk.start(0.0, side_sb, None, False, pre=[(-0.1, pre_fr)])
+    for k in range(2):
+        tk.update(bcol.CARD_START + 0.05 * k, blank, regions, None)
+    tk.close()
+    got = (str(tk.rows[-1]['mybox_col']), str(tk.rows[-1]['mybox_row']))
+    assert got == want, (side_sb, got, tk.rows[-1].get('pitcher_side'))
+bcol.read_card = _orig_read_card
+print('你自己的框測試通過（◎ 前那張找到左上那格；我們守備時不找）')

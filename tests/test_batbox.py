@@ -4,7 +4,8 @@
 - 四個角都在、少一個角（被打者擋住）都找得到框；只有好球帶白框、沒有框時不能亂找
 - 黃色的角認成 yellow
 - 1360×768、3360×1890（Windows 放大）的畫面一樣找得到（3D 畫面照比例）
-- add_boxes：假影片＋假場次，被打出去那球補上框、每一球補上左右打
+- add_boxes：假影片＋假場次，被打出去那球補上框、每一球補上左右打、藍圈前看得到框的那球補上你自己的框
+- 你自己的框（find_mybox）：兩部直播真的畫面（tests/baseline/mybox：出手後、藍圈出現前那張，只切框那塊）
 GitHub Actions 每次跑（python tests/test_batbox.py）。"""
 import csv
 import json
@@ -99,7 +100,7 @@ rect = box_rect('R', 0.6, 0.4)
 for i in range(120):
     t = i / 30
     f = canvas('R' if t < 3.0 else 'L')
-    if 2.4 <= t <= 2.9:
+    if 2.4 <= t <= 2.9 or 1.6 <= t <= 1.8:      # 1.6～1.8 秒：藍圈出現前（你自己打擊時整個打席都看得到）
         f = put_corners(f, rect)
     wr.write(f)
 wr.release()
@@ -120,6 +121,11 @@ assert r1['batter_hand'] == 'R' and r1['zone_hand'] == 'R' and r2['batter_hand']
 assert abs(float(r1['box_cu']) - 0.6) < 0.04 and abs(float(r1['box_cv']) - 0.4) < 0.04 and r1['box_color'] == 'white', r1
 assert r2['box_cu'] == '' and os.path.exists(os.path.join(gd, 'pitches.pre_box.csv'))
 assert r1['swing'] == '1' and r2['swing'] == '0', (r1['swing'], r2['swing'], r2['swing_score'])   # 打出去＝有揮；沒動＝沒揮
+assert (r1['mybox_col'], r1['mybox_row'], r1['mybox_src']) == ('2', '0', 'corner') and r2['mybox_col'] == '', r1   # 右上那格
+add_boxes.add_boxes(gd, log=lambda *a: None, mybox_only=True)                    # 只補你的框：揮棒、框不動
+with open(os.path.join(gd, 'pitches.csv'), encoding='utf-8-sig') as f:
+    q1, q2 = list(csv.DictReader(f))
+assert (q1['mybox_col'], q1['mybox_row']) == ('2', '0') and q1['box_cu'] == r1['box_cu'] and q2['swing'] == '0', (q1, q2)
 
 # 揮棒：打者那一側連續兩張大變化（棒子掃過去）→ 揮；只有小晃動 → 沒揮
 def cut_scene(f):
@@ -181,6 +187,33 @@ assert B.swing_of({'result': 'STRIKE', 'swing': '1', 'swing_score': '40.6', 'sou
 assert B.swing_of({'result': 'STRIKE', 'swing': '0', 'swing_score': '', 'source': 'live'}) == '0'
 assert B.swing_of({'result': 'CONTACT'}) == '1'
 print(f"打擊框測試通過：左右打、四角／三角、黃框、1360／3360 畫面、投票、揮棒、補直播（框中心 {r1['box_cu']}, {r1['box_cv']}）")
+
+# 你自己的框（v2.0.34）：直播真的畫面，出手後、藍圈出現前那張（my_crop 切下來的那塊，0.75 倍）
+# 四個角（白）優先；黃色的角在糊的直播上對不到 → 找淡藍框本身；隊友、對手打擊時（沒有你的框）不能亂找
+with open(os.path.join(ROOT, 'tests', 'baseline', 'mybox', 'labels.csv'), encoding='utf-8') as f:
+    labs = list(csv.DictReader(f))
+bad = []
+for lb in labs:
+    img = cv2.imdecode(np.fromfile(os.path.join(ROOT, 'tests', 'baseline', 'mybox', lb['file']), np.uint8), cv2.IMREAD_COLOR)
+    got = B.find_mybox(img, lb['hand'] or None, 0.75, B.MY_ROI[:2])
+    want = (int(lb['col']), int(lb['row']), lb['src']) if lb['col'] != '' else None
+    if (got and (got['col'], got['row'], got['src'])) != want and not (got is None and want is None):
+        bad.append((lb['file'], want, got))
+assert not bad, bad
+n_my = sum(1 for lb in labs if lb['col'] != '')
+assert n_my >= 15 and len(labs) - n_my >= 12, (n_my, len(labs))
+# 同一張畫面整張給、放大 1.75 倍（桌機 Windows 放大）也一樣
+img = cv2.imdecode(np.fromfile(os.path.join(ROOT, 'tests', 'baseline', 'mybox', 's1130_p0009.jpg'), np.uint8), cv2.IMREAD_COLOR)
+full = np.zeros((810, 1440, 3), np.uint8)
+x0, y0 = int(B.MY_ROI[0] * 0.75), int(B.MY_ROI[1] * 0.75)
+full[y0:y0 + img.shape[0], x0:x0 + img.shape[1]] = img
+for fr in (full, cv2.resize(full, (3360, 1890), interpolation=cv2.INTER_CUBIC)):
+    got = B.find_mybox(fr, 'R')
+    assert got and (got['col'], got['row']) == (0, 0), got
+    c, sc, off = B.my_crop(fr)
+    got = B.find_mybox(c, 'R', sc, off)
+    assert got and (got['col'], got['row']) == (0, 0), got
+print(f'你自己的框測試通過：真的畫面 {len(labs)} 張（你的框 {n_my} 張、別人打擊 {len(labs) - n_my} 張）')
 
 # 好球帶跟著左右打（report.zone_uv／outside）：右打右邊一點點的壞球、左打算好球帶內
 import report as R  # noqa: E402

@@ -1,15 +1,20 @@
 # -*- coding: utf-8 -*-
-"""打擊框（P3-2）＋好球帶白框（左右打）。
+"""打擊框（P3-2）＋好球帶白框（左右打）＋你自己的框（v2.0.34）。
 
 畫面上看得到的事（12/9 從 11/30 深夜、12/8 兩部直播切的 2,240 張畫面看的）：
-- 球被打出去（界內、界外）的那一刻，好球帶附近會畫出**打者框的四個角**（直角三角形、黑框），停約半秒（藍圈出現後 0.3～0.9 秒），
-  鏡頭切到球場就沒了。大多是白色；黃色、比較小（約小 10%）的是**縮框**（使用者 12/9 確認；兩好球後從沒出現過）。
-  你這隊打擊、輪到你自己打時，你的框整打席都看得到（白色、半透明底）。
+- 球被打出去（界內、界外）的那一刻，好球帶附近會畫出**四個角**（直角三角形、黑框），停約半秒（藍圈出現後 0.3～0.9 秒），
+  鏡頭切到球場就沒了。大多是白色；黃色的是**縮框**（使用者 12/9 確認；兩好球後從沒出現過）。
+- 你這隊打擊、輪到你自己打時，整個打席都看得到：四個角＋**你真正的框**（半透明白底、淡藍色邊的方塊，只有你自己的看得到）。
+  12/10 看兩部直播 32 球你自己打擊、投手出手前的畫面：淡藍框只在 3×3 九個位置（中心約在白框的 0.25／0.5／0.75），
+  大小跟著打者卡（寬約白框的 0.7～1.16 倍、有的比較高或比較寬）；四個角圍住白框和你的框，**四個角的中心只會在 0.4／0.5／0.6**，
+  跟淡藍框的九個位置一對一（32 球全對得上）→ 四個角的中心＝框放在哪一格（左中右、上中下），不是框真正的中心。
+  投手出手後框不能移動（使用者 12/10）→ 出手後到藍圈出現前那張畫面的框＝你猜這球會來哪一格。
 - 好球帶白框（3D 畫面，照畫面比例縮放）：右打 x 867～1033、左打往右約 30 像素 897～1064，y 749～909（1920 基準）。
   左打時整個往右移 → 用白框的位置就知道打者左右打。
 
-find_box(frame)：一張畫面裡的打者框 → {'rect': (x1, y1, x2, y2) 1920 基準, 'color': 'white'|'yellow', 'n': 找到幾個角, 'score'}
+find_box(frame)：一張畫面裡的四個角 → {'rect': (x1, y1, x2, y2) 1920 基準, 'color': 'white'|'yellow', 'n': 找到幾個角, 'score'}
 zone_frame(frame)：好球帶白框 → ((x1, y1, x2, y2) 1920 基準, 'R'|'L')
+find_mybox(frame, hand)：藍圈出現前那張畫面裡你自己的框放哪一格 → {'col': 0～2（左→右）, 'row': 0～2（上→下）, 'color', 'src', 'w'}
 BoxVote：一球的好幾格畫面投票，留最多格一致的框。
 """
 import os
@@ -43,11 +48,12 @@ def _templates():
     return _T
 
 
-def _work(frame):
-    """畫面 → 工作用的灰階小圖（ROI、0.75 倍）＋換回 1920 基準用的資料"""
+def _work(frame, s=None, off=(0, 0)):
+    """畫面 → 工作用的小圖（ROI、0.75 倍）。frame 也可以是切下來的一塊：s＝倍率、off＝那塊左上角（1920 基準）"""
     h, w = frame.shape[:2]
-    s = w / 1920.0
-    x0, y0, x1, y1 = [int(round(v * s)) for v in ROI]
+    s = s or w / 1920.0
+    x0, y0, x1, y1 = [int(round((v - off[i % 2]) * s)) for i, v in enumerate(ROI)]
+    x0, y0 = max(x0, 0), max(y0, 0)
     x1, y1 = min(x1, w), min(y1, h)
     crop = frame[y0:y1, x0:x1]
     if crop.size == 0:
@@ -106,8 +112,8 @@ def _color(crop, rect):
     return 'yellow' if np.median(ss) > 100 else 'white'
 
 
-def find_box(frame):
-    crop = _work(frame)
+def find_box(frame, s=None, off=(0, 0)):
+    crop = _work(frame, s, off)
     if crop is None:
         return None
     g = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -180,6 +186,127 @@ def relative(rect, hand=None, zone=None):
     zx1, zy1, zx2, zy2 = zone
     return tuple(round(v, 3) for v in ((rect[0] - zx1) / (zx2 - zx1), (rect[1] - zy1) / (zy2 - zy1),
                                        (rect[2] - zx1) / (zx2 - zx1), (rect[3] - zy1) / (zy2 - zy1)))
+
+
+# ---------------------------------------------------------------
+# 你自己的框（v2.0.34）：藍圈出現前那張畫面（投手已經出手、框不能動了）
+# 1) 四個角（find_box，白的）→ 中心 0.4／0.5／0.6 → 哪一格；
+# 2) 四個角找不到（黃色的縮框在糊的直播上對不到樣板）→ 找淡藍框本身（find_square）。
+# 12/10 兩部直播 70 球你這隊打擊、出手前 0.3／0.2／0.1 秒各一張（420 張）：你自己打的 32 球 96 張全找到，
+#   別人打（隊友、對手）324 張 0 張誤認；兩種都找到的 77 張有 72 張同一格，不同的 5 張是淡藍框找錯（四個角對）→ 四個角優先。
+# ---------------------------------------------------------------
+MY_ROI = (780, 660, 1160, 1010)        # 1920 基準：四個角（ROI）和淡藍框（SQ_ROI）都在裡面
+SQ_ROI = (790, 670, 1150, 1000)
+SQ_RIDGE = 10.0                         # 細亮線：比左右（上下）3 像素外亮多少
+SQ_FILL = 16.0                          # 框裡比框外白多少（三個顏色裡最小的那個；半透明白底）：真的框 25～45、別的 ≤10
+SQ_COV = 0.6                            # 邊上有線的比例
+SQ_K = 0.96                             # 下緣常壓到本壘板看不清楚：用寬度估高度
+MYBOX_CENTER = (0.25, 0.5, 0.75)        # 九個位置的框中心（相對白框，大約；框的大小跟著打者卡）
+
+
+def my_crop(frame):
+    """藍圈出現前那張畫面：只留框那塊（複製一份，收尾再找，不拖慢球在飛時的截圖）→ (小圖, 倍率, 左上角)"""
+    h, w = frame.shape[:2]
+    s = w / 1920.0
+    x0, y0, x1, y1 = [int(round(v * s)) for v in MY_ROI]
+    return frame[max(y0, 0):min(y1, h), max(x0, 0):min(x1, w)].copy(), s, (MY_ROI[0], MY_ROI[1])
+
+
+def _peaks(p, k=10, sup=3, mn=25):
+    p = p.astype(np.float32).copy()
+    out = []
+    for _ in range(k):
+        i = int(np.argmax(p))
+        if p[i] < mn:
+            break
+        out.append(i)
+        p[max(0, i - sup):i + sup + 1] = 0
+    return sorted(out)
+
+
+def find_square(frame, s=None, off=(0, 0)):
+    """淡藍框（半透明白底）→ (x1, y1, x2, y2) 1920 基準；沒有回傳 None"""
+    h, w = frame.shape[:2]
+    s = s or w / 1920.0
+    x0, y0, x1, y1 = SQ_ROI
+    a, b = int(round((x0 - off[0]) * s)), int(round((y0 - off[1]) * s))
+    crop = frame[max(b, 0):int(round((y1 - off[1]) * s)), max(a, 0):int(round((x1 - off[0]) * s))]
+    if crop.size == 0 or a < 0 or b < 0:
+        return None
+    W, H = x1 - x0, y1 - y0
+    if crop.shape[1] != W or crop.shape[0] != H:
+        crop = cv2.resize(crop, (W, H), interpolation=cv2.INTER_AREA if s > 1 else cv2.INTER_LINEAR)
+    g = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    white = crop.min(2).astype(np.float32)          # 半透明白底：三個顏色裡最小的那個變大最多
+    mx = np.zeros(g.shape, bool)
+    my = np.zeros(g.shape, bool)
+    mx[:, 3:-3] = g[:, 3:-3] - np.maximum(g[:, :-6], g[:, 6:]) > SQ_RIDGE
+    my[3:-3, :] = g[3:-3, :] - np.maximum(g[:-6, :], g[6:, :]) > SQ_RIDGE
+    cols, rows = _peaks(mx.sum(0)), _peaks(my.sum(1))
+
+    def vcov(x, ya, yb):
+        return float(mx[ya:yb, max(0, x - 2):x + 3].any(1).mean()) if yb > ya else 0.0
+
+    def hcov(y, xa, xb):
+        return float(my[max(0, y - 2):y + 3, xa:xb].any(0).mean()) if xb > xa else 0.0
+
+    def fill_v(x, ya, yb, side):     # side=1：框在右邊
+        i = white[ya:yb, x + 5:x + 11] if side > 0 else white[ya:yb, max(0, x - 10):x - 4]
+        o = white[ya:yb, max(0, x - 10):x - 4] if side > 0 else white[ya:yb, x + 5:x + 11]
+        return float(np.median(i.mean(1) - o.mean(1))) if i.size and o.size else -99.0
+
+    def fill_h(y, xa, xb, side):     # side=1：框在下面
+        i = white[y + 5:y + 11, xa:xb] if side > 0 else white[max(0, y - 10):y - 4, xa:xb]
+        o = white[max(0, y - 10):y - 4, xa:xb] if side > 0 else white[y + 5:y + 11, xa:xb]
+        return float(np.median(i.mean(0) - o.mean(0))) if i.size and o.size else -99.0
+
+    best = None
+    for xl in cols:
+        for xr in cols:
+            wd = xr - xl
+            if not 100 <= wd <= 200:
+                continue
+            for yt in rows:
+                yb_est = yt + int(round(wd * SQ_K))
+                if yb_est >= H - 2:
+                    continue
+                ym = yt + int(wd * 0.7)     # 左右兩邊只看上面 70%（下面常壓到本壘板）
+                c = (vcov(xl, yt + 8, ym), vcov(xr, yt + 8, ym), hcov(yt, xl + 8, xr - 8))
+                if min(c) < SQ_COV:
+                    continue
+                f = (fill_v(xl, yt + 10, ym, 1), fill_v(xr, yt + 10, ym, -1), fill_h(yt, xl + 10, xr - 10, 1))
+                if min(f) < SQ_FILL:
+                    continue
+                yb = yb_est
+                for r in rows:
+                    if abs(r - yb_est) <= 10 and hcov(r, xl + 8, xr - 8) >= 0.5 and fill_h(r, xl + 10, xr - 10, -1) >= SQ_FILL:
+                        yb = r
+                key = (min(c), min(f))
+                if best is None or key > best[0]:
+                    best = (key, (xl + x0, yt + y0, xr + x0, yb + y0))
+    return None if best is None else tuple(float(v) for v in best[1])
+
+
+def _lvl(x, lo, hi):
+    return 0 if x < lo else 2 if x > hi else 1
+
+
+def find_mybox(frame, hand=None, s=None, off=(0, 0)):
+    """藍圈出現前那張畫面裡你自己的框 → {'col': 0／1／2（畫面左→右）, 'row': 0／1／2（上→下）,
+    'color': 'white'|'yellow'|None, 'src': 'corner'|'square', 'w': 框寬（相對白框，淡藍框才有）}；沒有回傳 None。
+    frame 也可以是 my_crop 切下來的那塊（s、off 照 my_crop 回傳的給）。"""
+    hand = hand if hand in ZONE_X else 'R'
+    b = find_box(frame, s, off)
+    if b:
+        u1, v1, u2, v2 = relative(b['rect'], hand)
+        return {'col': _lvl((u1 + u2) / 2, 0.45, 0.55), 'row': _lvl((v1 + v2) / 2, 0.45, 0.55),
+                'color': b['color'], 'src': 'corner', 'w': None}
+    q = find_square(frame, s, off)
+    if q:
+        u1, v1, u2, v2 = relative(q, hand)
+        return {'col': _lvl((u1 + u2) / 2, 0.4, 0.6), 'row': _lvl((v1 + v2) / 2, 0.4, 0.6),
+                'color': None, 'src': 'square', 'w': round(u2 - u1, 2)}
+    return None
 
 
 class BoxVote:

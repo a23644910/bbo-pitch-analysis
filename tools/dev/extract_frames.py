@@ -2,12 +2,13 @@
 """從讀過的直播切出「一球前後」的畫面（P3-1 揮棒偵測、P3-2 打擊框的研究資料）。
 
     python tools/dev/extract_frames.py 場次資料夾 [場次資料夾…] [--video 影片檔] [--n-contact 30] [--n-strike 30]
-           [--n-ball 10] [--from -0.3] [--to 1.2] [--step 0.1] [--scale 0.75] [--out 輸出資料夾] [--zip-mb 9]
+           [--n-ball 10] [--from -0.3] [--to 1.2] [--step 0.1] [--scale 0.75] [--out 輸出資料夾] [--zip-mb 9] [--side opp]
 
 - 場次資料夾＝讀影片的結果（data\\video\\captures\\bbo_…），要有 meta.json（影片在哪、影片第 0 秒的時間）和 pitches.csv。
   影片不在 meta.json 記的位置就用 --video 指定（只給一個場次資料夾時）。
 - 每一球從「藍圈出現」（pitches.csv 的 unix_time）前 0.3 秒到後 1.2 秒，每 0.1 秒一張。
   被打出去的（CONTACT：看打擊框）、好球（STRIKE：看有沒有揮棒）、壞球（BALL：對照）各挑幾球，平均分散在整部直播。
+  --side opp／me／mate：只挑對手投（你這隊打擊）／你投／隊友投的球。
 - 只切畫面中間（好球帶、打者、打擊框那塊，1920 基準 x 480～1440、y 380～1080），**不含記分板、隊伍欄、右下名字條**
   （沒有其他玩家的 ID），再縮小（預設 0.75 倍）存 jpg。
 - 輸出：<輸出資料夾>\\<場次>\\*.jpg、index.csv（每張圖是哪一球、幾秒）；再打包成每包 --zip-mb 以內的
@@ -25,9 +26,9 @@ import cv2
 CROP = (480, 380, 1440, 1080)    # 1920×1080 基準（3D 畫面照比例縮放）
 
 
-def pick(rows, result, n):
-    """這種結果的球平均挑 n 個（整部直播前後都有）"""
-    rs = [r for r in rows if r.get('result') == result and r.get('unix_time')]
+def pick(rows, result, n, side=None):
+    """這種結果的球平均挑 n 個（整部直播前後都有）；side：只挑這一方投的（pitcher_side）"""
+    rs = [r for r in rows if r.get('result') == result and r.get('unix_time') and (not side or r.get('pitcher_side') == side)]
     if n <= 0 or not rs:
         return []
     if len(rs) <= n:
@@ -36,7 +37,7 @@ def pick(rows, result, n):
     return [rs[int(i * step)] for i in range(n)]
 
 
-def extract(game_dir, video=None, n=(30, 30, 10), t_from=-0.3, t_to=1.2, step=0.1, scale=0.75, out=None, log=print):
+def extract(game_dir, video=None, n=(30, 30, 10), t_from=-0.3, t_to=1.2, step=0.1, scale=0.75, out=None, log=print, side=None):
     with open(os.path.join(game_dir, 'meta.json'), encoding='utf-8') as f:
         meta = json.load(f)
     v = meta.get('video') or {}
@@ -47,7 +48,7 @@ def extract(game_dir, video=None, n=(30, 30, 10), t_from=-0.3, t_to=1.2, step=0.
     rect = v.get('rect') or None
     with open(os.path.join(game_dir, 'pitches.csv'), encoding='utf-8-sig') as f:
         rows = list(csv.DictReader(f))
-    sel = pick(rows, 'CONTACT', n[0]) + pick(rows, 'STRIKE', n[1]) + pick(rows, 'BALL', n[2])
+    sel = pick(rows, 'CONTACT', n[0], side) + pick(rows, 'STRIKE', n[1], side) + pick(rows, 'BALL', n[2], side)
     sel.sort(key=lambda r: float(r['unix_time']))
     name = os.path.basename(os.path.normpath(game_dir))
     out_dir = os.path.join(out or os.path.join(game_dir, 'frames'), name)
@@ -142,11 +143,12 @@ def main(argv=None):
     ap.add_argument('--scale', type=float, default=0.75)
     ap.add_argument('--out', default=None, help='輸出資料夾（預設放在場次資料夾的 frames\\）')
     ap.add_argument('--zip-mb', type=float, default=9.0, help='每包 zip 最大幾 MB（0＝不打包）')
+    ap.add_argument('--side', choices=('opp', 'me', 'mate'), default=None, help='只挑這一方投的球（opp＝你這隊打擊）')
     a = ap.parse_args(argv)
     if a.video and len(a.games) > 1:
         ap.error('--video 只能配一個場次資料夾')
     for g in a.games:
-        d, n, m = extract(g, a.video, (a.n_contact, a.n_strike, a.n_ball), a.t_from, a.t_to, a.step, a.scale, a.out)
+        d, n, m = extract(g, a.video, (a.n_contact, a.n_strike, a.n_ball), a.t_from, a.t_to, a.step, a.scale, a.out, side=a.side)
         if a.zip_mb > 0 and m:
             zs = zip_parts(d, f'frames_{os.path.basename(d)}', a.zip_mb)
             if zs:

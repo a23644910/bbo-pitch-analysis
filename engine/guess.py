@@ -1,0 +1,215 @@
+# -*- coding: utf-8 -*-
+"""你猜 vs 程式猜（v2.0.34）：你打擊時，你的框放哪一格＝你猜這球會來哪（使用者 12/10：投手出手後框不能移動）；
+程式也猜一格，每場比誰猜得準，並整理你放框的習慣，之後從你猜贏的情況學。
+
+- 你的框（batbox.find_mybox）：藍圈出現前那張畫面（投手已出手）你的框放在 3×3 哪一格（mybox_col／mybox_row，
+  畫面左→右、上→下）。框中心大約在白框的 0.25／0.5／0.75（batbox.MYBOX_CENTER；框的大小跟著打者卡）。
+  2.0.34 以前的紀錄沒有 mybox：用球打出去那一刻的四個角（box_cu／box_cv 只會是 0.4／0.5／0.6，對應同一格）——
+  只有沒打出去還看得到框的打者是你（隊友的框只有打出去時看得到），所以舊資料只算那些人的球。
+- 程式的框：這張卡（含同一個選手的卡）在這個球數群以前的落點（內外角照左右打翻好），往所有對手這個球數群的落點靠（8 球），
+  挑九格裡球最常來的那一格。每一球只用它之前的資料（跟預測考試一樣）。
+- 比的是「猜中」：球（藍圈）最靠近九格裡哪一格的中心，那一格跟你（程式）放的一樣。兩好球你多半把框放中間高度
+  （守內角或外角，蓋比較多），所以兩好球另外看「內外角猜對沒」。
+- 12/10 舊紀錄（只有打出去那一刻的四個角；沒打出去的球只看得到 43%／29%）：比賽當下 333 球 你 25%、程式 28%
+  （兩好球前 30% vs 28%）；自己的直播 395 球 你 27%、程式 24%（兩好球前 38% vs 23%）。兩好球你多半放中間高度，
+  只看內外角 你 40%、程式 51%。**有偏差**：舊紀錄的框大多是打出去才看到的，而猜對才比較打得到 → 你的成績偏高。
+  你的框整個打席都在、只有你看得到 → 2.0.34 起改在出手前那張畫面讀（batbox.find_mybox），你打擊的每一球都記得到，之後才準。
+
+用法：python engine/guess.py   （全部紀錄：你 vs 程式、每一場、你放框的習慣）
+"""
+import math
+import os
+import sys
+from collections import Counter, defaultdict
+
+GRID = (0.25, 0.5, 0.75)        # 九格的框中心（相對好球帶白框；跟 batbox.MYBOX_CENTER 一樣）
+CENTERS = [(u, v) for u in GRID for v in GRID]
+MID = (0.5, 0.5)
+PRIOR_N = 8
+GROUPS = ('first', 'ahead', 'even', 'behind', 'two', 'full')
+
+
+def _bat(r):
+    return r.get('batter_u') or r.get('batter_player') or ''
+
+
+def _hand(r):
+    h = r.get('zone_hand') or r.get('batter_hand') or ''
+    return h if h in ('R', 'L') else 'R'
+
+
+def _uv(r):
+    from report import zone_uv
+    z = zone_uv(r)
+    if not z or z[0] is None:
+        return None
+    u, v = float(z[0]), float(z[1])
+    return (u, v) if -0.5 <= u <= 1.5 and -0.5 <= v <= 1.5 else None
+
+
+def _lvl(x, lo, hi):
+    return 0 if x < lo else 2 if x > hi else 1
+
+
+def mybox(r):
+    """你的框在哪一格（畫面座標的框中心）＋從哪來：('pre'＝出手前那張、'contact'＝打出去那一刻的四個角)；沒有回傳 None"""
+    try:
+        if str(r.get('mybox_col', '')) not in ('', 'None') and str(r.get('mybox_row', '')) not in ('', 'None'):
+            return (GRID[int(float(r['mybox_col']))], GRID[int(float(r['mybox_row']))]), 'pre'
+    except (TypeError, ValueError, IndexError):
+        pass
+    try:
+        if float(r.get('box_frames') or 0) > 0 and r.get('box_cu') not in ('', None):
+            return (GRID[_lvl(float(r['box_cu']), 0.45, 0.55)], GRID[_lvl(float(r['box_cv']), 0.45, 0.55)]), 'contact'
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _io(p, hand):
+    """內外角座標：左打者整個左右翻過來（u 小＝內角，跟右打一樣）"""
+    return p if hand != 'L' else (1 - p[0], p[1])
+
+
+def _d(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def _cell(p):
+    """落點最靠近哪一格的中心"""
+    return min(CENTERS, key=lambda c: _d(c, p))
+
+
+def _best(pts, base):
+    """最常來的那一格（這張卡的落點，往所有對手這個球數群靠 PRIOR_N 球）；一樣多挑靠中間的"""
+    cp = Counter(_cell(x) for x in pts)
+    cb = Counter(_cell(x) for x in base)
+    nb = len(base)
+
+    def score(ct):
+        return ((cp[ct] + PRIOR_N * (cb[ct] / nb if nb else 0)) / (len(pts) + PRIOR_N), -_d(ct, MID))
+    return max(CENTERS, key=score)
+
+
+def me_ids(rows):
+    """你是哪個（些）打者編號：出手前看得到框的打者（只有你自己的看得到）；
+    舊資料再加上「有框、沒打出去」的打者（隊友的框只有打出去時看得到）"""
+    c = Counter()
+    for r in rows:
+        if r.get('pitcher_side') not in ('opp', '', None):
+            continue
+        m = mybox(r)
+        if m and (m[1] == 'pre' or r.get('result') in ('STRIKE', 'BALL')):
+            c[_bat(r)] += 1
+    return {b for b, n in c.items() if b and n >= 3}
+
+
+def where(p):
+    """九格的名字（內外角座標）"""
+    if abs(p[0] - 0.5) < 0.05 and abs(p[1] - 0.5) < 0.05:
+        return '正中'
+    return (('上' if p[1] < 0.45 else '下' if p[1] > 0.55 else '') + ('內' if p[0] < 0.45 else '外' if p[0] > 0.55 else '')) or '正中'
+
+
+def compare(rows, family=None, only=None):
+    """rows 照時間排好（opponents.load＋predict.sort_rows）。only：只算這些場次。
+    回傳 {'all': 統計, 'games': {場次: 統計}, 'habit': {球數群: Counter(位置)}, 'size': {球數群: Counter}, 'pitches': [每一球]}"""
+    import predict
+    family = family or {}
+    me = me_ids(rows)
+    hist = defaultdict(list)
+    tot, games = Counter(), defaultdict(Counter)
+    habit, size = defaultdict(Counter), defaultdict(Counter)
+    detail = []
+    for r in rows:
+        g = predict.group(r.get('balls'), r.get('strikes'))
+        p = _uv(r)
+        if not g or p is None:
+            continue
+        c = predict._card(r)
+        h = _hand(r)
+        pi = _io(p, h)
+        m = mybox(r)
+        side = r.get('pitcher_side') or ''
+        mine = bool(m) and ((m[1] == 'pre' and side in ('opp', '')) or
+                            (m[1] == 'contact' and side == 'opp' and (r.get('result') in ('STRIKE', 'BALL') or _bat(r) in me)))
+        if mine and (only is None or r.get('game') in only):
+            cards = [c] + list(family.get(c, [])) if c else []
+            prog = _best([x for k in cards for x in hist[(k, g)]], hist[('g', g)])
+            bi = _io(m[0], h)
+            cell = _cell(pi)
+            two = g in ('two', 'full')
+            st = Counter(n=1, you_hit=bi == cell, prog_hit=prog == cell, pre=m[1] == 'pre')
+            if two:     # 兩好球多半放中間高度（守內角或外角）：再看內外角猜對沒
+                st.update(n_two=1, you_side=bi[0] == cell[0], prog_side=prog[0] == cell[0])
+            else:
+                st.update(n_early=1, you_early=bi == cell, prog_early=prog == cell)
+            tot.update(st)
+            games[r.get('game', '')].update(st)
+            habit[g][where(bi)] += 1
+            col = r.get('mybox_color') if m[1] == 'pre' else r.get('box_color')
+            size[g]['縮框' if col == 'yellow' else '放框'] += 1
+            detail.append({'game': r.get('game'), 'idx': r.get('idx'), 'group': g, 'you': where(bi), 'prog': where(prog),
+                           'actual': where(cell), 'src': m[1]})
+        if side in ('opp', '') and c:
+            hist[(c, g)].append(pi)
+            hist[('g', g)].append(pi)
+    return {'all': dict(tot), 'games': {k: dict(v) for k, v in games.items()},
+            'habit': {k: dict(v) for k, v in habit.items()}, 'size': {k: dict(v) for k, v in size.items()}, 'pitches': detail}
+
+
+def summary(st):
+    n = st.get('n', 0)
+    if not n:
+        return '沒有你打擊、看得到框的球'
+
+    def pct(k, d):
+        return f"{st.get(k, 0) * 100 / st[d]:.0f}%" if st.get(d) else '-'
+    out = f"猜位置（你打擊 {n} 球，球來的那一格＝框放的那一格）：你 {pct('you_hit', 'n')}、程式 {pct('prog_hit', 'n')}"
+    if st.get('n_early'):
+        out += f"；兩好球前 你 {pct('you_early', 'n_early')}、程式 {pct('prog_early', 'n_early')}"
+    if st.get('n_two'):
+        out += f"；兩好球只看內外角 你 {pct('you_side', 'n_two')}、程式 {pct('prog_side', 'n_two')}"
+    return out
+
+
+def habit_lines(res):
+    import predict
+    out = []
+    for g in GROUPS:
+        c = res['habit'].get(g, {})
+        n = sum(c.values())
+        if n:
+            top = '、'.join(f'{k} {v * 100 // n}%' for k, v in sorted(c.items(), key=lambda x: -x[1])[:4])
+            shrink = res['size'].get(g, {}).get('縮框', 0)
+            out.append(f'{predict.GROUP_NAME[g]} {n} 球：{top}' + (f'（縮框 {shrink}）' if shrink else ''))
+    return out
+
+
+def main():
+    import opponents
+    import predict
+    try:
+        import cardfamily
+        family = cardfamily.load()
+    except Exception:
+        family = {}
+    rows = predict.sort_rows(opponents.load())
+    res = compare(rows, family)
+    print('全部紀錄 ' + summary(res['all']) + f"（出手前看到框的 {res['all'].get('pre', 0)} 球）")
+    for g, st in sorted(res['games'].items()):
+        print(f'  {g}：{summary(st)}')
+    print('你放框的位置（內外角照左右打翻好）：')
+    for line in habit_lines(res):
+        print('  ' + line)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    if hasattr(sys.stdout, 'reconfigure'):
+        try:
+            sys.stdout.reconfigure(encoding='utf-8')
+        except Exception:
+            pass
+    sys.exit(main())

@@ -196,7 +196,8 @@ class PitchTracker:
               'loc_x', 'loc_y', 'zone_u', 'zone_v', 'cell', 'loc_source', 'tab_screen',
               'pitcher_id', 'pitcher_src', 'mode', 'pitcher_slot', 'pitcher_player', 'batter_slot', 'batter_player',
               'batter_hand', 'track_n', 'game_no',
-              'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt']
+              'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
+              'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w']
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -245,6 +246,11 @@ class PitchTracker:
             self._look(t, fr, pre=True)
         if pre:
             self._zone(pre[-1][1])
+            # 你自己的框（v2.0.34）：◎ 出現前最後一張（投手已出手、框不能動了）先切下框那塊，收尾再找（不拖慢球在飛時的截圖）
+            try:
+                self.active['my_crop'] = batbox.my_crop(pre[-1][1])
+            except Exception:
+                self.active['my_crop'] = None
 
     def _zone(self, frame):
         a = self.active
@@ -422,6 +428,16 @@ class PitchTracker:
         if a.get('zone_hand'):
             row['zone_hand'] = a['zone_hand']
             row['batter_hand'] = a['zone_hand']      # 白框位置比頭盔準（兩部直播 46 球：一樣 45 球，不一樣那球看畫面是白框對）
+        # 你自己的框放哪一格（只有你自己打擊時看得到；隊友、對手打擊時找不到）＝你猜這球會來哪（guess.py 跟程式比）
+        mc = a.get('my_crop')
+        if mc is not None and row.get('pitcher_side') not in ('me', 'mate'):
+            try:
+                mb = batbox.find_mybox(mc[0], a.get('zone_hand') or row.get('batter_hand') or 'R', mc[1], mc[2])
+            except Exception:
+                mb = None
+            if mb:
+                row.update(mybox_col=mb['col'], mybox_row=mb['row'], mybox_color=mb['color'] or '', mybox_src=mb['src'],
+                           mybox_w='' if mb['w'] is None else mb['w'])
         if loc is not None:
             # 好球帶跟著左右打（白框）；不知道左右打才用舊的固定框
             cell, u, v = cell_of(*loc, hand=row.get('batter_hand') or None)
@@ -838,7 +854,20 @@ def run(args, source, hotkeys=None):
             except Exception as e:
                 print(f"[紀錄] 同選手的卡沒算成：{e}")
         exam_line = ''
+        guess_line = ''
         if not video:
+            try:   # 你猜 vs 程式猜（v2.0.34）：你打擊時框放哪＝你猜的位置，跟程式建議的框比誰離落點近
+                import opponents
+                import predict
+                import guess
+                gr = guess.compare(predict.sort_rows(opponents.load(db.folder)), family, only={gid for gid, _ in games})
+                if gr['all'].get('n'):
+                    guess_line = guess.summary(gr['all'])
+                    print(f"[紀錄] {guess_line}")
+                with open(os.path.join(out_dir, "guess.json"), "w", encoding="utf-8") as f:
+                    json.dump(gr, f, ensure_ascii=False)
+            except Exception as e:
+                print(f"[紀錄] 你猜 vs 程式猜沒算成：{e}")
             try:   # 預測自我考試（P4）：這次每一球只用它之前的資料猜，看猜中多少
                 import opponents
                 import predict
@@ -871,12 +900,13 @@ def run(args, source, hotkeys=None):
                 html_txt = html_txt.replace("</h1>", "</h1><p>這次開著打了 %d 場（下面是全部合在一起）：%s</p>" % (len(games), "　".join(links)), 1)
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt)
-            if exam_line:
+            if exam_line or guess_line:
                 import html as _html
                 with open(rp, encoding="utf-8") as f:
                     html_txt = f.read()
+                extra = ''.join(f"<p>{_html.escape(x)}</p>" for x in (exam_line, guess_line) if x)
                 with open(rp, "w", encoding="utf-8") as f:
-                    f.write(html_txt.replace("</h1>", f"</h1><p>{_html.escape(exam_line)}</p>", 1))
+                    f.write(html_txt.replace("</h1>", f"</h1>{extra}", 1))
             print(f"[紀錄] 賽後摘要：{rp}")
             if IS_WIN and not args.no_open:
                 os.startfile(rp)
