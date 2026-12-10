@@ -41,3 +41,5 @@ jobs:
         run: python tests/test_guess.py
       - name: TAB 卡片（投手左右投）
         run: python tests/test_tabcards.py
+      - name: 藍圈整條路線（量球移動的幅度）
+        run: python tests/test_tracks.py
