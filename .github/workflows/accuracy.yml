@@ -33,3 +33,5 @@ jobs:
         run: python tests/test_batbox.py
       - name: 批次讀直播
         run: python tests/test_video_batch.py
+      - name: 1v1 玩家名字＋整理玩家
+        run: python tests/test_sbnames.py

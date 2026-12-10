@@ -47,8 +47,12 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
   - 2v2／3v3 左右隊伍欄（`teams.py`）：守備方投的人名字變黃、進攻方打的人「nP」標籤變黃；玩家 U0001…（db/players）。
     位置→玩家不能永久記：新的一場 `TeamTracker.reset()`，比賽中每次讀面板都核對名字，連續 3 次對不上就重新認。
     v2.0.12（P1-8）：名字和「加 3 像素邊」的名字從同一次裁切取（放大畫面分開裁會差零點幾像素，同一人只剩 0.8 → 一直變新玩家，12/5 KDBear 被建了 100 多個編號）。玩家（U）一般比法對不到時再用模糊比法（`pitcherdb.SOFT_*`：兩邊模糊 σ=1 ≥0.93、贏第二名 0.05、一般比法 ≥0.65），認出來就存成那人的另一個樣子 `<id>_alt<n>_mask.png`（最多 4 個；刪檔就回復）——筆電清楚、桌機糊的同一個人才認得起來。這一場看過左右面板就算 2v2：沒看到面板的球誰投誰打留空（收尾 fill_multi 補），不再讀記分板名字（以前會記成 S 編號）。
-    已經拆開的重複玩家：`6_整理玩家.bat`（`tools/merge_players.py`，先列出來、確定才合併、`--undo` 回復；同一球一投一打或同一場不同位置出現過的不合）。
+    已經拆開的重複玩家：`6_整理玩家.bat`（`tools/merge_players.py`，先列出來、確定才合併、`--undo` 回復；同一球一投一打或同一場不同位置出現過的不合；v2.0.30 起 2v2 的 U、1v1 的 S 一起整理，同一個時間戳記、一起回復）。
   - 1v1 記分板雙方 ID（`sbnames.py`）：玩家 S0001…（db/players1v1）。1v1 和 2v2 字的大小不同，同一人目前是不同編號。
+    v2.0.30：打擊那一方的名字底色會變藍。舊讀法（V>200、S<60）在桌機 1.75 倍的糊畫面上藍底的字被吃掉一大半 → 12/10 KDBear 打擊 S0009、投球 S0011，筆電存的 S0002 也認不回來。
+    現在字＝「每個通道從這一行的底色往白色走了多少」取最小的 >`TEXT_ALPHA` 0.4（藍底、黑底一樣；有顏色的亮點不算）；S 編號也用模糊比法（`PitcherDB.soft`，跟 U 一樣的 SOFT_*）；
+    舊讀法存的名字樣子，開始時用名字條圖（`<id>_bar.png`）照新讀法重做（`refresh_refs`，只換記憶體）。12/3～12/10 的名字條：同一人藍底 vs 黑底 0.76 → 0.99、清楚 vs 糊模糊後 ≥0.95、不同人最高 0.54。
+    「Away Team／Home Team」程式自己認得（`is_team_label`，`engine/team_labels.npz`：筆電清楚＋桌機糊各一張）：以前靠資料庫裡手動標 team_label，讀直播的新資料庫沒標 → 2v2 開頭幾球記成 S 編號；12/5 桌機糊的隊名也被建成玩家（S0007、S0008）。12/5 桌機 570 行全認得、玩家名字 0 個誤認。
   - 打者左右打（`stance.py`，頭盔在好球帶左＝右打）。
   - 開著連打好幾場：GameSplitter（0-0-0、1 局上、比分回到 0:0；連續兩次讀到才算，超過 1 分鐘沒看到記分板之後一次就算）。
   - 狀態列每 15 秒印「抓圖 ms、處理 ms」（平均）；meta.json 有 grab_ms_avg、proc_ms_avg、capture_size、ui_fix。
@@ -95,7 +99,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 `data/`（git 不追蹤、更新不動）：`captures/bbo_日期_時間/`、`db/`（pitchers.json、players/、players1v1/、all_pitches.csv、new_pitch_names.npz、report.html）、`learned/`。
 - 環境變數 `BBO_DATA` 可以指定別的資料夾（測試用，這時不看 local_settings.json）。
 - 兩台電腦共用（v2.0.3）：`4_資料放雲端.bat` → `engine/cloud_setup.py`，db、learned 放 Google 雲端硬碟「我的雲端硬碟\BBO投球分析」，設定寫在 `local_settings.json`。captures 留本機。每次寫資料庫都更新 `db/last_writer.json`。
-- **雲端硬碟上的檔不要用「附加」寫**（v2.0.29）：12/9 收集器收尾時 all_pitches.csv 欄位變了先整個重寫、馬上再附加 → 雲端硬碟（I:）把附加的第一段 8 KB（今晚第一場前 38 球）寫到檔案第 8 KB 的地方，蓋掉 12/3 那場 39 球、留下半行。現在 `pitcherdb.write_csv_atomic`：整個檔寫到 .tmp、fsync、`os.replace`、讀回來數筆數（append_game、reprocess、批次讀直播的 batch_log.csv 都改用這種寫法）。`pitcherdb.repair_all_pitches(資料庫資料夾)`：每次寫 all_pitches.csv 前自動檢查——壞掉的半行拿掉、同一場同一球重複的留一筆、一場中間少掉的球（idx 缺口）從這台的 `captures\<場次>\pitches.csv` 或整理玩家的備份（`players\_merged_*\all_pitches.csv`，照 merge_log.json 換玩家編號）補回來；有改才寫，原本的檔備份成 `all_pitches.bak_<時間>.csv`。12/3 那場的 39 球在 12/7 整理玩家的備份裡都有（在副本上試過：拿掉 1 行半行、補回 39 球）；下次收尾就會自動修。`store.load()` 讀的時候也跳過半行。
+- **雲端硬碟上的檔不要用「附加」寫**（v2.0.29）：12/9 收集器收尾時 all_pitches.csv 欄位變了先整個重寫、馬上再附加 → 雲端硬碟（I:）把附加的第一段 8 KB（今晚第一場前 38 球）寫到檔案第 8 KB 的地方，蓋掉 12/3 那場 39 球、留下半行。現在 `pitcherdb.write_csv_atomic`：整個檔寫到 .tmp、fsync、`os.replace`、讀回來數筆數（append_game、reprocess、批次讀直播的 batch_log.csv 都改用這種寫法）。`pitcherdb.repair_all_pitches(資料庫資料夾)`：每次寫 all_pitches.csv 前自動檢查——壞掉的半行拿掉、同一場同一球重複的留一筆、一場中間少掉的球（idx 缺口）從這台的 `captures\<場次>\pitches.csv` 或整理玩家的備份（`players\_merged_*\all_pitches.csv`、`players1v1\_merged_*\`，照 merge_log.json 換玩家編號；v2.0.30 起從那場自己的紀錄補的也換成比賽之後整理過的編號）補回來；有改才寫，原本的檔備份成 `all_pitches.bak_<時間>.csv`。12/10 桌機 2.0.29 收尾時自動修好了（12/3 13:20 那場補回 39 球、拿掉 1 行半行）。`store.load()` 讀的時候也跳過半行。
 - 筆電：程式在 `Downloads\bbo-pitch-analysis-main\bbo-pitch-analysis-main`，資料庫 `G:\我的雲端硬碟\BBO投球分析\db`，遊戲全螢幕 1360×768。
 - 桌機：程式在桌面（12/5 重新下載後在 `bbo-pitch-analysis-main (1)\bbo-pitch-analysis-main`），雲端硬碟是 **I:**（`I:\我的雲端硬碟\BBO投球分析`），遊戲 1920×1080、寬的視野；也是直播用的電腦。螢幕縮放 175%，遊戲開視窗模式時被放大成 3360×1890（見上面「Windows 顯示縮放」）。12/7 試過覆寫高 DPI 縮放（清楚但視窗／字太小），使用者決定維持放大的糊畫面 → 程式要在 1.75 倍下讀好，不要再建議改設定。
 - SQLite（`db\store\bbo_<電腦名稱>.sqlite`）：每台電腦只寫自己的檔、journal 不用 WAL（雲端同步 -wal／-shm 會出事）；同一台兩個程式同時寫由 SQLite 自己排隊。
@@ -117,6 +121,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
   - 投手卡、誰投誰打：答案有其他玩家 ID，**不放 GitHub**，放使用者雲端硬碟 `BBO投球分析\測試資料\`（截圖在 `captures\給Claude\`）。`python tools/dev/accuracy.py --private 資料夾 [--scale 1.75] [-v] [--check|--update]`：資料夾放 `captures\`（解壓那 25 包）、`who_labels.csv`、`who_players.csv`、`players_start\`（比賽前的玩家資料庫）；基準 `expected_private_x1.json`、`_x1.75.json` 也在雲端硬碟。改認人的程式一定要跑（1 倍和 1.75 倍都跑）。
   - 還沒有：筆電／1920 清晰畫面、漏球。
 - all_pitches.csv：`python tests/test_allpitches.py`（整個檔換掉、欄位聯集、模擬 12/9 寫壞（半行＋蓋掉 8 球＋重複）→ 從那場紀錄＋整理玩家備份補回、照合併換編號；沒地方補的回報；同一場比賽當下＋直播兩份只算一次、補框和揮棒、對不上一半不算同一場）。
+- 1v1 玩家名字：`python tests/test_sbnames.py`（藍底／黑底、筆電清楚 vs 桌機糊認同一人、舊讀法的名字樣子重做、沒記分板的畫面、隊名（12/5 桌機真的記分板）、整理玩家合併 1v1＋回復、補球時換合併後的編號）。
 - SQLite：`python tests/test_store.py`（假資料庫：放進去、重放換掉、兩台電腦的檔合起來用最新的、接編號（年份不同、卡色不同不接）、別人的影片預設不算）。
 - 打擊框：`python tests/test_batbox.py`（用樣板畫假畫面：白框左右打、四角／三角、黃框、1360／3360 畫面、投票、揮棒（假的打者；比賽當下門檻、鏡頭切換、揮棒小圖、`swing_of`）、add_boxes 補假影片、好球帶分左右打）。
 - 預測下一球：`python tests/test_predict.py`（假紀錄：球種、好球帶內機率、沒看過的卡只看球數、照時間考試的猜中數）。

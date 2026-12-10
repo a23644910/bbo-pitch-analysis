@@ -189,7 +189,7 @@ class PitcherDB:
         if os.path.exists(self.meta_path):
             with open(self.meta_path, encoding='utf-8') as f:
                 self.meta = json.load(f)
-        self.soft = prefix == 'U'   # 玩家名字：跨電腦／解析度也要認得（見 SOFT_*）
+        self.soft = prefix in ('U', 'S')   # 玩家名字（2v2 隊伍欄、1v1 記分板）：跨電腦／解析度也要認得（見 SOFT_*）
         self.lossy = False          # 影片：名字用亮度分、門檻 LOSSY_MATCH（set_lossy）
         self.match_th = MATCH
         self.refs = {}
@@ -409,27 +409,44 @@ def write_csv_atomic(path, head, rows, tries=2):
 
 
 def _merge_maps(folder):
-    """整理玩家（tools/merge_players.py）留下的備份：[(時間, 備份的 all_pitches.csv, 之後要換的編號 {舊: 新})]，舊的在前"""
-    out = []
-    for d in sorted(glob.glob(os.path.join(folder, 'players', '_merged_*'))):
-        logp = os.path.join(d, 'merge_log.json')
-        mp = {}
-        if os.path.exists(logp):
-            try:
-                with open(logp, encoding='utf-8') as f:
-                    mp = json.load(f).get('mapping') or {}
-            except (OSError, ValueError):
-                mp = {}
-        out.append((os.path.basename(d), os.path.join(d, 'all_pitches.csv'), mp))
-    return out
+    """整理玩家（tools/merge_players.py）留下的備份：[(時間, 備份的 all_pitches.csv, 之後要換的編號 {舊: 新})]，舊的在前。
+    2v2（players\\）和 1v1（players1v1\\，2.0.30 起）同一次整理的合成一筆"""
+    by = {}
+    for sub in ('players', 'players1v1'):
+        for d in glob.glob(os.path.join(folder, sub, '_merged_*')):
+            stamp = os.path.basename(d)
+            logp = os.path.join(d, 'merge_log.json')
+            mp = {}
+            if os.path.exists(logp):
+                try:
+                    with open(logp, encoding='utf-8') as f:
+                        mp = json.load(f).get('mapping') or {}
+                except (OSError, ValueError):
+                    mp = {}
+            if stamp in by:
+                by[stamp][2].update(mp)
+            else:
+                by[stamp] = (stamp, os.path.join(d, 'all_pitches.csv'), dict(mp))
+    return [by[k] for k in sorted(by)]
+
+
+def _remap(r, maps):
+    for _, _, mp in maps:
+        for c in ('pitcher_player', 'batter_player'):
+            if r.get(c) in mp:
+                r[c] = mp[r[c]]
+    return r
 
 
 def _restore_sources(folder, games, captures):
     """少掉的球可以從哪裡補：這台電腦的 captures\\<場次>\\pitches.csv（那場自己的紀錄），
     再來是整理玩家的備份（換成合併後的玩家編號）。回傳 {(game, idx): row}，先找到的優先"""
     src = {}
+    maps = _merge_maps(folder)
     for g in games:
         base = g if os.path.isdir(os.path.join(captures, g)) else re.sub(r'_\d+$', '', g)
+        # 那場自己的紀錄是整理玩家之前記的：之後的每一次合併都要換（_merged_<時間> 跟 bbo_<時間> 比先後）
+        later = [m for m in maps if m[0][len('_merged_'):] > base[len('bbo_'):]]
         p = os.path.join(captures, base, 'pitches.csv')
         if not os.path.exists(p):
             continue
@@ -441,8 +458,7 @@ def _restore_sources(folder, games, captures):
         for gid, part in split_games(rs, base):
             if gid == g:
                 for r in part:
-                    src.setdefault((g, str(r.get('idx'))), dict(r, game=g))
-    maps = _merge_maps(folder)
+                    src.setdefault((g, str(r.get('idx'))), _remap(dict(r, game=g), later))
     for i, (_, p, _) in enumerate(maps):
         if not os.path.exists(p):
             continue
@@ -453,11 +469,7 @@ def _restore_sources(folder, games, captures):
         for r in rs:
             if r['game'] not in games:
                 continue
-            r = dict(r)
-            for _, _, mp in maps[i:]:            # 這份備份之後的每一次合併都要換
-                for c in ('pitcher_player', 'batter_player'):
-                    if r.get(c) in mp:
-                        r[c] = mp[r[c]]
+            r = _remap(dict(r), maps[i:])        # 這份備份之後的每一次合併都要換
             src.setdefault((r['game'], r['idx']), r)
     return src
 
