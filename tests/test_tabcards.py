@@ -178,11 +178,15 @@ check('打者卡寫進那個打席（TAB 在打席中間按也算；同一個打
       str([r.get('bat_wx') for r in pr]))
 check('pitches.csv 有打者卡的欄', all(k in bcol.PitchTracker.FIELDS for k in T.BAT_FIELDS))
 srows = [dict(A, mybox_w=w, mybox_h=h, weather=wx, mybox_color='white') for w, h, wx in
-         ((1.02, 1.03, '雨'), (1.00, 1.01, '雨'), (0.94, 0.95, '晴'), (0.90, 0.92, '雪'))] + [{'mybox_w': 0.9}]
+         ((1.02, 1.03, '雨'), (1.00, 1.01, '雨'), (0.94, 0.95, '晴'), (0.96, 0.95, '陰'), (0.90, 0.92, '雪'), (0.92, 0.92, '雪'))]
+srows += [dict(A, mybox_w=0.75, mybox_h=0.76, weather='雨', mybox_color='yellow'),     # 縮框：另外算
+          dict(A, mybox_w=0.80, mybox_h=0.80, weather='雨', mybox_color=''),           # 看不出顏色（多半是縮框）：不算
+          {'mybox_w': 0.9, 'mybox_color': 'white'}]                                   # 沒讀到打者卡的放框
 sl = T.size_lines(srows)
-check('框的大小照打者卡等級、天氣對到／被剋分開', sl == ['力量 極上、打擊 超上、天氣對到：2 球，寬 1.02×高 1.03',
-                                                  '力量 極上、打擊 超上、天氣無關：1 球，寬 0.94×高 0.95',
-                                                  '力量 極上、打擊 超上、天氣被剋：1 球，寬 0.90×高 0.92'], str(sl))
+check('框的大小：同一張卡（五項等級＋卡的天氣）比自己，只算放框；縮框另外列',
+      sl == ['放框（同一張卡比自己）：天氣對到比無關 寬 +6%（1 張卡、2 球）；被剋比無關 寬 -4%（1 張卡、2 球）',
+             '  極上/超上/極上/極上/超上・雨：天氣對到 2 球 1.02×1.03｜無關 2 球 0.96×0.95｜被剋 2 球 0.92×0.92',
+             '縮框（四個角黃色）1 球：寬 0.75，放框 7 球 0.94'], str(sl))
 
 # 以前的場次：打擊畫面的 TAB → 打者卡寫進那個打席；鏡頭在外野時按的不算
 gd2 = os.path.join(os.environ['BBO_DATA'], 'captures', 'bbo_20261210_200000')

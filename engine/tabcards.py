@@ -311,9 +311,13 @@ def fill_batters(rows, reads):
     return n
 
 
-def size_lines(rows, mine=None):
-    """你的框的大小（出手前量到的寬×高，好球帶＝1；中位數）照打者卡的力量、打擊等級、卡的天氣跟這局的天氣分開。
-    mine(r)：這球是不是你打擊（預設：有出手前量到的框）"""
+def size_lines(rows, mine=None, top=8):
+    """你的框（出手前量到的寬×高，好球帶＝1）跟卡的天氣（v2.0.41）。
+    要比同一張卡：用「五項等級＋卡的天氣」當同一張卡（同一隊常有好幾張卡等級一樣，例如 12/10 林立 和 林智平，天氣不同就分得開），
+    只算放框（四個角是白色的；縮框、顏色看不出來的不算——你天氣對到時常縮框，混進來會看起來變小）。
+    第一行：天氣對到、被剋比無關大多少（每張卡比自己，用球數少的那邊當權重平均）；接著每張卡（球最多的前 top 張）；最後縮框。
+    12/11 桌機 8 部直播＋比賽當下：對到 +7%（寬）、被剋 −2%。mine(r)：這球是不是你打擊"""
+    import math
     from collections import defaultdict as dd
 
     def f(v):
@@ -321,21 +325,52 @@ def size_lines(rows, mine=None):
             return float(v) if v not in ('', None) else None
         except (TypeError, ValueError):
             return None
-    g = dd(list)
+
+    def med(xs):
+        xs = sorted(x for x in xs if x)
+        return xs[len(xs) // 2] if xs else None
+    g = dd(lambda: dd(list))
+    shrink, white = [], []
     for r in rows:
         if mine is not None and not mine(r):
             continue
         w, h = f(r.get('mybox_w')), f(r.get('mybox_h'))
-        if not w or not r.get('bat_power'):
+        if not w:
+            continue
+        if r.get('mybox_color') == 'yellow':
+            shrink.append((w, h))
+            continue
+        if r.get('mybox_color') != 'white':
+            continue
+        white.append((w, h))
+        if not r.get('bat_power') or not r.get('bat_wx'):
             continue
         m = wx_match(r.get('bat_wx'), r.get('weather'))
-        g[(r.get('bat_power'), r.get('bat_hit'), {'same': '天氣對到', 'against': '天氣被剋', 'neutral': '天氣無關'}.get(m, '天氣?'),
-           'yellow' if r.get('mybox_color') == 'yellow' else 'white')].append((w, h))
+        if m:
+            g['/'.join(r.get(k) or '?' for k in BAT_FIELDS[:5]) + '・' + r['bat_wx']][m].append((w, h))
     out = []
-    for k in sorted(g, key=lambda k: (GRADES.index(k[0]) if k[0] in GRADES else 9, GRADES.index(k[1]) if k[1] in GRADES else 9, k[2], k[3])):
-        v = g[k]
-        ws = sorted(x[0] for x in v)
-        hs = sorted(x[1] for x in v if x[1])
-        out.append(f"力量 {k[0]}、打擊 {k[1]}、{k[2]}{'、縮框' if k[3] == 'yellow' else ''}：{len(v)} 球，寬 {ws[len(ws) // 2]:.2f}"
-                   + (f"×高 {hs[len(hs) // 2]:.2f}" if hs else ''))
+    name = {'same': '天氣對到', 'neutral': '無關', 'against': '被剋'}
+    ratio = {}
+    for m in ('same', 'against'):
+        acc = []
+        for v in g.values():
+            if v.get(m) and len(v.get('neutral', [])) >= 2:
+                acc.append((math.log(med([x[0] for x in v[m]]) / med([x[0] for x in v['neutral']])),
+                            min(len(v[m]), len(v['neutral'])), len(v[m])))
+        if acc:
+            wsum = sum(a[1] for a in acc)
+            ratio[m] = (math.exp(sum(a[0] * a[1] for a in acc) / wsum), len(acc), sum(a[2] for a in acc))
+    if ratio:
+        out.append('放框（同一張卡比自己）：' + '；'.join(
+            f"{name[m]}比無關 寬 {100 * (r - 1):+.0f}%（{n} 張卡、{k} 球）" for m, (r, n, k) in ratio.items()))
+    for key in sorted(g, key=lambda k: -sum(len(x) for x in g[k].values()))[:top]:
+        v = g[key]
+        parts = []
+        for m in ('same', 'neutral', 'against'):
+            if v.get(m):
+                hh = med([x[1] for x in v[m]])
+                parts.append(f"{name[m]} {len(v[m])} 球 {med([x[0] for x in v[m]]):.2f}" + (f"×{hh:.2f}" if hh else ''))
+        out.append(f"  {key}：" + '｜'.join(parts))
+    if shrink and white:
+        out.append(f"縮框（四個角黃色）{len(shrink)} 球：寬 {med([x[0] for x in shrink]):.2f}，放框 {len(white)} 球 {med([x[0] for x in white]):.2f}")
     return out
