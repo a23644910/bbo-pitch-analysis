@@ -17,7 +17,11 @@
   兩好球前 你 25%、程式 27%（事後挑一格固定放也只有 29%；對手 90% 的球落在四個角那四格 → 位置幾乎猜不出來）；
   兩好球只看左右 你 40%、程式 51%。以前只用打出去那一刻的框算出你 34%，是偏差（猜對才比較打得到 → 框比較常被看到）。
 
-用法：python engine/guess.py   （全部紀錄：你 vs 程式、每一場、你放框的習慣）
+- 球離框很遠還揮（v2.0.37，使用者 12/10）：出手前看得到你的框的球，球（藍圈）離框中心超過 FAR 個半框（框裡 ≤1、框邊 1～1.25）
+  你還揮了 → 記下球種（字卡；打出去的球沒有字卡）、球速、球在框的上下左右。程式量不到球移動的幅度，先用球種看是哪些球騙到你。
+  8 部直播：兩好球前揮棒 37% 是這種、0 上壘；155 以上的球、比上一球快 10 以上的球最多；落在框下面的指叉／變速、二縫／伸卡也多。
+
+用法：python engine/guess.py   （全部紀錄：你 vs 程式、每一場、你放框的習慣、騙到你的球種）
 """
 import math
 import os
@@ -29,6 +33,8 @@ CENTERS = [(u, v) for u in GRID for v in GRID]
 MID = (0.5, 0.5)
 PRIOR_N = 8
 GROUPS = ('first', 'ahead', 'even', 'behind', 'two', 'full')
+FAR = 1.25                      # 球離框中心超過幾個半框算「離框很遠」
+BOX_W, BOX_H = 0.92, 0.94       # 框的大小量不到時用（8 部直播量到的中位數，好球帶＝1）
 
 
 def _bat(r):
@@ -165,18 +171,30 @@ def _f(v):
         return None
 
 
+def off_box(r, box):
+    """球離你的框多遠（框中心到球，左右、上下各除以半個框，取大的：框裡 ≤1）＋在框的哪一邊（畫面上的上／下／左／右）"""
+    p = _uv(r)
+    if p is None or box is None:
+        return None, ''
+    w, h = _f(r.get('mybox_w')) or BOX_W, _f(r.get('mybox_h')) or BOX_H
+    du, dv = (p[0] - box[0]) / (w / 2), (p[1] - box[1]) / (h / 2)
+    side = ('下' if dv > 0 else '上') if abs(dv) >= abs(du) else ('右' if du > 0 else '左')
+    return max(abs(du), abs(dv)), side
+
+
 def compare(rows, family=None, only=None):
     """rows 照時間排好（opponents.load＋predict.sort_rows）。only：只算這些場次。全部用畫面上的格子（左上～右下）。
     回傳 {'all': 統計, 'games': {場次: 統計}, 'habit': {左右打: {球數群: Counter(格子)}}, 'size': {左右打: {球數群: Counter}},
-    'sizes': [出手前量到的框大小], 'pitches': [每一球]}"""
+    'sizes': [出手前量到的框大小], 'pitches': [每一球], 'chase': [球離框很遠還揮的每一球]}"""
     import predict
+    from batbox import swing_of
     family = family or {}
     me = me_ids(rows)
     hist = defaultdict(list)
     tot, games = Counter(), defaultdict(Counter)
     habit = defaultdict(lambda: defaultdict(Counter))
     size = defaultdict(lambda: defaultdict(Counter))
-    sizes, detail = [], []
+    sizes, detail, chase, far = [], [], [], []
     for r in rows:
         g = predict.group(r.get('balls'), r.get('strikes'))
         p = _uv(r)
@@ -199,6 +217,18 @@ def compare(rows, family=None, only=None):
                 st.update(n_two=1, you_side=you[0] == cell[0], prog_side=prog[0] == cell[0])
             else:
                 st.update(n_early=1, you_early=you == cell, prog_early=prog == cell)
+            if m[1] == 'pre':   # 球離框很遠還揮（只算出手前看得到的框；打出去那一刻的框是對了才看得到）
+                d, way = off_box(r, you)
+                sw = swing_of(r)
+                if d is not None and d > FAR and sw in ('1', '0'):
+                    two = g in ('two', 'full')
+                    st.update({'far_two' if two else 'far_early': 1})
+                    far.append(r.get('pitch') or '')
+                    if sw == '1':
+                        st.update({'chase_two' if two else 'chase_early': 1})
+                        chase.append({'game': r.get('game'), 'idx': r.get('idx'), 'group': g, 'two': two,
+                                      'pitch': r.get('pitch') or '', 'speed': _f(r.get('speed')), 'side': way,
+                                      'd': round(d, 2), 'result': r.get('result'), 'zone_out': _outside(r)})
             tot.update(st)
             games[r.get('game', '')].update(st)
             habit[h][g][where(you)] += 1
@@ -215,7 +245,47 @@ def compare(rows, family=None, only=None):
             hist[('g', g)].append(pn)
     return {'all': dict(tot), 'games': {k: dict(v) for k, v in games.items()},
             'habit': {k: {g: dict(c) for g, c in v.items()} for k, v in habit.items()},
-            'size': {k: {g: dict(c) for g, c in v.items()} for k, v in size.items()}, 'sizes': sizes, 'pitches': detail}
+            'size': {k: {g: dict(c) for g, c in v.items()} for k, v in size.items()}, 'sizes': sizes, 'pitches': detail,
+            'chase': chase, 'far': far}
+
+
+def _outside(r):
+    try:
+        from report import outside
+        return bool(outside(r))
+    except Exception:
+        return False
+
+
+def chase_line(res, top=5):
+    """賽後摘要一行：球離框很遠還揮幾次、是哪些球種（程式量不到球移動的幅度，先看球種；打出去的球沒有字卡）"""
+    st = res['all']
+    n_e, n_t = st.get('far_early', 0), st.get('far_two', 0)
+    if not n_e and not n_t:
+        return ''
+    out = (f"球離框很遠還揮：兩好球前 {st.get('chase_early', 0)}/{n_e} 球、兩好球 {st.get('chase_two', 0)}/{n_t} 球")
+    names = Counter(x['pitch'] for x in res.get('chase', []) if x['pitch'])
+    if names:
+        out += '｜球種：' + '、'.join(f'{k} {v}' for k, v in names.most_common(top))
+    fast = sum(1 for x in res.get('chase', []) if x['speed'] and x['speed'] >= 155)
+    if fast:
+        out += f'｜155 以上 {fast} 球'
+    return out
+
+
+def chase_table(res, min_n=6):
+    """全部紀錄：每個球種離框很遠時你揮了幾 %（球數 ≥ min_n），揮最多的在上"""
+    seen, sw, two = Counter(), Counter(), Counter()
+    for x in res.get('chase', []):
+        sw[x['pitch']] += 1
+        two[x['pitch']] += x['two']
+    for x in res.get('far', []):
+        seen[x] += 1
+    out = []
+    for k in sorted(seen, key=lambda k: (-sw[k], -seen[k])):
+        if k and seen[k] >= min_n:
+            out.append(f'{k} {sw[k]}/{seen[k]}（{sw[k] * 100 // seen[k]}%）' + (f'，兩好球 {two[k]}' if two[k] else ''))
+    return out
 
 
 def summary(st):
@@ -284,6 +354,12 @@ def main():
     if lines:
         print('框的大小（寬×高，好球帶＝1；跟著打者卡的力量、打擊、天氣相剋、潛能）：')
         for line in lines:
+            print('  ' + line)
+    line = chase_line(res)
+    if line:
+        print('全部紀錄 ' + line)
+        print('球離框很遠時你揮了幾 %（每個球種；沒打出去、有字卡的球；揮最多的在上）：')
+        for line in chase_table(res):
             print('  ' + line)
     return 0
 

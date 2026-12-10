@@ -109,6 +109,33 @@ check('建議放框：左打翻回畫面上的格子', (sr['col'], sr['row'], sr
       and (sl['col'], sl['row'], sl['name']) == (2, 0, '右上'), f'{sr} {sl}')
 check('建議放框：沒資料', G.Suggester().suggest(['P0001'], 0, 0, 'R') is None)
 
+# 球離框很遠還揮（v2.0.37）：框放左上（中心 0.25, 0.25；框 0.92×0.94），只算出手前看得到的框、揮棒判得出來的
+def ch(i, u, v, sw, pitch, speed, s=0, my=(0, 0), box=None):
+    r = row(i, 'g4', u, v, my=my, box=box, s=s)
+    r.update(pitch=pitch, speed=speed, swing=sw, source='video_own')
+    return r
+
+
+cr = [ch(300, 0.9, 0.9, '1', 'EP橫掃球', 145.0),            # 右下：離框很遠、揮了
+      ch(301, 0.9, 0.9, '0', '四縫線', 158.0),              # 離框很遠、沒揮
+      ch(302, 0.25, 1.0, '1', '指叉球', 156.0, s=2),        # 兩好球、框的下面、揮了
+      ch(303, 0.3, 0.3, '1', '曲球', 130.0),                # 框裡
+      ch(304, 0.9, 0.9, '', '滑球', 140.0),                 # 揮了沒判斷不出來
+      ch(305, 0.9, 0.9, '1', '卡特球', 150.0, my=None, box=(0.4, 0.4)),   # 舊資料（打出去才看到的框）不算
+      ch(306, 0.75, 0.25, '1', '變速球', 140.0)]            # 框邊（1～1.25）不算很遠
+rc = G.compare(cr, only={'g4'})
+sc = rc['all']
+check('離框很遠：兩好球前 2 球揮 1、兩好球 1 球揮 1',
+      (sc.get('far_early'), sc.get('chase_early'), sc.get('far_two'), sc.get('chase_two')) == (2, 1, 1, 1), str(sc))
+check('離框很遠還揮：記球種、球速、在框的哪一邊',
+      [(x['pitch'], x['speed'], x['side'], x['two']) for x in rc['chase']] == [('EP橫掃球', 145.0, '右', False), ('指叉球', 156.0, '下', True)],
+      str(rc['chase']))
+cl = G.chase_line(rc)
+check('賽後摘要一行（騙到你的球種）', cl == '球離框很遠還揮：兩好球前 1/2 球、兩好球 1/1 球｜球種：EP橫掃球 1、指叉球 1｜155 以上 1 球', cl)
+ct = G.chase_table(rc, min_n=1)
+check('每個球種揮了幾 %', ct == ['EP橫掃球 1/1（100%）', '指叉球 1/1（100%），兩好球 1', '四縫線 0/1（0%）'], str(ct))
+check('沒有離框很遠的球就不寫', G.chase_line(G.compare([cr[3]], only={'g4'})) == '')
+
 print()
 if fails:
     print(f'失敗 {len(fails)} 項：' + '、'.join(fails))

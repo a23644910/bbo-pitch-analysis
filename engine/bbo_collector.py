@@ -856,6 +856,7 @@ def run(args, source, hotkeys=None):
                 print(f"[紀錄] 同選手的卡沒算成：{e}")
         exam_line = ''
         guess_line = ''
+        chase_line = ''
         if not video:
             try:   # 你猜 vs 程式猜（v2.0.34）：你打擊時框放哪＝你猜的位置，跟程式建議的框比誰離落點近
                 import opponents
@@ -865,6 +866,9 @@ def run(args, source, hotkeys=None):
                 if gr['all'].get('n'):
                     guess_line = guess.summary(gr['all'])
                     print(f"[紀錄] {guess_line}")
+                    chase_line = guess.chase_line(gr)        # 球離框很遠還揮：哪些球種騙到你（v2.0.37）
+                    if chase_line:
+                        print(f"[紀錄] {chase_line}")
                 with open(os.path.join(out_dir, "guess.json"), "w", encoding="utf-8") as f:
                     json.dump(gr, f, ensure_ascii=False)
             except Exception as e:
@@ -905,7 +909,7 @@ def run(args, source, hotkeys=None):
                 import html as _html
                 with open(rp, encoding="utf-8") as f:
                     html_txt = f.read()
-                extra = ''.join(f"<p>{_html.escape(x)}</p>" for x in (exam_line, guess_line) if x)
+                extra = ''.join(f"<p>{_html.escape(x)}</p>" for x in (exam_line, guess_line, chase_line) if x)
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt.replace("</h1>", f"</h1>{extra}", 1))
             print(f"[紀錄] 賽後摘要：{rp}")
