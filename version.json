@@ -1,4 +1,4 @@
 {
-  "version": "2.0.38",
-  "notes": "按 TAB 時讀右下 Pitcher 卡的「右投／左投」，每一球記投手左右投（throws）"
+  "version": "2.0.39",
+  "notes": "修 add_throws.py：events.csv 第一欄是 type（以前查 kind，以前的場次補投手左右投都讀到 0 張）"
 }

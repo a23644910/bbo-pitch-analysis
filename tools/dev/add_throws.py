@@ -42,7 +42,7 @@ def tab_votes(game_dir, rows, log=print):
     if not os.path.exists(ev):
         return {}
     with open(ev, encoding='utf-8-sig') as f:
-        tabs = [(int(r['idx']), float(r['unix_time'])) for r in csv.DictReader(f) if r.get('kind') == 'tab']
+        tabs = [(int(r['idx']), float(r['unix_time'])) for r in csv.DictReader(f) if r.get('type') == 'tab']   # 第一欄叫 type（收集器寫的）
     pts = sorted((float(r['unix_time']), r.get('pitcher_id') or '') for r in rows if r.get('unix_time'))
     votes = defaultdict(Counter)
     n_read = n_img = 0

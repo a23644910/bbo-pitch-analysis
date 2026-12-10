@@ -101,7 +101,7 @@ cv2.imwrite(os.path.join(gd, 'tab', 'tab0002.png'), frame(cv2.imread(os.path.joi
 cv2.imwrite(os.path.join(gd, 'tab', 'tab0003.png'), blank)
 with open(os.path.join(gd, 'events.csv'), 'w', newline='', encoding='utf-8-sig') as f:
     w = csv.writer(f)
-    w.writerow(['kind', 'idx', 'unix_time', 'time', 'info'])
+    w.writerow(['type', 'idx', 'unix_time', 'time', 'info'])      # 跟收集器寫的 events.csv 一樣（12/10 Antigravity 抓到以前寫成 kind）
     w.writerows([['tab', 1, '100.0', '', ''], ['tab', 2, '200.0', '', ''], ['tab', 3, '300.0', '', '']])
 head = ['idx', 'unix_time', 'pitcher_id', 'result']
 prow = [{'idx': 1, 'unix_time': '90.0', 'pitcher_id': 'P0005', 'result': 'BALL'},      # TAB 之前就投的：收尾一樣補
