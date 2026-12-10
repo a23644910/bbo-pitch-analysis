@@ -109,3 +109,8 @@ Claude 逐球看「投球前」最後一張有隊伍欄的畫面標的：214 球
 2. `python tools/dev/accuracy.py -v` 看結果，確認讀錯的真的是程式錯、不是答案標錯。
 3. `python tools/dev/accuracy.py --update` 更新 `expected.json`，一起 commit。
 4. 影片字卡（`video_cards/`）：加完先跑 `python tools/dev/build_video_templates.py` 重做影片專用樣板（`engine/card_templates.npz`，要升版本），再做 2、3。
+
+## card_bars/（2026-12-10，v2.0.33 同一個選手的投手卡）
+- 投手卡名字條 44 張（`m_`＝比賽當下的資料庫、`v_`＝直播的資料庫，編號是 12/10 當時的；只有棒球選手的名字，沒有玩家 ID）。
+- `pairs.csv`：Claude 看圖標的答案，同一個選手 12 對（不同卡色、有沒有年份、筆電清楚 vs 桌機／直播糊）、不同人 15 對（鄭佑英／鄭海英、韓賢熙／柳賢振、林晨樺／林朝皇這種只差一個字的）。
+- `python tests/test_cardfamily.py` 用它：同一人要全部認得、不同人不能認錯。

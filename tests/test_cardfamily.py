@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """同一個選手的投手卡（engine/cardfamily.py）＋預測時合在一起（predict.Predictor family）。
-用畫的假名字條：同名字不同年份／卡色／清楚程度 → 同一人；只差一個字母、不同名字 → 不同人。
+用真的名字條（tests/baseline/card_bars：12/10 看圖標好答案的 27 對，同一人 12、只差一個字的不同人 15）。
   python tests/test_cardfamily.py
 """
+import csv
 import json
 import os
 import sys
@@ -16,7 +17,6 @@ os.environ['BBO_DATA'] = tempfile.mkdtemp(prefix='bbo_cf_')
 sys.path.insert(0, os.path.join(ROOT, 'engine'))
 
 import paths  # noqa: E402
-import pitcherdb as P  # noqa: E402
 import cardfamily as CF  # noqa: E402
 import predict  # noqa: E402
 
@@ -29,47 +29,37 @@ def check(name, ok, info=''):
         fails.append(name)
 
 
-RED, BLACK, GOLD, PURPLE = (45, 40, 200), (40, 30, 25), (40, 160, 200), (190, 60, 120)
+BARS = os.path.join(ROOT, 'tests', 'baseline', 'card_bars')
 
 
-def bar(text, bg, blur=0.0, cursor=False):
-    """名字條（BAR_BOX 大小 171x21）：左邊 SP 標、名字（白字）、右邊天氣圖示"""
-    w, h = P.BAR_BOX[2] - P.BAR_BOX[0], P.BAR_BOX[3] - P.BAR_BOX[1]
-    im = np.zeros((h, w, 3), np.uint8)
-    im[:] = bg
-    cv2.rectangle(im, (1, 2), (20, 18), (30, 20, 20), -1)
-    cv2.putText(im, 'SP', (3, 15), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (230, 230, 230), 1, cv2.LINE_AA)
-    x0 = P.NAME_BOX[0] - P.BAR_BOX[0] + 2
-    cv2.putText(im, text, (x0, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
-    cv2.circle(im, (w - 10, h // 2), 7, (240, 240, 240), -1)
-    if cursor:
-        cv2.fillPoly(im, [np.array([[118, 4], [118, 16], [127, 10]])], (255, 230, 120))
-    if blur:
-        big = cv2.resize(im, None, fx=1.75, fy=1.75, interpolation=cv2.INTER_LINEAR)
-        im = cv2.resize(cv2.GaussianBlur(big, (0, 0), blur), (w, h), interpolation=cv2.INTER_AREA)
-    return im
+def real(name):
+    """真的名字條（12/10 比賽當下 m_、直播 v_；只有棒球選手的名字，沒有玩家 ID）"""
+    return cv2.imdecode(np.fromfile(os.path.join(BARS, name + '.png'), np.uint8), cv2.IMREAD_COLOR)
 
 
-feat = lambda t, bg, **k: CF.name_feat(bar(t, bg, **k))   # noqa: E731
-print('① 名字一樣（不看年份、卡色、清楚程度、滑鼠游標）＝同一個選手')
-a = feat('17 SMITH', RED)
-check('紅卡有年份 vs 黑卡沒年份', CF.is_same(a, feat('SMITH', BLACK)))
-check('紅卡 vs 金卡（名字置中也一樣）', CF.is_same(a, CF.name_feat(bar('    SMITH', GOLD))))
-check('17 年 vs 19 年、桌機糊的', CF.is_same(a, feat('19 SMITH', RED, blur=0.8)))
-check('紫卡、名字後面有滑鼠游標', CF.is_same(a, feat('17 SMITH', PURPLE, cursor=True)))
-print('② 名字不一樣＝不同人')
-for other in ('17 SMOTH', '17 JONES', '17 SMITHSON', '17 KIM'):
-    full, worst = CF.same_name(a, feat(other, RED))
-    check(f'SMITH vs {other.split()[1]}', not CF.is_same(a, feat(other, RED)), f'{full:.2f}／{worst:.2f}')
+print('① 真的名字條：看圖標好答案的 27 對（同一人 12：不同顏色、有沒有年份、清楚 vs 糊；不同人 15：只差一個字的）')
+with open(os.path.join(BARS, 'pairs.csv'), encoding='utf-8') as f:
+    pairs = list(csv.DictReader(f))
+feat = {}
+for p in pairs:
+    for k in (p['a'], p['b']):
+        if k not in feat:
+            feat[k] = CF.name_feat(real(k))
+same_ok = sum(CF.is_same(feat[p['a']], feat[p['b']]) for p in pairs if p['same'] == '1')
+diff_bad = [(p['a'], p['b']) for p in pairs if p['same'] == '0' and CF.is_same(feat[p['a']], feat[p['b']])]
+n_same = sum(p['same'] == '1' for p in pairs)
+check(f'同一人都認得出來（{same_ok}/{n_same}）', same_ok == n_same)
+check('不同人都沒認錯', not diff_bad, str(diff_bad))
+check('沒有名字條的不會出錯', CF.name_feat(None) is None and CF.name_feat(np.zeros((21, 171, 3), np.uint8)) is None)
 
-print('③ 算一次存起來（card_family.json）、只重算有變的、別台電腦的直播卡照舊保留')
+print('② 算一次存起來（card_family.json）、只重算有變的、別台電腦的直播卡照舊保留')
 main = paths.DB
 os.makedirs(os.path.join(main, 'pitchers'), exist_ok=True)
-for pid, (t, bg, bl) in {'P0001': ('17 SMITH', RED, 0), 'P0002': ('SMITH', BLACK, 0), 'P0003': ('17 JONES', RED, 0),
-                         'P0004': ('19 SMITH', RED, 0.8)}.items():
-    cv2.imencode('.png', bar(t, bg, blur=bl))[1].tofile(os.path.join(main, 'pitchers', f'{pid}_bar.png'))
+# J.費南德茲：16 年紅卡（清楚、糊）、黑卡；E.菲利浦斯 另一個人
+for pid, src in {'P0001': 'm_P0026', 'P0002': 'm_P0089', 'P0003': 'm_P0014', 'P0004': 'm_P0071'}.items():
+    cv2.imencode('.png', real(src))[1].tofile(os.path.join(main, 'pitchers', f'{pid}_bar.png'))
 nb = CF.update(main, {'': main})
-check('SMITH 三張連在一起、JONES 自己一張', sorted(nb.get('P0001', [])) == ['P0002', 'P0004'] and 'P0003' not in nb, str(nb))
+check('J.費南德茲 三張連在一起、E.菲利浦斯 自己一張', sorted(nb.get('P0001', [])) == ['P0002', 'P0004'] and 'P0003' not in nb, str(nb))
 with open(os.path.join(main, CF.CACHE), encoding='utf-8') as f:
     data = json.load(f)
 data['sigs']['own-zzz:P0009'] = '1:1'                                   # 別台電腦（桌機）的直播卡
@@ -77,7 +67,7 @@ data['nb']['own-zzz:P0009'] = ['P0003']
 data['nb']['P0003'] = ['own-zzz:P0009']
 with open(os.path.join(main, CF.CACHE), 'w', encoding='utf-8') as f:
     json.dump(data, f)
-cv2.imencode('.png', bar('SMITH', GOLD))[1].tofile(os.path.join(main, 'pitchers', 'P0005_bar.png'))
+cv2.imencode('.png', real('v_P0002'))[1].tofile(os.path.join(main, 'pitchers', 'P0005_bar.png'))   # 直播裡的 J.費南德茲
 nb = CF.update(main, {'': main})
 check('新的卡加進去', 'P0005' in nb.get('P0002', []), str(nb.get('P0002')))
 check('這台沒有的直播卡照舊保留', nb.get('P0003') == ['own-zzz:P0009'], str(nb.get('P0003')))
@@ -94,7 +84,7 @@ nb = CF.update(main, {'': main})
 check('重算這台的卡、跟別台電腦直播卡的關係還在', nb.get('P0003') == ['own-zzz:P0009'] and nb.get('own-zzz:P0009') == ['P0003'],
       f"{nb.get('P0003')} / {nb.get('own-zzz:P0009')}")
 
-print('④ 預測：這張卡自己沒投過，同選手的卡夠多 → 第一球就猜得出來；球種對不上的不合')
+print('③ 預測：這張卡自己沒投過，同選手的卡夠多 → 第一球就猜得出來；球種對不上的不合')
 
 
 def row(i, card, pitch, b=0, s=0):
