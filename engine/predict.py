@@ -27,6 +27,26 @@ MIN_SHOW = 10       # 這張卡之前少於這麼多球：球種不給預測（�
 # 全部紀錄 1,143 球 47% → 50%、67% → 69%。MIN_PLAYER 3～5、A_PLAYER 2～8 都差不多；好球帶內外加玩家沒有更準（76% 一樣）。
 MIN_PLAYER = 5
 A_PLAYER = 4.0
+# 同一個選手的卡一起算（v2.0.33，cardfamily）：名字一樣（不看年份、卡色）的卡，資料合在一起當底，再往這張卡自己的靠
+# （權重 n／(n＋A_FAM)）。這張卡自己不到 10 球、同選手的卡加起來夠就能猜。12/10 考 12/8 以後的對手：
+# 有猜球種的球 374 → 453，多出來的第一名 46%、前兩名 70%，整體準度不變。
+# 例外（韓版／台版、黃卡以下 vs 紅卡以上…球種不一樣）：兩張卡都投過 ≥ CONFLICT_MIN 球，
+# 一張的主要球種（≥ CONFLICT_SHARE）另一張一次都沒投過 → 不合在一起。
+A_FAM = 6.0
+CONFLICT_MIN = 15
+CONFLICT_SHARE = 0.15
+
+
+def family_conflict(a, b):
+    """兩張卡投過的球種（Counter）對不上 → True"""
+    na, nb = sum(a.values()), sum(b.values())
+    if na < CONFLICT_MIN or nb < CONFLICT_MIN:
+        return False
+    for x, nx, y in ((a, na, b), (b, nb, a)):
+        for p, n in x.items():
+            if not p.startswith('新球種') and n / nx >= CONFLICT_SHARE and not y.get(p):
+                return True
+    return False
 
 
 def group(b, s):
@@ -72,7 +92,8 @@ def _norm(c):
 
 
 class Predictor:
-    def __init__(self, rows=()):
+    def __init__(self, rows=(), family=None):
+        self.family = family or {}               # card → [同一個選手的其他卡]（cardfamily）
         self.types = defaultdict(Counter)        # card → 球種
         self.types_g = defaultdict(Counter)      # (card, 球數群) → 球種
         self.zone = defaultdict(lambda: [0, 0])  # key → [有落點的球, 在好球帶內]
@@ -127,9 +148,25 @@ class Predictor:
             if ('cg', c, g) in self.zone:
                 n, y = self.zone[('cg', c, g)]
                 zn, zy = zn + n, zy + y
-        out = {'group': g, 'n_card': sum(tc.values()), 'n_player': sum(pc.values()), 'mix': [], 'zone_n': zn}
-        if out['n_card'] >= MIN_SHOW:
-            p = _blend(tg, _norm(tc), A_TYPE)
+        # 同一個選手的其他卡（球種對不上的不算）
+        fa, fg = Counter(tc), Counter(tg)
+        n_fam = 0
+        for d in sorted({d for c in cards for d in self.family.get(c, ())} - set(cards)):
+            td = self.types.get(d)
+            if not td or family_conflict(tc, td):
+                continue
+            fa.update(td)
+            fg.update(self.types_g.get((d, g), {}))
+            n_fam += 1
+        out = {'group': g, 'n_card': sum(tc.values()), 'n_family': sum(fa.values()) - sum(tc.values()),
+               'n_player': sum(pc.values()), 'mix': [], 'zone_n': zn}
+        if sum(fa.values()) >= MIN_SHOW:
+            p = _blend(fg, _norm(fa), A_TYPE)
+            nc = out['n_card']
+            if n_fam and nc:                 # 往這張卡自己的靠
+                pcard = _blend(tg, _norm(tc), A_TYPE)
+                w = nc / (nc + A_FAM)
+                p = {k: w * pcard.get(k, 0) + (1 - w) * p.get(k, 0) for k in set(p) | set(pcard)}
             n = out['n_player']
             if n >= MIN_PLAYER:            # 這個人用這張卡投過夠多球：往他自己的比例靠
                 pp = _blend(pg_, _norm(pc), A_TYPE)
@@ -142,13 +179,13 @@ class Predictor:
         return out
 
 
-def exam(rows, only=None, is_target=None):
+def exam(rows, only=None, is_target=None, family=None):
     """照時間一球一球考：每一球只用它之前的資料預測，再放進資料。rows 要照時間排好。
-    only：只算這些場次（例如這次開著打的）；is_target：哪些球要考（預設對手投的）。
+    only：只算這些場次（例如這次開著打的）；is_target：哪些球要考（預設對手投的）；family：同一個選手的卡（cardfamily）。
     回傳 {'type_n', 'top1', 'top2', 'zone_n', 'zone_hit', 'base_hit', 'games': {場次: 同樣的欄位}}"""
     from opponents import _in_zone
     is_target = is_target or (lambda r: r.get('pitcher_side') == 'opp')
-    P = Predictor()
+    P = Predictor(family=family)
     tot = Counter()
     games = defaultdict(Counter)
     for r in rows:
@@ -207,7 +244,13 @@ def main(argv=None):
         return 1
     import opponents
     rows = sort_rows(opponents.load())
-    e = exam(rows)
+    try:
+        import cardfamily
+        family = cardfamily.update()
+    except Exception as ex:
+        print(f'（同選手的卡沒算成：{ex}）')
+        family = {}
+    e = exam(rows, family=family)
     print(f'全部紀錄（{len(rows)} 球）：{summary(e)}')
     for g, st in sorted(e['games'].items()):
         if st.get('type_n') or st.get('zone_n'):

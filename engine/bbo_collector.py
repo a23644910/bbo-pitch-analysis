@@ -830,12 +830,19 @@ def run(args, source, hotkeys=None):
                     print(f"[紀錄] 直播資料重新接編號：接上 {opponents.relink(db.folder)} 個")
             except Exception as e:
                 print(f"[紀錄] 直播資料接編號失敗：{e}")
+        family = {}
+        if not video:
+            try:   # 同一個選手的卡（名字一樣、不看年份卡色）：這次新建的投手卡也算進去（預測用）
+                import cardfamily
+                family = cardfamily.update(db.folder, verbose=True)
+            except Exception as e:
+                print(f"[紀錄] 同選手的卡沒算成：{e}")
         exam_line = ''
         if not video:
             try:   # 預測自我考試（P4）：這次每一球只用它之前的資料猜，看猜中多少
                 import opponents
                 import predict
-                ex = predict.exam(predict.sort_rows(opponents.load(db.folder)))
+                ex = predict.exam(predict.sort_rows(opponents.load(db.folder)), family=family)
                 this = collections.Counter()
                 for gid, _ in games:
                     this.update(ex['games'].get(gid, {}))

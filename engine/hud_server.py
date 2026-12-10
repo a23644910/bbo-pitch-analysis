@@ -106,6 +106,7 @@ class HudServer:
         self.pred_n = 0                   # 這次記到的球已經放進預測的有幾球
         self.alias = {}                   # 比賽當下的投手卡 → 直播裡接上的編號（預測要一起算）
         self.alias_pl = {}                # 比賽當下的玩家 → 直播裡接上的編號（預測球種看「這個人用這張卡」）
+        self.fam_tried = set()            # 已經找過同選手的卡的投手卡
         self._load_history()
         with open(os.path.join(HERE, 'hud_live.html'), encoding='utf-8') as f:
             self.html = f.read().encode('utf-8')
@@ -168,8 +169,14 @@ class HudServer:
             self.matcher = opponents.VideoMatcher(self.db.folder, rows) or None
         except Exception as e:
             print(f'[手機] 直播資料比對沒辦法用：{e}')
+        family = {}
+        try:   # 同一個選手的卡（名字一樣、不看年份卡色）：預測球種時資料合在一起
+            import cardfamily
+            family = cardfamily.update(self.db.folder)
+        except Exception as e:
+            print(f'[手機] 同選手的卡沒算成（照舊一張一張算）：{e}')
         try:
-            self.pred = predict.Predictor(predict.sort_rows(rows))
+            self.pred = predict.Predictor(predict.sort_rows(rows), family=family)
         except Exception as e:
             print(f'[手機] 預測下一球沒辦法用：{e}')
         nv = sum(1 for r in rows if str(r.get('source', '')).startswith('video'))
@@ -330,6 +337,17 @@ class HudServer:
             for r in rows[self.pred_n:]:
                 self.pred.add(r)
             self.pred_n = len(rows)
+            if pid and pid not in self.fam_tried:      # 這次第一次出現的卡：當下找同一個選手的卡（一張約 0.3 秒，只做一次）
+                self.fam_tried.add(pid)
+                if pid not in self.pred.family:
+                    try:
+                        import cardfamily
+                        nbs = cardfamily.neighbors(pid, self.db.folder)
+                        if nbs:
+                            self.pred.family[pid] = nbs
+                            print(f'[手機] {pid} 跟 {len(nbs)} 張同一個選手的卡一起算')
+                    except Exception as e:
+                        print(f'[手機] 找同選手的卡失敗：{e}')
             if pid and sb.get('balls') is not None and sb.get('strikes') is not None:
                 out['pred'] = self.pred.predict([pid] + self.alias.get(pid, []), sb.get('balls'), sb.get('strikes'),
                                                 [player] + self.alias_pl.get(player, []) if player else [])

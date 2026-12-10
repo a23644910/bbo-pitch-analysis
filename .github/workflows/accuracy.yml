@@ -35,3 +35,5 @@ jobs:
         run: python tests/test_video_batch.py
       - name: 1v1 玩家名字＋整理玩家
         run: python tests/test_sbnames.py
+      - name: 同一個選手的投手卡
+        run: python tests/test_cardfamily.py
