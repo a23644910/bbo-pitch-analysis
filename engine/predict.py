@@ -5,6 +5,7 @@
 - 球種：這張卡在這個球數群（第一球／投手領先／平手／投手落後／兩好球／滿球數）的比例，樣本少時往這張卡全部的比例靠（α=4）。
   12/9 用四部直播對手投的 1,054 球一球一球考（每球只用它之前的資料）：這張卡之前有 ≥10 球時，第一名猜中 53%、前兩名 72%。
   加「上一球是什麼」「這場到目前的比例」都沒有更準——球種主要看卡（每張卡有一顆招牌球，約一半都丟它）。
+  v2.0.32：再往「這個人用這張卡」的比例靠（隊友共用同一張卡、配球不一樣）：12/8 以後的對手第一名 45% → 50%（見 MIN_PLAYER）。
 - 好球帶內的機率：所有對手在這個球數群好球帶內的比例，再往這張卡在這個球數群的比例調（α=8）：內／外猜中 71%
   （一律猜好球帶內 54%）。好球帶用分左右打的白框（v2.0.26 重算）：第一球 72% 在好球帶內、0-2 只有 16%、1-2 21%、2-2 25%、
   投手落後 69～90%。
@@ -20,6 +21,12 @@ A_TYPE = 4.0        # 球種：這個球數群的比例往這張卡全部的比�
 A_ZONE_GRP = 5.0    # 好球帶內：球數群往全部靠
 A_ZONE_CARD = 8.0   # 好球帶內：這張卡的球數群往所有對手的球數群靠
 MIN_SHOW = 10       # 這張卡之前少於這麼多球：球種不給預測（只給好球帶內的機率，那個看球數就有用）
+# 球種再看「誰投的」（v2.0.32）：2v2 隊友會共用同一張投手卡，兩個人配球不一樣，只看卡會混在一起。
+# 這個人用這張卡投過 ≥ MIN_PLAYER 球，就往他自己的比例靠（權重 n／(n＋A_PLAYER)）。
+# 12/10 用 7 部直播＋比賽當下考 12/8 以後的對手 374 球：第一名 45% → 50%、前兩名 68% → 72%（黑卡 48% → 55%、65% → 71%）；
+# 全部紀錄 1,143 球 47% → 50%、67% → 69%。MIN_PLAYER 3～5、A_PLAYER 2～8 都差不多；好球帶內外加玩家沒有更準（76% 一樣）。
+MIN_PLAYER = 5
+A_PLAYER = 4.0
 
 
 def group(b, s):
@@ -46,6 +53,11 @@ GROUP_NAME = {'first': '第一球', 'ahead': '投手領先', 'even': '平手', '
 
 def _card(r):
     return r.get('card') or r.get('pitcher_id') or ''
+
+
+def _player(r):
+    """誰投的：直播裡接上的編號優先（pitcher_u），比賽當下的是 pitcher_player"""
+    return r.get('pitcher_u') or r.get('pitcher_player') or ''
 
 
 def _blend(ctx, prior, a):
@@ -77,6 +89,10 @@ class Predictor:
         if card and r.get('pitch'):
             self.types[card][r['pitch']] += 1
             self.types_g[(card, g)][r['pitch']] += 1
+            pl = _player(r)
+            if pl:
+                self.types[('pl', pl, card)][r['pitch']] += 1
+                self.types_g[('pl', pl, card, g)][r['pitch']] += 1
         y = _in_zone(r)
         if y is None:
             return
@@ -91,24 +107,34 @@ class Predictor:
         n, y = self.zone[key] if key in self.zone else (0, 0)
         return (y + a * prior) / (n + a), n
 
-    def predict(self, cards, balls, strikes):
-        """cards：這張卡的編號（直播裡接上的別名也一起給）。回傳
-        {'mix': [[球種, 機率%]…前 3], 'n_card': 這張卡以前幾球有球種, 'zone_in': 好球帶內 %, 'zone_n': 這張卡這個球數群有落點的球}"""
+    def predict(self, cards, balls, strikes, players=()):
+        """cards：這張卡的編號（直播裡接上的別名也一起給）；players：誰投的（別名也一起給，可以不給）。回傳
+        {'mix': [[球種, 機率%]…前 3], 'n_card': 這張卡以前幾球有球種, 'n_player': 這個人用這張卡幾球,
+         'zone_in': 好球帶內 %, 'zone_n': 這張卡這個球數群有落點的球}"""
         cards = [c for c in (cards if isinstance(cards, (list, tuple)) else [cards]) if c]
+        players = [p for p in (players if isinstance(players, (list, tuple)) else [players]) if p]
         g = group(balls, strikes)
         if g is None:
             return None
-        tc, tg = Counter(), Counter()
+        tc, tg, pc, pg_ = Counter(), Counter(), Counter(), Counter()
         zn, zy = 0, 0
         for c in cards:
             tc.update(self.types.get(c, {}))
             tg.update(self.types_g.get((c, g), {}))
+            for pl in players:
+                pc.update(self.types.get(('pl', pl, c), {}))
+                pg_.update(self.types_g.get(('pl', pl, c, g), {}))
             if ('cg', c, g) in self.zone:
                 n, y = self.zone[('cg', c, g)]
                 zn, zy = zn + n, zy + y
-        out = {'group': g, 'n_card': sum(tc.values()), 'mix': [], 'zone_n': zn}
+        out = {'group': g, 'n_card': sum(tc.values()), 'n_player': sum(pc.values()), 'mix': [], 'zone_n': zn}
         if out['n_card'] >= MIN_SHOW:
             p = _blend(tg, _norm(tc), A_TYPE)
+            n = out['n_player']
+            if n >= MIN_PLAYER:            # 這個人用這張卡投過夠多球：往他自己的比例靠
+                pp = _blend(pg_, _norm(pc), A_TYPE)
+                w = n / (n + A_PLAYER)
+                p = {k: w * pp.get(k, 0) + (1 - w) * p.get(k, 0) for k in set(p) | set(pp)}
             out['mix'] = [[k, round(v * 100)] for k, v in sorted(p.items(), key=lambda x: -x[1])[:3]]
         pa, _ = self._zp(('all',), 0.5, 1.0)
         pg, _ = self._zp(('g', g), pa, A_ZONE_GRP)
@@ -128,7 +154,7 @@ def exam(rows, only=None, is_target=None):
     for r in rows:
         game = r.get('game') or ''
         if is_target(r) and (only is None or game in only):
-            p = P.predict([_card(r)], r.get('balls'), r.get('strikes'))
+            p = P.predict([_card(r)], r.get('balls'), r.get('strikes'), [_player(r)])
             if p is not None:
                 st = Counter()
                 if r.get('pitch') and p['mix']:

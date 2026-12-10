@@ -41,4 +41,24 @@ assert (e['type_n'], e['top1'], e['top2']) == (14, 14, 14), e
 assert e['zone_n'] == 24 and e['zone_hit'] >= 20 and e['base_hit'] == 12, e
 assert predict.exam(rows, only={'zzz'}).get('zone_n') is None
 assert predict.exam(rows, is_target=lambda r: r['pitcher_side'] == 'me') == {'games': {}}
+
+# 玩家＋卡（v2.0.32）：隊友共用卡 C——U0001 第一球都丟速球（4 球）、U0002 都丟指叉（12 球）
+rows2 = []
+for k in range(16):
+    pl, pitch = ('U0001', '速球') if k < 4 else ('U0002', '指叉')
+    r = row(k, 'C', 0, 0, pitch, True)
+    r['pitcher_player'] = pl
+    rows2.append(r)
+P2 = predict.Predictor(rows2)
+assert P2.predict(['C'], 0, 0)['mix'][0][0] == '指叉'                       # 只看卡：多數的指叉
+q = P2.predict(['C'], 0, 0, ['U0001'])
+assert q['n_player'] == 4 and q['mix'][0][0] == '指叉', q                   # 他只投過 4 球（< MIN_PLAYER）：還是只看卡
+r = row(16, 'C', 0, 0, '速球', True); r['pitcher_player'] = 'U0001'
+P2.add(r)
+q = P2.predict(['C'], 0, 0, ['U0001'])
+assert q['n_player'] == 5 and q['mix'][0][0] == '速球', q                   # 5 球：往他自己的比例靠
+assert P2.predict(['C'], 0, 0, ['U0002'])['mix'][0][0] == '指叉'
+rv = dict(r, pitcher_player='', pitcher_u='own-x:U0009')                    # 直播裡的編號（pitcher_u 優先）
+P2.add(rv)
+assert P2.predict(['C'], 0, 0, ['U0001', 'own-x:U0009'])['n_player'] == 6   # 別名一起算
 print(f"預測下一球測試通過：{predict.summary(e)}")

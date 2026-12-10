@@ -105,6 +105,7 @@ class HudServer:
         self.pred = predict.Predictor()   # 預測下一球（P4）：以前的球＋這次記到的
         self.pred_n = 0                   # 這次記到的球已經放進預測的有幾球
         self.alias = {}                   # 比賽當下的投手卡 → 直播裡接上的編號（預測要一起算）
+        self.alias_pl = {}                # 比賽當下的玩家 → 直播裡接上的編號（預測球種看「這個人用這張卡」）
         self._load_history()
         with open(os.path.join(HERE, 'hud_live.html'), encoding='utf-8') as f:
             self.html = f.read().encode('utf-8')
@@ -187,6 +188,8 @@ class HudServer:
             return
         if kind == 'P' and keys:
             self.alias.setdefault(mid, []).extend(keys)
+        elif keys:
+            self.alias_pl.setdefault(mid, []).extend(keys)
         for key in keys:
             if kind == 'P':
                 for r in self.hist.pop(key, []):
@@ -328,7 +331,8 @@ class HudServer:
                 self.pred.add(r)
             self.pred_n = len(rows)
             if pid and sb.get('balls') is not None and sb.get('strikes') is not None:
-                out['pred'] = self.pred.predict([pid] + self.alias.get(pid, []), sb.get('balls'), sb.get('strikes'))
+                out['pred'] = self.pred.predict([pid] + self.alias.get(pid, []), sb.get('balls'), sb.get('strikes'),
+                                                [player] + self.alias_pl.get(player, []) if player else [])
         except Exception as e:
             print(f'[手機] 預測下一球失敗：{e}')
         data = json.dumps(out, ensure_ascii=False, default=_plain).encode('utf-8')
