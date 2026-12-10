@@ -48,6 +48,7 @@ from teams import TeamTracker, pitching_row, batting_row, fill_multi
 from sbnames import NameTracker
 from stance import batter_hand
 import batbox
+import tabcards
 from dbreport import make_db_report
 
 # 好球帶（基準 1920x1080）。2026-12-03 用 146 顆好壞球的標記位置重新擬合：
@@ -65,6 +66,7 @@ BURST_SEC = 1.2         # ◎ 出現後這段時間畫面讀快一點，記藍�
 BOX_FROM, BOX_TO, BOX_STEP = 0.2, 1.0, 0.09   # 打擊框：◎ 出現後這段時間找（打出去在 0.3～0.5 秒，框停約半秒）
 BURST_FPS = 30
 PRE_FRAMES = 8          # ◎ 出現前保留幾張畫面（看打者左右打、診斷用）
+TAB_HAND_AFTER, TAB_HAND_UNTIL = 0.25, 1.5   # 按下 TAB 後多久讀投手左右投（等卡片出來）、讀不到最多試到幾秒
 DIAG_PITCHES = 15       # 每場前幾球把投球過程的畫面存下來（給 Claude 研究軌跡）
 DIAG_BOX = (480, 300, 1440, 1080)   # 存的範圍（1920x1080 座標）：投手到本壘
 SB_EVERY = 1.0          # 每幾秒讀一次記分板（燈號一變也會讀）
@@ -197,12 +199,13 @@ class PitchTracker:
               'pitcher_id', 'pitcher_src', 'mode', 'pitcher_slot', 'pitcher_player', 'batter_slot', 'batter_player',
               'batter_hand', 'track_n', 'game_no',
               'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
-              'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h']
+              'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws']
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
         self.db = db
         self.ptrack = None      # run() 會接上 PitcherTracker
+        self.throws = collections.defaultdict(collections.Counter)   # 投手卡 → TAB 畫面讀到右投／左投幾次（v2.0.38）
         self.team_tracker = None
         self.rows = []
         self.writer = writer
@@ -390,6 +393,7 @@ class PitchTracker:
         # 投手卡（PitcherTracker 一直盯著右下面板）
         if a['pid']:
             row['pitcher_id'], row['pitcher_src'] = a['pid'], 'panel'
+            row['throws'] = tabcards.vote(self.throws.get(a['pid'], collections.Counter()))   # 右投／左投（TAB 讀到的；收尾再補）
         # 2v2／3v3：左右面板決定你在哪隊、誰在投（你／隊友／對手哪一位）
         team = a.get('team')
         # 這一場已經看過左右面板＝2v2／3v3。這球剛好沒看到面板（按著 TAB、面板被擋）也不能當 1v1：
@@ -559,6 +563,7 @@ def run(args, source, hotkeys=None):
     tot_n = 0
     sb_state, sb_time, last_sb_read = None, None, 0.0
     tab_on = False
+    tab_start, tab_read = 0.0, True   # 這次按 TAB 從什麼時候開始、投手左右投讀過了沒
     c_idx = tab_idx = man_idx = per_idx = 0
     last_count = last_periodic = 0.0
     last_status = clk.time()
@@ -664,9 +669,21 @@ def run(args, source, hotkeys=None):
                 else:
                     writer.put(os.path.join(out_dir, "tab", f"tab{tab_idx:04d}.png"), frame.copy(), scale=save_scale)
                 log("tab", tab_idx, now)
+                tab_start, tab_read = now, False
             tab_on = tab_now
             if tab_on:
                 in_game_t = now
+                # 投手左右投（v2.0.38，P4-7）：TAB 右下 Pitcher 卡寫「右投／左投」→ 畫面穩下來後讀一次，記到現在的投手卡
+                if not tab_read and now - tab_start >= TAB_HAND_AFTER and ptrack.current:
+                    try:
+                        hd = tabcards.hand(frame, 'pitcher', ui_scale)
+                    except Exception:
+                        hd, tab_read = None, True
+                    if hd or now - tab_start > TAB_HAND_UNTIL:
+                        tab_read = True
+                    if hd:
+                        tracker.throws[ptrack.current][hd] += 1
+                        log("throws", tab_idx, now, f"{ptrack.current} {hd}")
 
             # ---- 記分板
             sb_crop = crop(frame, regions["scoreboard"])
@@ -813,7 +830,12 @@ def run(args, source, hotkeys=None):
         games = split_games(tracker.rows, game_id) if tracker.rows else []
         for _, rs in games:
             fill_multi(rs)          # 2v2：沒看到面板的那幾球，用同一張卡、同一隊補上
-        if any(r.get('mode') == 'multi' for r in tracker.rows):
+        filled = tabcards.fill_throws(tracker.rows, tracker.throws) if tracker.throws else 0
+        if tracker.throws:          # 投手左右投（TAB 讀到的）：第一次按 TAB 之前的球也補上
+            hands = {k: tabcards.vote(v) for k, v in tracker.throws.items()}
+            print(f"[紀錄] 投手左右投：{sum(1 for v in hands.values() if v == 'R')} 張右投、"
+                  f"{sum(1 for v in hands.values() if v == 'L')} 張左投（TAB 讀到）、補寫 {filled} 球")
+        if filled or any(r.get('mode') == 'multi' for r in tracker.rows):
             try:
                 with open(os.path.join(out_dir, "pitches.csv"), "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.DictWriter(f, fieldnames=PitchTracker.FIELDS, extrasaction="ignore")

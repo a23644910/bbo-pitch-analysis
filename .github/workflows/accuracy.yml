@@ -39,3 +39,5 @@ jobs:
         run: python tests/test_cardfamily.py
       - name: 你猜 vs 程式猜（你自己的框）
         run: python tests/test_guess.py
+      - name: TAB 卡片（投手左右投）
+        run: python tests/test_tabcards.py
