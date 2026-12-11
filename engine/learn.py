@@ -282,7 +282,7 @@ def pitch_key_lines(rows):
     """你投球（2.0.45 起）：按住球種鍵多久（＝集氣）→ 球速（比這個球種平常快多少）、最後轉多少；哪個鍵是哪個球種"""
     ks = [r for r in rows if r.get('key_pitch') and _f(r.get('key_hold')) is not None]
     if not ks:
-        return ['你投球的按鍵：還沒有紀錄（收集器 2.0.45 起，你投球時按的 W／A／S／D／Z／C 按住多久才會記）']
+        return ['你投球的按鍵：還沒有紀錄（收集器 2.0.45 起，你投球時按的 W／A／S／D／X／C 按住多久才會記）']
     spd = defaultdict(list)
     for r in rows:
         s_ = _f(r.get('speed'))
@@ -309,6 +309,44 @@ def pitch_key_lines(rows):
             mp[r['key_pitch']][r['pitch']] += 1
     if mp:
         out.append('鍵對球種（最常的）：' + '、'.join(f"{k}→{c.most_common(1)[0][0]}" for k, c in sorted(mp.items())))
+    return out
+
+
+def charge_lines(rows):
+    """你們這隊投球（2.0.46 起；直播用 tools/dev/add_charge.py 補）：畫面上的集氣條集到幾成 → 球速（比這個球種平常快多少）、最後轉多少"""
+    cs = [r for r in rows if _f(r.get('pit_charge')) is not None and r.get('pitcher_side') in ('me', 'mate')]
+    if not cs:
+        return ['集氣條：還沒有紀錄（收集器 2.0.46 起你們這隊投球時讀；以前的直播用 tools/dev/add_charge.py 補）']
+    spd = defaultdict(list)
+    for r in rows:
+        s_ = _f(r.get('speed'))
+        if s_ and s_ >= 100 and r.get('pitch'):
+            spd[r['pitch']].append(s_)
+    med = {p: st.median(v) for p, v in spd.items() if v}
+    out = []
+    for side, name in (('me', '你'), ('mate', '隊友')):
+        rs = [r for r in cs if r['pitcher_side'] == side]
+        if not rs:
+            continue
+        ch = [_f(r['pit_charge']) for r in rs]
+        x1, y1, x2, y2 = [], [], [], []
+        for r in rs:
+            c_, s_ = _f(r['pit_charge']), _f(r.get('speed'))
+            if s_ and s_ >= 100 and r.get('pitch') in med:
+                x1.append(c_)
+                y1.append(s_ - med[r['pitch']])
+            b = _mag(r)
+            if b is not None:
+                x2.append(c_)
+                y2.append(b)
+        # 畫面每 0.1～0.2 秒讀一次、條每 0.1 秒長約一成 → 最後讀到的比放開那一刻少最多一兩成，不說「集滿」
+        hi = sum(1 for c_ in ch if c_ >= 0.9)
+        line = f"{name}投球的集氣條：{len(rs)} 球，集到的中位數 {100 * st.median(ch):.0f}%、9 成以上 {100 * hi / len(rs):.0f}%"
+        if len(x1) >= 5:
+            line += f"；集氣跟球速（比這個球種平常快多少）相關 {_rank_corr(x1, y1):+.2f}（{len(x1)} 球）"
+        if len(x2) >= 5:
+            line += f"、跟最後轉多少相關 {_rank_corr(x2, y2):+.2f}（{len(x2)} 球）"
+        out.append(line)
     return out
 
 
@@ -367,6 +405,7 @@ def report(rows, family=None, model_line=''):
     lines.append('## 4. 你按鍵的時機')
     lines += ['- ' + x for x in key_lines(rows)]
     lines += ['- ' + x for x in pitch_key_lines(rows)]
+    lines += ['- ' + x for x in charge_lines(rows)]
     lines.append('')
     lines.append('## 5. 預測考試（每一球只用之前的資料）')
     try:

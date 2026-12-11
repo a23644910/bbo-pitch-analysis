@@ -50,6 +50,7 @@ from stance import batter_hand
 import batbox
 import movement
 import outcome
+import charge
 import tabcards
 from dbreport import make_db_report
 
@@ -71,8 +72,11 @@ BURST_FPS = 30
 # 跳像素找，約 1 ms）找藍圈；看到了（◎ 還沒出現）就先讀快一點，那段也記進 tracks_full.jsonl
 KEY_BEFORE, KEY_AFTER = 0.6, 1.0   # 你按的揮棒鍵（A／S／D）：◎ 出現前後這段時間的第一個算這一球的（v2.0.45）
 KEY_FIELDS = ('key_swing', 'key_t', 'key_dt', 'key_n', 'key_pitch', 'key_hold', 'key_rel')
-PITCH_KEYS = ('w', 'a', 's', 'd', 'z', 'c')   # 你投球：哪個鍵（球種）、按住多久（集氣）、什麼時候放開（出手）
-PKEY_BEFORE, PKEY_AFTER = 4.0, 0.5
+PITCH_KEYS = ('w', 'a', 's', 'd', 'x', 'z', 'c')   # 你投球：哪個鍵（球種）、按住多久（集氣）、什麼時候放開（出手）
+PKEY_BEFORE, PKEY_AFTER = 6.0, 0.5   # 12/10 直播：放開鍵（出手）約在 ◎ 前 2～2.5 秒，按住最多 1 秒多
+CHARGE_FIELDS = ('pit_charge', 'pit_charge_t')   # 畫面上的集氣條（v2.0.46）：集了幾成、最後看到的時間（距 ◎ 幾秒，約＝出手）
+CHARGE_BEFORE, CHARGE_GAP = 6.0, 0.3
+CHARGE_MIN = 0.08                    # 條放開後還留一小截藍色（約 0.05）：不算
 EARLY_SEC = 0.8         # 最後一次在大範圍看到藍圈後，這麼久還沒有 ◎ 就不再讀快
 EARLY_KEEP = 1.0        # ◎ 出現時，往前留幾秒的藍圈位置
 EARLY_STATIC = 2.0      # 一直都看得到（不是球）超過這麼久就不理它（不讓收集器一直讀快）
@@ -211,7 +215,7 @@ class PitchTracker:
               'batter_hand', 'track_n', 'game_no',
               'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
               'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws'] + list(tabcards.BAT_FIELDS) + \
-        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS)
+        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS) + list(CHARGE_FIELDS)
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -248,7 +252,7 @@ class PitchTracker:
         self.heavy = False      # 截圖很吃效能（Windows 放大過的大畫面）：少存研究用的軌跡圖、少看幾次左右打
         self.lossy = False      # 影片（壓縮過）：字卡每格都讀、留最清楚的
 
-    def start(self, now, sb_state, sb_time, tab, pid=None, team=None, names=None, pre=None, early=None):
+    def start(self, now, sb_state, sb_time, tab, pid=None, team=None, names=None, pre=None, early=None, charge_seen=None):
         if self.active is not None:
             self.finish()
         self.last_start = now
@@ -260,7 +264,8 @@ class PitchTracker:
                        'diag_n': 0,   # 研究用的投球過程圖：影片本身就有，不存
                        'zone': None, 'zone_hand': None, 'zone_tries': 0, 'boxv': batbox.BoxVote(), 'box_next': BOX_FROM,
                        'sw': batbox.SwingTrack(), 'sw_next': batbox.SWING_FROM, 'sw_imgs': [],
-                       'full': [[round(t - now, 3), rs] for t, rs in (early or []) if rs and now - EARLY_KEEP <= t < now]}
+                       'full': [[round(t - now, 3), rs] for t, rs in (early or []) if rs and now - EARLY_KEEP <= t < now],
+                       'charge': [(t - now, v) for t, v in (charge_seen or []) if now - CHARGE_BEFORE <= t <= now - CHARGE_GAP]}
         # 好球帶白框的位置 → 打者左右打（左打整個往右 30 像素；比看頭盔準）。◎ 出現前最後一張先試
         # ◎ 出現前的畫面：打者還在打擊區站好 → 判斷左右打；前幾球存下來研究
         for t, fr in (pre or []):
@@ -491,7 +496,11 @@ class PitchTracker:
                         row['key_dt'] = f'{kt - ta:.3f}'
             except Exception:
                 pass
-        # 你投球（v2.0.45）：◎ 前 4 秒到後 0.5 秒最後一次按下的球種鍵（W／A／S／D／Z／C）→ 哪個鍵、按住多久（＝集氣）、
+        # 集氣條（v2.0.46）：你們這隊投球、◎ 前 6 秒內畫面上看到的集氣條 → 最長集到幾成、最後看到的時間（約＝出手）
+        if a.get('charge') and row.get('pitcher_side') in ('me', 'mate', ''):
+            v = max(x for _, x in a['charge'])
+            row.update(pit_charge=f'{v:.2f}', pit_charge_t=f"{a['charge'][-1][0]:.2f}")
+        # 你投球（v2.0.45）：◎ 前 6 秒到後 0.5 秒最後一次按下的球種鍵（W／A／S／D／X／C，Z 也記）→ 哪個鍵、按住多久（＝集氣）、
         # 放開的時間（距 ◎ 幾秒）。球速、最後轉多少、落點都在同一列 → 學「集氣多少 → 球多快、轉多少」
         if self.keys is not None and row.get('pitcher_side') == 'me' and hasattr(self.keys, 'key_events'):
             try:
@@ -621,6 +630,7 @@ def run(args, source, hotkeys=None):
     trk_stride = 1
     early_buf = collections.deque(maxlen=60)   # ◎ 出現前在大範圍看到的藍圈 (時間, [[x, y, 大小], …])
     early_seen, trk_on_since = -1e9, None
+    charge_buf = collections.deque(maxlen=120)   # (時間, 集了幾成)：你們這隊投球前畫面上的集氣條（v2.0.46）
     # UI 放大倍率：即時遊戲不管解析度都是 1（UI 固定像素）；影片來源自己帶 ui_scale（記分板框寬 ÷ 331）
     ui_scale = float(getattr(source, "ui_scale", 1.0) or 1.0)
     tracker.ui_scale = ui_scale
@@ -824,6 +834,13 @@ def run(args, source, hotkeys=None):
             else:
                 trk_on_since = None
             st0 = sb_state or {}
+            if tracker.active is None and not (st0.get('batting') and st0.get('me_row') and st0['batting'] == st0['me_row']):
+                try:      # 我們這隊在守備（或還不知道）：看投手頭上的集氣條（約 1 ms）
+                    cv_ = charge.read(frame, ui_scale, trk_stride)
+                    if cv_ is not None and cv_ >= CHARGE_MIN:
+                        charge_buf.append((now, cv_))
+                except Exception:
+                    pass
             ptrack.update(now, crop(frame, regions["players"]), (st0.get('inning'), st0.get('half')))
             team_tracker.update(now, frame)
             if hud is not None:
@@ -841,7 +858,8 @@ def run(args, source, hotkeys=None):
                            batter_player_now(sb_state, tm, team_tracker, name_tracker))
             if mark_det.update(len(rings)) and now - tracker.last_start >= NEW_PITCH_GAP:
                 tracker.start(now, sb_state, sb_time, tab_on, ptrack.current, team_tracker.current(now), name_tracker.pid,
-                              pre=list(pre_buf), early=list(early_buf))
+                              pre=list(pre_buf), early=list(early_buf), charge_seen=list(charge_buf))
+                charge_buf.clear()
                 early_buf.clear()
             tracker.update(now, frame, regions, ring_frame, trk=trk)
             pre_buf.append((now, frame))
