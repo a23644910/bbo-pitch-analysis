@@ -571,6 +571,12 @@ def pitch_menu(frame, ui_scale=1.0, lossy=False, detail=False, templates=None):
     return out
 
 
+def menu_ready(menu):
+    """球種表讀好了：每一格都看得出等級的顏色（TAB 剛跳出來、卡片還在淡入時顏色不夠亮，等級讀成空的、名字也可能認不出來；
+    12/11 筆電電腦場有一次這樣，v2.0.54 起這種不算、下一張再讀）"""
+    return bool(menu) and all(s.get('grade') for s in menu)
+
+
 def menu_str(menu):
     """pitch_menu 的結果 → 「四縫線:最上|C-變速:上|…」（認不出來的名字寫 ?）"""
     return '|'.join(f"{s.get('name') or '?'}:{s.get('grade') or ''}" for s in (menu or ()))

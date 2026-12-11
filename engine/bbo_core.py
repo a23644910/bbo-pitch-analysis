@@ -151,6 +151,8 @@ class GameSource:
         self.hwnd = None
         self.title = None
         self.rect = None
+        self.game_admin = None     # 遊戲是不是用系統管理員權限在跑（v2.0.54）
+        self.self_admin = None     # 收集器自己是不是
         self._last_lookup = 0.0
         self._warned = False
         self.dpi_scale = None
@@ -179,6 +181,11 @@ class GameSource:
             extra = f"（Windows 顯示縮放 {self.dpi_scale:g} 倍）" if self.dpi_scale and abs(self.dpi_scale - 1) > 0.01 else ""
             print(f"[視窗] 找到「{self.title}」：遊戲畫面 {self.rect[2]}x{self.rect[3]}，位置 ({self.rect[0]},{self.rect[1]}){extra}")
             self._warned = False
+            self.game_admin = is_elevated(window_pid(self.hwnd))
+            self.self_admin = is_elevated()
+            if keys_blocked(self.game_admin, self.self_admin):
+                print("[熱鍵] 遊戲是用系統管理員權限在跑、收集器不是：收不到你在遊戲裡按的鍵（投球的球種鍵、打擊的 A／S／D）。"
+                      "下次開 2_啟動.bat 時 Windows 問的那一次按「是」")
         else:
             self.hwnd = None
             self.rect = None
@@ -535,6 +542,59 @@ class Hotkeys:
 # ---------------------------------------------------------------
 # 工具
 # ---------------------------------------------------------------
+def is_elevated(pid=None):
+    """這個程式（pid=None）或 pid 那個程式是不是用系統管理員權限（提升權限）在跑；查不到回傳 None。
+    12/11 筆電：遊戲 AceClient.exe 是提升權限在跑，一般權限的收集器收不到你在遊戲裡按的鍵（Windows 擋的）→ 2_啟動.bat 會要求權限（v2.0.54）"""
+    if not IS_WIN:
+        return None
+    try:
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        adv = ctypes.WinDLL('advapi32', use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        adv.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
+        adv.GetTokenInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                            ctypes.POINTER(wintypes.DWORD))
+        h = k32.GetCurrentProcess() if pid is None else k32.OpenProcess(0x1000, False, int(pid))   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return None
+        try:
+            tok = wintypes.HANDLE()
+            if not adv.OpenProcessToken(h, 0x0008, ctypes.byref(tok)):                                 # TOKEN_QUERY
+                return None
+            try:
+                elev, n = wintypes.DWORD(), wintypes.DWORD()
+                if not adv.GetTokenInformation(tok, 20, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(n)):  # TokenElevation
+                    return None
+                return bool(elev.value)
+            finally:
+                k32.CloseHandle(tok)
+        finally:
+            if pid is not None:
+                k32.CloseHandle(h)
+    except Exception:
+        return None
+
+
+def window_pid(hwnd):
+    """視窗是哪個程式的（pid）；查不到 None"""
+    if not IS_WIN or not hwnd:
+        return None
+    try:
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return pid.value or None
+    except Exception:
+        return None
+
+
+def keys_blocked(game_elevated, self_elevated):
+    """遊戲用系統管理員權限跑、收集器沒有 → 收不到你在遊戲裡按的鍵"""
+    return bool(game_elevated) and self_elevated is False
+
+
 def lower_priority():
     if not IS_WIN:
         return

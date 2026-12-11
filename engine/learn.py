@@ -471,7 +471,9 @@ def _uv(r):
     """落點（相對好球帶）。被打出去的球沒有字卡、◎，位置是打到那一刻藍圈的位置（loc_source ring）——
     2.0.50 只用字卡／◎ 的位置，被打出去的球全部被拿掉，「被打出去 0%」「揮了揮空 100%」是錯的（v2.0.51 修）"""
     import report
-    ok = report.reliable_loc(r) or (r.get('result') == 'CONTACT' and r.get('loc_source') == 'ring')
+    # v2.0.54 起打出去的球記了藍圈有沒有停在本壘（ring_ok）：停住的才算（reliable_loc）；沒記的舊資料照 2.0.51 都算
+    ok = report.reliable_loc(r) or (r.get('result') == 'CONTACT' and r.get('loc_source') == 'ring'
+                                    and r.get('ring_ok') in (None, ''))
     z = report.zone_uv(r) if ok else None
     return None if z is None else (z[0], z[1], z[2])
 
@@ -655,6 +657,9 @@ def report(rows, family=None, model_line=''):
         import movement
         lines.append('- 出手判斷（只記錄）：' + (movement.exam_line(movement.exam(rows)) or '還沒有'))
         lines += ['- ' + x for x in movement.swing_lines(rows)]
+        gq = movement.guess_line(rows)
+        if gq:          # 打出去的球用路線猜球種（v2.0.54，只記錄，還沒拿來預測）
+            lines.append('- ' + gq)
         gl = movement.grade_lines(rows)
         if gl:          # TAB 投手卡的球種表（v2.0.52）：同一個球種、卡上的等級不同
             lines.append('- 同一個球種、卡上的等級不同（不同的卡混在一起比）：')

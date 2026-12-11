@@ -197,6 +197,17 @@ def run(games, log=print):
         if c:
             n = sum(c.values())
             log(f"   - {name[oc]} {n} 球：" + '、'.join(f'{k} {c[k]}（{pct(c[k], n)}）' for k in kinds if c[k]))
+    if hasattr(movement, 'ring_fields'):      # v2.0.54 的判斷（看路線最後幾格自己擠在一起；比賽當下放寬到 6 像素），照來源分
+        by = defaultdict(Counter)
+        for r in rows_all:
+            if r.get('result') != 'CONTACT':
+                continue
+            d = trk(r)
+            src = '比賽當下' if d and d.get('live') else '直播'
+            by[src]['n'] += 1
+            by[src]['ok'] += movement.ring_fields(r, d).get('ring_ok') == '1'
+        log('   - 2.0.54 的判斷（收集器、補資料用的）：' + '；'.join(f"{k} {v['n']} 球、停在本壘 {v['ok']}（{pct(v['ok'], v['n'])}）"
+                                                       for k, v in by.items()))
     for k in kinds:
         v = sorted(vpos.get(k, []))
         if len(v) >= 10:
@@ -279,6 +290,40 @@ def run(games, log=print):
             m += 1
     if m:
         log(f'   打出去而且可靠的球猜得出來 {m} 球：' + '、'.join(f'{k} {v}' for k, v in guess.most_common(10)))
+
+    # ---- 4. 打到那一刻的藍圈是不是比較高（還沒到本壘）：你自己打擊（出手前看得到你的框）——
+    # 打出去的球（藍圈停住的地方）vs 揮空的球（◎，一定對）離你的框中心多少（左右、上下；好球帶寬、高＝1，往右、往下為正）
+    try:
+        import guess as gmod
+        import batbox
+        dd = defaultdict(lambda: ([], []))
+        for r in rows_all:
+            if r['_ex'] or r.get('pitcher_side') not in ('opp', ''):
+                continue
+            mb = gmod.mybox(r)
+            if not mb or mb[1] != 'pre':
+                continue
+            z = report.zone_uv(r)
+            if not z:
+                continue
+            if r.get('result') == 'CONTACT' and id(r) in reliable:
+                k = '打出去（藍圈）'
+            elif r.get('result') == 'STRIKE' and report.reliable_loc(r) and batbox.swing_of(r) == '1':
+                k = '揮空（◎）'
+            else:
+                continue
+            dd[k][0].append(z[0] - mb[0][0])
+            dd[k][1].append(z[1] - mb[0][1])
+        if dd:
+            log('\n4. 你打擊（出手前看得到你的框）：球離框中心（好球帶寬、高＝1；往右、往下為正）')
+            for k, (du, dv) in dd.items():
+                if len(du) >= 5:
+                    du, dv = sorted(du), sorted(dv)
+                    log(f'   - {k} {len(du)} 球：左右中位數 {du[len(du) // 2]:+.2f}、上下中位數 {dv[len(dv) // 2]:+.2f}'
+                        f'（上下四分位 {dv[len(dv) // 4]:+.2f}～{dv[3 * len(dv) // 4]:+.2f}）')
+            log('   （打出去的球上下中位數比揮空的明顯小（偏上）＝打到那一刻球還沒到本壘、藍圈比較高，要往下修）')
+    except Exception as e:
+        log(f'\n4. 沒算成：{e}')
     return {'ref': len(ref), 'cat': cat, 'grp': dict(grp), 'exam': (n, t1, t2, base), 'guess': guess}
 
 

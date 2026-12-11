@@ -87,6 +87,14 @@ def check(g, log=print):
         + f"{sum(1 for r in bat if str(r.get('mybox_col') or '') not in ('', 'None'))} 球")
     mv = [r for r in rows if r.get('mv_bu')]
     con = [r for r in rows if r.get('result') == 'CONTACT']
+    try:      # 打出去的球：藍圈有沒有停在本壘（落點可不可靠，v2.0.54 的判斷；舊的場次照存下來的路線算）
+        import movement
+        if hasattr(movement, 'ring_fields'):
+            tr = movement.load_full(g)
+            ok = sum(1 for r in con if (r.get('ring_ok') or movement.ring_fields(r, tr.get(int(float(r.get('idx') or 0)))).get('ring_ok')) == '1')
+            log(f"  打出去 {len(con)} 球：藍圈停在本壘（落點可靠）{ok} 球（{100 * ok / len(con):.0f}%）" if con else '  沒有打出去的球')
+    except Exception as e:
+        log(f'  打出去的球判斷失敗：{e}')
     log(f"  藍圈路線（轉彎）{len(mv)}/{len(rows)} 球、出手判斷 {sum(1 for r in rows if r.get('rel_p'))} 球；"
         f"打出去 {len(con)} 球有落點 {sum(1 for r in con if r.get('loc_x'))} 球；揮棒判斷 {sum(1 for r in rows if r.get('swing') in ('0', '1'))} 球")
     try:
@@ -94,6 +102,10 @@ def check(g, log=print):
             meta = json.load(f)
         log(f"  效能：抓圖 {meta.get('grab_ms_avg')} ms、處理 {meta.get('proc_ms_avg')} ms、每秒 {meta.get('fps_actual')} 次、"
             f"畫面 {meta.get('capture_size')}、版本 {meta.get('version', '?')}")
+        if 'self_admin' in meta:
+            yn = {True: '是', False: '不是', None: '不知道'}
+            log(f"  系統管理員權限：遊戲 {yn[meta.get('game_admin')]}、收集器 {yn[meta.get('self_admin')]}；"
+                f"keys.jsonl {meta.get('keys_logged', 0)} 行")
     except (OSError, ValueError):
         pass
     return {'rows': len(rows), 'cards': len(cards)}

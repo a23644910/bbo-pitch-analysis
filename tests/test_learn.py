@@ -248,6 +248,16 @@ nightly.main(['--holdout', '1', '--force'])
 last = nightly.last_run()
 check('--force 照跑，跑完記下是哪台', os.path.exists(rp) and last.get('host') == nightly._host(), str(last))
 
+# v2.0.54：遊戲用系統管理員權限在跑、收集器沒有 → 收不到你在遊戲裡按的鍵（12/11 筆電查到）
+import bbo_core  # noqa: E402
+check('權限：遊戲提升、收集器沒有 → 收不到按鍵；都提升、查不到都不算', bbo_core.keys_blocked(True, False)
+      and not bbo_core.keys_blocked(True, True) and not bbo_core.keys_blocked(False, False) and not bbo_core.keys_blocked(None, False)
+      and not bbo_core.keys_blocked(True, None))
+check('不是 Windows：查不到權限（None）', os.name == 'nt' or (bbo_core.is_elevated() is None and bbo_core.window_pid(123) is None))
+bat = open(os.path.join(ROOT, '2_啟動.bat'), encoding='utf-8').read()
+check('2_啟動.bat：不是系統管理員就要求一次，按「否」照一般權限開；BBO_NO_ADMIN 不要求；路徑有括號也不會斷',
+      'fltmc' in bat and '-Verb RunAs' in bat and 'goto run' in bat and 'BBO_NO_ADMIN' in bat and '[char]34' in bat
+      and '(' not in bat.split('fltmc')[1].split(':run')[0].replace('(\'/c', '').replace('[char]34', '').replace('$q + $q', ''), bat)
 shutil.rmtree(TMP, ignore_errors=True)
 print('\n' + ('全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)))
 sys.exit(1 if fails else 0)

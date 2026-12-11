@@ -86,7 +86,14 @@ def pitch_label(r):
 
 
 def reliable_loc(r):
-    return r.get('zone_u') not in (None, '') and r.get('loc_source') in ('mark', 'card')
+    """落點可靠：有 ◎／字卡的球；被打出去的球（落點＝打到那一刻的藍圈）要藍圈有停在本壘（movement.ring_fields 寫的 ring_ok，
+    v2.0.54）——以前打出去的球全部不算，被打出去的多是好球帶內的球，好球帶內 % 被低估（12/11 9 部直播：兩好球 21% → 38%）"""
+    if r.get('zone_u') in (None, '') and (r.get('loc_x') in (None, '') or r.get('loc_y') in (None, '')):
+        return False
+    src = r.get('loc_source')
+    if src in ('mark', 'card'):
+        return r.get('zone_u') not in (None, '')
+    return src == 'ring' and r.get('result') == 'CONTACT' and r.get('ring_ok') == '1'
 
 
 def zone_uv(r):

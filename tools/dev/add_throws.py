@@ -94,7 +94,7 @@ def tab_votes(game_dir, rows, log=print, bat=None, pit=None, menu=None, reads=No
                     pit.setdefault(card, Counter())[tabcards.pit_key(p)] += 1
             if menu is not None:
                 m = tabcards.pitch_menu(img, 1.0, lossy=lossy, detail=True)
-                if m:
+                if m and tabcards.menu_ready(m):      # 顏色還沒出來（卡片淡入中）的不算（v2.0.54）
                     menu.setdefault(card, Counter())[tabcards.menu_str(m)] += 1
                     if reads is not None and not lossy:
                         reads.setdefault(card, []).append(tabcards.slim(m))

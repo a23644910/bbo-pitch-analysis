@@ -579,6 +579,14 @@ class PitchTracker:
         self.tff.close()
 
 
+def _count_lines(p):
+    try:
+        with open(p, encoding='utf-8') as f:
+            return sum(1 for _ in f)
+    except OSError:
+        return 0
+
+
 def run(args, source, hotkeys=None):
     # 影片來源（video_source.VideoSource）帶自己的時鐘：影片時間，sleep 只是往後看，不真的等。即時遊戲用真的時間。
     clk = getattr(source, "clock", None)
@@ -651,7 +659,7 @@ def run(args, source, hotkeys=None):
     tot_n = 0
     sb_state, sb_time, last_sb_read = None, None, 0.0
     tab_on = False
-    tab_start, tab_read = 0.0, True   # 這次按 TAB 從什麼時候開始、投手左右投讀過了沒
+    tab_start, tab_read, menu_done = 0.0, True, True   # 這次按 TAB 從什麼時候開始、投手左右投讀過了沒、球種表讀過了沒
     c_idx = tab_idx = man_idx = per_idx = 0
     last_count = last_periodic = 0.0
     last_status = clk.time()
@@ -760,7 +768,7 @@ def run(args, source, hotkeys=None):
                 else:
                     writer.put(os.path.join(out_dir, "tab", f"tab{tab_idx:04d}.png"), frame.copy(), scale=save_scale)
                 log("tab", tab_idx, now)
-                tab_start, tab_read = now, False
+                tab_start, tab_read, menu_done = now, False, False
             tab_on = tab_now
             if tab_on:
                 in_game_t = now
@@ -772,7 +780,6 @@ def run(args, source, hotkeys=None):
                     try:
                         hd = tabcards.hand(frame, 'pitcher', ui_scale)
                         pc = tabcards.pitcher(frame, ui_scale, lossy=video) if hd else None
-                        pm = tabcards.pitch_menu(frame, ui_scale, lossy=video, detail=True) if hd else None   # 球種表（v2.0.52）
                         bt = tabcards.batter(frame, ui_scale, lossy=video)
                         if bt and batbox.zone_frame(frame)[1] is None:
                             bt = None
@@ -786,14 +793,25 @@ def run(args, source, hotkeys=None):
                     if pc and any(pc.values()) and ptrack.current:
                         tracker.pit_card[ptrack.current][tabcards.pit_key(pc)] += 1
                         log("pitcher", tab_idx, now, f"{ptrack.current} {'/'.join(tabcards.pit_key(pc))}")
-                    if pm and ptrack.current:
-                        tracker.pit_menu[ptrack.current][tabcards.menu_str(pm)] += 1
-                        if not video:      # 認不出來的格留字形（收尾照這張卡投過的球種自動補樣板；直播太糊不補）
-                            tracker.menu_reads[ptrack.current].append(tabcards.slim(pm))
-                        log("menu", tab_idx, now, f"{ptrack.current} {tabcards.menu_str(pm)}")
                     if bt:
                         tracker.bat_reads.append((now, tabcards.bat_fields(bt)))
                         log("batter", tab_idx, now, tabcards.card_key(bt))
+                # 球種表（v2.0.52）：等等級的顏色都出來才算（v2.0.54：12/11 筆電有一次 TAB 剛跳出來、顏色還沒出來就讀了）
+                if not menu_done and now - tab_start >= TAB_HAND_AFTER:
+                    pm = None
+                    try:
+                        pm = tabcards.pitch_menu(frame, ui_scale, lossy=video, detail=True)
+                    except Exception:
+                        menu_done = True
+                    if pm and tabcards.menu_ready(pm):
+                        menu_done = True
+                        if ptrack.current:
+                            tracker.pit_menu[ptrack.current][tabcards.menu_str(pm)] += 1
+                            if not video:      # 認不出來的格留字形（收尾照這張卡投過的球種自動補樣板；直播太糊不補）
+                                tracker.menu_reads[ptrack.current].append(tabcards.slim(pm))
+                            log("menu", tab_idx, now, f"{ptrack.current} {tabcards.menu_str(pm)}")
+                    elif now - tab_start > TAB_HAND_UNTIL:
+                        menu_done = True
 
             # ---- 記分板
             sb_crop = crop(frame, regions["scoreboard"])
@@ -944,6 +962,8 @@ def run(args, source, hotkeys=None):
             "regions_base_1920x1080": REGIONS, "zone_box_base": ZONE_BOX,
             "ui_scale": ui_scale, "regions_used": regions, "db_folder": os.path.abspath(db.folder),
             "capture_size": cal_size, "ui_fix": ui_fix,
+            "game_admin": getattr(source, "game_admin", None), "self_admin": getattr(source, "self_admin", None),   # v2.0.54：收不收得到按鍵
+            "keys_logged": _count_lines(os.path.join(out_dir, "keys.jsonl")),
             "grab_ms_avg": round(tot_grab / tot_n * 1000, 1) if tot_n else None,
             "proc_ms_avg": round(tot_proc / tot_n * 1000, 1) if tot_n else None,
             "fps_target": args.fps, "fps_actual": round(loops / elapsed, 2) if elapsed > 0 else 0,

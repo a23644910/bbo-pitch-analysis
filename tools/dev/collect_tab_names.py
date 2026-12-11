@@ -60,7 +60,7 @@ def collect(games, out, known=False, log=print):
             lossy = fp.lower().endswith(('.jpg', '.jpeg'))
             m = tabcards.pitch_menu(img, 1.0, lossy=lossy, detail=True)
             card = card_at(pts, t)
-            if not m:
+            if not m or not tabcards.menu_ready(m):
                 continue
             k_menu += 1
             names_on = {s['name'] for s in m if s['name']}

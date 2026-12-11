@@ -388,6 +388,23 @@ empty = os.path.join(os.environ['BBO_DATA'], 'captures', 'bbo_20261203_074535')
 os.makedirs(empty)
 check('沒有 pitches.csv 的場次跳過（不噴錯）', AT.add_throws(empty, log=lambda *a: None) == ({}, None))
 
+# v2.0.54：卡片淡入中（顏色還沒出來）的球種表不算
+m_ok = T.pitch_menu(fr1)
+dim = fr1.copy()
+dim[PY:PY + 164, T.PANEL_X:] = (dim[PY:PY + 164, T.PANEL_X:].astype(np.float32) * 0.55).astype(np.uint8)
+m_dim = T.pitch_menu(dim)
+check('球種表讀好了才算：每一格都看得出等級顏色（卡片淡入中的不算）',
+      T.menu_ready(m_ok) and m_dim is not None and not T.menu_ready(m_dim) and not T.menu_ready([]), str([x['grade'] for x in m_dim or []]))
+gd4 = os.path.join(os.environ['BBO_DATA'], 'captures', 'bbo_20261210_220000')
+os.makedirs(os.path.join(gd4, 'tab'))
+cv2.imwrite(os.path.join(gd4, 'tab', 'tab0001.png'), dim)
+shutil.copy(os.path.join(gd3, 'events.csv'), os.path.join(gd4, 'events.csv'))
+shutil.copy(os.path.join(gd3, 'pitches.pre_throws.csv'), os.path.join(gd4, 'pitches.csv'))
+AT.add_throws(gd4, log=lambda *a: None)
+with open(os.path.join(gd4, 'pitches.csv'), encoding='utf-8-sig') as f:
+    got4 = [r.get('pit_menu') for r in csv.DictReader(f)]
+check('以前的場次：淡入中的 TAB 畫面不寫球種表', not any(got4), str(got4[:2]))
+
 # 收集認不出來的名字給 Claude 看圖標
 import collect_tab_names as CTN  # noqa: E402
 without('阿草指叉', '強化s-curv')

@@ -226,5 +226,60 @@ sout = []
 info = SC.check(cg, log=sout.append)
 SC.learned_lines(log=sout.append)
 assert info == {'rows': 50, 'cards': 1} and any('認得 1/2 格' in x for x in sout) and any('記到按鍵 1 球（W 1' in x and '集氣條 1 球' in x for x in sout), sout
-shutil.rmtree(TMP, ignore_errors=True)
 print('一次比賽紀錄的自我檢查測試通過')
+
+# 7. v2.0.54：打出去的球藍圈有沒有停在本壘（ring_ok）→ 落點可靠才算進好球帶內 %；路線的樣子（path_f）→ 猜球種
+import report  # noqa: E402
+
+
+def contact_track(stop, cut=False, live=False, jitter=0.0, off=(0, 0)):
+    pts = []
+    for k in range(-15, 15):
+        t = k / 30
+        if t > (0 if cut else stop) + 1e-6:
+            break
+        a = min(1.0, (t + 0.5) / 0.5)
+        j = jitter * (1 if k % 2 else -1) if a >= 1 else 0
+        pts.append([round(t, 3), [[950 + j, 500 + 320 * a + j, 40.0]]])
+    d = {'idx': 1, 'pts': pts}
+    if live:
+        d['live'] = True
+    return d, {'result': 'CONTACT', 'loc_x': str(950 + off[0]), 'loc_y': str(820 + off[1]), 'loc_source': 'ring', 'zone_hand': 'R'}
+
+
+d, r = contact_track(0.2)
+assert movement.ring_fields(r, d) == {'ring_stop': '0.20', 'ring_ok': '1'}, movement.ring_fields(r, d)
+d, r = contact_track(0.2, cut=True)
+assert movement.ring_fields(r, d)['ring_ok'] == '0', movement.ring_fields(r, d)            # 跑到一半鏡頭切走
+d, r = contact_track(0.2, live=True, jitter=2.0, off=(4, -3))                              # 比賽當下：找圈比較粗、跟落點差幾像素
+assert movement.ring_fields(r, d)['ring_ok'] == '1', movement.ring_fields(r, d)
+d, r = contact_track(0.2, jitter=2.0)                                                      # 影片的門檻比較嚴
+assert movement.ring_fields(r, d)['ring_ok'] == '0', movement.ring_fields(r, d)
+assert movement.ring_fields(dict(r, result='STRIKE'), d) == {}
+movement.fill(r, contact_track(0.2)[0])
+assert r['ring_ok'] == '1' and len(r['path_f'].split(',')) == 6, r
+rz = dict(r, zone_u='0.5', zone_v='0.4')
+assert report.reliable_loc(rz) and not report.reliable_loc(dict(rz, ring_ok='0')) and not report.reliable_loc(dict(rz, ring_ok=''))
+assert report.reliable_loc({'loc_source': 'mark', 'zone_u': '0.5', 'loc_x': '1', 'loc_y': '1'})
+import learn  # noqa: E402
+assert learn._uv(dict(rz, ring_ok='0')) is None and learn._uv(dict(rz, ring_ok='')) is not None   # 舊資料（沒有 ring_ok）照舊算
+print('打出去的球：藍圈停在本壘才算可靠（影片、比賽當下）測試通過')
+
+gr = []
+for i in range(30):                      # 同一張卡：直球直直來、曲球最後往右彎 → 路線的樣子分得開
+    kind = '直球' if i % 2 else '曲球'
+    dd = ring_path(950, 820, 0 if kind == '直球' else 60, 0.3)
+    rr = {'idx': i, 'result': 'STRIKE', 'pitch': kind, 'pitcher_id': 'P9', 'zone_hand': 'R', 'loc_x': str(950 + (0 if kind == '直球' else 60)),
+          'loc_y': '820', 'loc_source': 'mark'}
+    movement.fill(rr, {'pts': dd})
+    gr.append(rr)
+for kind, curve in (('?', 60), ('?', 0)):
+    rr = {'idx': 99, 'result': 'CONTACT', 'pitcher_id': 'P9', 'zone_hand': 'R', 'loc_x': str(950 + curve), 'loc_y': '820', 'loc_source': 'ring'}
+    movement.fill(rr, {'pts': ring_path(950, 820, curve, 0.3)})
+    gr.append(rr)
+n_, t1_, t2_, base_ = movement.guess_exam(gr)
+assert n_ == 30 and t1_ >= 28 and t2_ == 30, (n_, t1_, t2_, base_)
+assert movement.guess_types(gr) == 2 and gr[-2]['pitch_guess'] == '曲球' and gr[-1]['pitch_guess'] == '直球', gr[-2:]
+assert '第一名' in movement.guess_line(gr) and '打出去而且落點可靠的 2 球' in movement.guess_line(gr), movement.guess_line(gr)
+print('打出去的球用路線猜球種測試通過')
+shutil.rmtree(TMP, ignore_errors=True)

@@ -34,12 +34,18 @@ LATE = 0.25          # 最後幾秒的變化
 JUMP = 140           # 往回追同一個圈：相鄰兩格最多跳幾像素
 STOP = 3             # 離落點幾像素內算停住了
 MIN_PTS = 6
-FIELDS = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis', 'mv_ta', 'rel_p', 'rel_left', 'rel_votes')
+FIELDS = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis', 'mv_ta', 'rel_p', 'rel_left', 'rel_votes', 'ring_stop', 'ring_ok', 'path_f')
 BREAK_FROM = 0.35    # 轉彎：到達前 0.35→0.25 秒的方向直直走到到達那一刻，跟最後落點差多少（mv_bu、mv_bv）
 BIG = 2 / 3          # 轉 2 格以上（好球帶單位 0.67）算「位移大」
 REL_DT = 0.2         # 藍圈第一次看到後幾秒判斷
 REL_K = 30
 REL_SURE = 0.8       # 把握多少才算「說壞球」
+# 被打出去的球（v2.0.54）：落點＝打到那一刻的藍圈。藍圈跑過來、在一個地方停住 ≥ RING_STOP_SEC 秒＝停在本壘（可靠）；
+# 沒停住（鏡頭切走、跟著球飛走）不可靠。停住不跟 ◎／落點比，看路線最後那幾格自己有沒有擠在一起（比賽當下找圈跟落點是兩種找法、
+# 位置差幾像素）。12/11 9 部直播：打出去 86% 停住（有字卡的球藍圈停住的地方離 ◎ 中位數 1.3 像素）
+RING_STOP_SEC = 0.06
+STOP_TOL, STOP_TOL_LIVE = 3.0, 6.0   # 影片每一格都看、原尺寸找圈；比賽當下跳像素找、畫面比較小（1360）
+PATH_T = (0.3, 0.2, 0.1)             # 路線的樣子：到達前這幾秒的位置減到達那一刻的位置（猜球種用）
 MODEL = os.path.join(HERE, 'release_model.npz')
 
 
@@ -94,8 +100,8 @@ def _fl(v):
         return None
 
 
-def path_of(pts, final):
-    """從落點往回追同一個圈 → (移動中的路線 [(t, x, y)]（到到達那一格為止）, 到達時間)；追不到回傳 None"""
+def trace(pts, final):
+    """從落點往回追同一個圈（相鄰 ≤ JUMP 像素）→ [(t, x, y)] 照時間排"""
     seq, prev = [], final
     for t, rs in reversed(pts or []):
         if not rs:
@@ -106,6 +112,58 @@ def path_of(pts, final):
         seq.append((t, best[0], best[1]))
         prev = (best[0], best[1])
     seq.reverse()
+    return seq
+
+
+def ring_stop(d, final):
+    """藍圈最後有沒有停住 → (停住幾秒, 停住之前有沒有在動)；追不到 None。停住＝最後那幾格都在最後一格 tol 像素內"""
+    if not d or final is None:
+        return None
+    seq = trace(d.get('pts'), final)
+    if len(seq) < MIN_PTS:
+        return None
+    tol = STOP_TOL_LIVE if d.get('live') else STOP_TOL
+    end = seq[-1]
+    i = len(seq) - 1
+    while i > 0 and math.hypot(seq[i - 1][1] - end[1], seq[i - 1][2] - end[2]) <= tol:
+        i -= 1
+    moving = i >= 3 and math.hypot(seq[0][1] - end[1], seq[0][2] - end[2]) > 6 * tol
+    return seq[-1][0] - seq[i][0], moving
+
+
+def ring_fields(row, d):
+    """被打出去的球：{'ring_stop': 停住幾秒, 'ring_ok': '1'（停在本壘、落點可靠）／'0'}；不是打出去的球、追不到 {}"""
+    if row.get('result') != 'CONTACT':
+        return {}
+    r = ring_stop(d, _final(row))
+    if r is None:
+        return {'ring_ok': '0'} if d else {}
+    stop, moving = r
+    return {'ring_stop': f'{stop:.2f}', 'ring_ok': '1' if stop >= RING_STOP_SEC and moving else '0'}
+
+
+def path_shape(row, d):
+    """路線的樣子（猜球種用）：到達前 0.3／0.2／0.1 秒的位置減到達那一刻的位置（好球帶單位，6 個數字）；算不出來 ''"""
+    fin = _final(row)
+    if fin is None or not d:
+        return ''
+    p = path_of(d.get('pts'), fin)
+    if p is None:
+        return ''
+    mv, ta = p
+    end = pos(mv, ta)
+    out = []
+    for dt in PATH_T:
+        q = pos(mv, ta - dt)
+        if q is None or end is None:
+            return ''
+        out += [(q[0] - end[0]) / ZW, (q[1] - end[1]) / ZH]
+    return ','.join(f'{v:.3f}' for v in out)
+
+
+def path_of(pts, final):
+    """從落點往回追同一個圈 → (移動中的路線 [(t, x, y)]（到到達那一格為止）, 到達時間)；追不到回傳 None"""
+    seq = trace(pts, final)
     if len(seq) < MIN_PTS:
         return None
     k = len(seq)
@@ -270,15 +328,107 @@ def release(row, d, m=None):
 
 
 def fill(row, d):
-    """收尾／補舊資料：一球的變化幅度＋出手判斷寫進 row，回傳寫了幾個欄位"""
+    """收尾／補舊資料：一球的變化幅度＋出手判斷＋（打出去的球）藍圈有沒有停在本壘＋路線的樣子寫進 row，回傳寫了幾個欄位"""
     vals = {}
     vals.update(late(row, d))
     try:
         vals.update(release(row, d))
     except Exception:
         pass
+    try:
+        vals.update(ring_fields(row, d))
+        pf = path_shape(row, d)
+        if pf:
+            vals['path_f'] = pf
+    except Exception:
+        pass
     row.update(vals)
     return len(vals)
+
+
+# ---------------------------------------------------------------- 打出去的球猜球種（v2.0.54）
+GUESS_K, GUESS_MIN = 7, 10      # kNN 幾個；這張卡其他有字卡、有路線的球至少幾球才猜
+
+
+def _pf(r):
+    try:
+        v = [float(x) for x in (r.get('path_f') or '').split(',')]
+    except ValueError:
+        return None
+    if len(v) != 2 * len(PATH_T):
+        return None
+    return v + [1.0 if _hand(r) == 'L' else 0.0]
+
+
+def _knn(f, pool, k=GUESS_K):
+    ds = sorted((sum((a - b) ** 2 for a, b in zip(f, g)), n) for g, n in pool)[:k]
+    votes = defaultdict(float)
+    for dd, n in ds:
+        votes[n] += 1.0 / (math.sqrt(dd) + 0.05)
+    return sorted(votes.items(), key=lambda x: -x[1])
+
+
+def _type_pool(rows):
+    pool = defaultdict(list)          # 卡 → [(特徵, 球種, row)]
+    for r in rows:
+        p = r.get('pitch') or ''
+        if r.get('result') in ('STRIKE', 'BALL') and p and not p.startswith('新球種') and _card(r):
+            f = _pf(r)
+            if f:
+                pool[_card(r)].append((f, p, r))
+    return pool
+
+
+def guess_types(rows):
+    """被打出去而且藍圈停在本壘的球（沒有字卡、不知道球種）：用路線的樣子在同一張卡有字卡的球裡找最像的 → r['pitch_guess']、
+    r['pitch_guess2']（前兩名）。這是「猜的」，不會寫進 pitch。回傳猜了幾球。12/11 9 部直播拿有字卡的球考：第一名 77%、前兩名 86%"""
+    pool = _type_pool(rows)
+    n = 0
+    for r in rows:
+        if r.get('result') != 'CONTACT' or r.get('ring_ok') != '1':
+            continue
+        xs = pool.get(_card(r))
+        f = _pf(r)
+        if not xs or len(xs) < GUESS_MIN or f is None:
+            continue
+        top = _knn(f, [(g, p) for g, p, _ in xs])
+        if top:
+            r['pitch_guess'] = top[0][0]
+            r['pitch_guess2'] = top[1][0] if len(top) > 1 else ''
+            n += 1
+    return n
+
+
+def guess_exam(rows):
+    """拿有字卡的球一球一球考（每球只拿掉自己）→ (球數, 第一名猜中, 前兩名猜中, 一律猜這張卡最常投的猜中)"""
+    from collections import Counter
+    n = t1 = t2 = base = 0
+    for card, xs in _type_pool(rows).items():
+        if len(xs) <= GUESS_MIN:
+            continue
+        cnt = Counter(p for _, p, _ in xs)
+        for i, (f, p, _) in enumerate(xs):
+            top = [k for k, _ in _knn(f, [(g, q) for j, (g, q, _) in enumerate(xs) if j != i])]
+            c2 = cnt.copy()
+            c2[p] -= 1
+            base += c2.most_common(1)[0][0] == p
+            n += 1
+            t1 += bool(top) and top[0] == p
+            t2 += p in top[:2]
+    return n, t1, t2, base
+
+
+def guess_line(rows):
+    """每晚報告：打出去的球猜球種＋拿有字卡的球考的成績；沒有路線資料回傳 ''"""
+    from collections import Counter
+    n, t1, t2, base = guess_exam(rows)
+    if not n:
+        return ''
+    k = guess_types(rows)
+    c = Counter(r['pitch_guess'] for r in rows if r.get('pitch_guess'))
+    pct = lambda a: f'{100 * a / n:.0f}%'  # noqa: E731
+    return (f"用路線猜球種（同一張卡有字卡的球，考 {n} 球）：第一名 {pct(t1)}、前兩名 {pct(t2)}（一律猜最常投的 {pct(base)}）；"
+            f"打出去而且落點可靠的 {k} 球猜出來：" + ('、'.join(f'{a} {b}' for a, b in c.most_common(6)) or '—'))
 
 
 # ---------------------------------------------------------------- 分析
