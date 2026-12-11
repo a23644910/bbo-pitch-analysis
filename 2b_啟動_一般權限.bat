@@ -1,5 +1,5 @@
 @echo off
-chcp 65001 >nul
-rem 不要求系統管理員權限開收集器（2_啟動.bat 按「是」之後打不開時用；收不到你在遊戲裡按的鍵）
+rem Start the collector without asking for admin rights (it then cannot see the keys you press in the game).
+rem ASCII only: the for loop finds 2_*.bat (the normal start file) next to this one.
 set "BBO_NO_ADMIN=1"
-call "%~dp02_啟動.bat" %*
+for %%f in ("%~dp02_*.bat") do call "%%~ff" %*

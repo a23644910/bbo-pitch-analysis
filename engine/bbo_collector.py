@@ -36,6 +36,7 @@ import time
 import cv2
 import numpy as np
 
+import bbo_core
 from bbo_core import (BASE_W, BASE_H, REGIONS, CONFIRM, IS_WIN,
                       GameSource, ScreenSource, Writer, ChangeDetector, MarkDetector, Hotkeys,
                       color_mask, find_rings, set_dpi_aware, lower_priority, beep,
@@ -1173,11 +1174,15 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=8765, help="手機提示網頁的連接埠")
     p.add_argument("--no-hud", action="store_true", help="不開手機提示")
     p.add_argument("--no-dxcam", action="store_true", help="不用 dxcam 截圖（改回 mss）")
+    p.add_argument("--no-admin", action="store_true", help="不要求系統管理員權限（收不到你在遊戲裡按的鍵）")
     p.add_argument("--after-update", action="store_true", help=argparse.SUPPRESS)
+    argv = sys.argv[1:] if argv is None else list(argv)
     args = p.parse_args(argv)
     args.restart = False
 
     print(f"BBO 逐球紀錄 v{VERSION}")
+    if ensure_admin(args, argv):
+        sys.exit(bbo_core.RELAUNCHED)
     if args.after_update:
         print("[更新] 已更新到這個版本")
     if args.db is None:
@@ -1197,8 +1202,31 @@ def main(argv=None):
     finally:
         hotkeys.close()
         source.close()
-    if args.restart:
-        restart_after_update()
+    if args.restart and restart_after_update():
+        sys.exit(bbo_core.RELAUNCHED)       # 新視窗開了：這個視窗直接關（不 pause）
+
+
+def ensure_admin(args, argv, elevated=None, relaunch=None):
+    """v2.0.55：遊戲是用系統管理員權限在跑（12/11 筆電），一般權限的收集器收不到你在遊戲裡按的鍵 → 開頭自己要求一次。
+    回傳 True＝已經用系統管理員權限開了新視窗，這個要結束。按「否」就照一般權限繼續，更新完自動重開時也不再問。
+    （elevated、relaunch 給測試換掉）"""
+    if args.no_admin or os.environ.get("BBO_NO_ADMIN"):
+        return False
+    if elevated is None:
+        if not IS_WIN:
+            return False
+        elevated = bbo_core.is_elevated()
+    if elevated is not False:           # 已經是系統管理員，或查不到
+        return False
+    print("[權限] 遊戲是用系統管理員權限在跑，收集器也要用系統管理員權限，才收得到你在遊戲裡按的鍵。")
+    print("[權限] Windows 會問一次，按「是」；按「否」就照一般權限繼續，只是收不到按鍵。")
+    bat = os.path.join(paths.ROOT, "2_啟動.bat")
+    if (relaunch or bbo_core.relaunch_as_admin)(bat, argv):
+        print("[權限] 已經用系統管理員權限開了新的視窗，這個視窗會自己關掉")
+        return True
+    print("[權限] 沒有切換成系統管理員（按了「否」），照一般權限繼續：收不到你在遊戲裡按的鍵")
+    os.environ["BBO_NO_ADMIN"] = "1"    # 更新完自動重開時不再問（新視窗會繼承）
+    return False
 
 
 def check_update_async():
@@ -1224,6 +1252,8 @@ def restart_after_update():
     if IS_WIN and os.path.exists(bat):
         print("[更新] 重新啟動中…")
         subprocess.Popen(["cmd", "/c", "start", "", bat, "--after-update"], cwd=paths.ROOT)
+        return True
+    return False
 
 
 if __name__ == "__main__":

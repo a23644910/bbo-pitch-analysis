@@ -254,10 +254,62 @@ check('權限：遊戲提升、收集器沒有 → 收不到按鍵；都提升�
       and not bbo_core.keys_blocked(True, True) and not bbo_core.keys_blocked(False, False) and not bbo_core.keys_blocked(None, False)
       and not bbo_core.keys_blocked(True, None))
 check('不是 Windows：查不到權限（None）', os.name == 'nt' or (bbo_core.is_elevated() is None and bbo_core.window_pid(123) is None))
-bat = open(os.path.join(ROOT, '2_啟動.bat'), encoding='utf-8').read()
-check('2_啟動.bat：不是系統管理員就要求一次，按「否」照一般權限開；BBO_NO_ADMIN 不要求；路徑有括號也不會斷',
-      'fltmc' in bat and '-Verb RunAs' in bat and 'goto run' in bat and 'BBO_NO_ADMIN' in bat and '[char]34' in bat
-      and '(' not in bat.split('fltmc')[1].split(':run')[0].replace('(\'/c', '').replace('[char]34', '').replace('$q + $q', ''), bat)
+# v2.0.55：2.0.54 在 bat 裡用 fltmc 檢查（沒權限時回傳負數 → 當成有權限、沒問就開），cmd 還把一行很長的中文註解讀錯位置
+# → 改成收集器自己要求權限；bat 在 :noinstall 前面只用英文字（ASCII），python 後面的事都寫在同一行
+bat_b = open(os.path.join(ROOT, '2_啟動.bat'), 'rb').read()
+bat = bat_b.decode('utf-8')
+py_line = [ln for ln in bat.splitlines() if 'bbo_collector.py' in ln]
+check('2_啟動.bat：:noinstall 前面只有英文字（cmd 不會讀錯位置）、不再用 fltmc',
+      all(c < 128 for c in bat_b.split(b':noinstall')[0]) and 'fltmc' not in bat and 'RunAs' not in bat, bat)
+check('2_啟動.bat：python 後面 pause／結束寫在同一行（更新換掉這個檔也不會讀到一半）；75＝自己重開了就直接關',
+      len(py_line) == 1 and f'if errorlevel {bbo_core.RELAUNCHED} (exit /b 0) else (pause & exit /b 0)' in py_line[0]
+      and bbo_core.RELAUNCHED == 75, str(py_line))
+b2_b = open(os.path.join(ROOT, '2b_啟動_一般權限.bat'), 'rb').read()
+import glob  # noqa: E402
+check('2b_啟動_一般權限.bat：只有英文字、設 BBO_NO_ADMIN、找到的 2_*.bat 只有 2_啟動.bat',
+      all(c < 128 for c in b2_b) and b'BBO_NO_ADMIN=1' in b2_b and b'2_*.bat' in b2_b
+      and [os.path.basename(p) for p in glob.glob(os.path.join(ROOT, '2_*.bat'))] == ['2_啟動.bat'])
+desk = r'C:\Users\x\Desktop\bbo-pitch-analysis-main (1)\bbo-pitch-analysis-main\2_啟動.bat'
+prm = bbo_core.admin_params(desk, ['--after-update', 'a b'])
+# cmd /c 遇到有括號的路徑：拿掉第一個和最後一個引號，剩下的照常讀
+inner = prm[3:][1:-1] if prm.startswith('/c "') and prm.endswith('"') else ''
+check('用系統管理員權限重開：路徑有空白、括號也不會斷，參數照傳',
+      inner == '"' + desk + '" --after-update "a b"' and bbo_core.admin_params(desk) == '/c ""' + desk + '""', prm)
+check('不是 Windows：不重開', os.name == 'nt' or bbo_core.relaunch_as_admin(desk) is False)
+import bbo_collector  # noqa: E402
+_calls = []
+
+
+def _fake_relaunch(ok):
+    def f(b, a):
+        _calls.append((b, list(a)))
+        return ok
+    return f
+
+
+class _A:
+    no_admin = False
+
+
+_old_env = os.environ.pop('BBO_NO_ADMIN', None)
+r1 = bbo_collector.ensure_admin(_A(), ['--after-update'], elevated=False, relaunch=_fake_relaunch(True))
+check('不是系統管理員 → 要求一次（重開 2_啟動.bat、參數照傳），這個視窗結束',
+      r1 is True and _calls and _calls[-1][0].endswith('2_啟動.bat') and _calls[-1][1] == ['--after-update']
+      and 'BBO_NO_ADMIN' not in os.environ, str(_calls))
+n0 = len(_calls)
+r2 = bbo_collector.ensure_admin(_A(), [], elevated=False, relaunch=_fake_relaunch(False))
+check('按「否」→ 照一般權限繼續，更新完自動重開時不再問', r2 is False and os.environ.get('BBO_NO_ADMIN') == '1' and len(_calls) == n0 + 1)
+r3 = bbo_collector.ensure_admin(_A(), [], elevated=False, relaunch=_fake_relaunch(True))
+check('設了 BBO_NO_ADMIN（2b_啟動_一般權限.bat）→ 不問', r3 is False and len(_calls) == n0 + 1)
+os.environ.pop('BBO_NO_ADMIN', None)
+_na = _A()
+_na.no_admin = True
+check('已經是系統管理員、查不到、--no-admin → 不問',
+      not bbo_collector.ensure_admin(_A(), [], elevated=True, relaunch=_fake_relaunch(True))
+      and (os.name == 'nt' or bbo_collector.ensure_admin(_A(), [], elevated=None, relaunch=_fake_relaunch(True)) is False)
+      and not bbo_collector.ensure_admin(_na, [], elevated=False, relaunch=_fake_relaunch(True)) and len(_calls) == n0 + 1)
+if _old_env is not None:
+    os.environ['BBO_NO_ADMIN'] = _old_env
 shutil.rmtree(TMP, ignore_errors=True)
 print('\n' + ('全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)))
 sys.exit(1 if fails else 0)

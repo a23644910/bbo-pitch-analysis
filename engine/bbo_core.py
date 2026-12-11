@@ -544,7 +544,7 @@ class Hotkeys:
 # ---------------------------------------------------------------
 def is_elevated(pid=None):
     """這個程式（pid=None）或 pid 那個程式是不是用系統管理員權限（提升權限）在跑；查不到回傳 None。
-    12/11 筆電：遊戲 AceClient.exe 是提升權限在跑，一般權限的收集器收不到你在遊戲裡按的鍵（Windows 擋的）→ 2_啟動.bat 會要求權限（v2.0.54）"""
+    12/11 筆電：遊戲 AceClient.exe 是提升權限在跑，一般權限的收集器收不到你在遊戲裡按的鍵（Windows 擋的）→ 收集器開頭會要求權限（v2.0.54 在 2_啟動.bat、v2.0.55 改成收集器自己問）"""
     if not IS_WIN:
         return None
     try:
@@ -593,6 +593,37 @@ def window_pid(hwnd):
 def keys_blocked(game_elevated, self_elevated):
     """遊戲用系統管理員權限跑、收集器沒有 → 收不到你在遊戲裡按的鍵"""
     return bool(game_elevated) and self_elevated is False
+
+
+# v2.0.55：收集器自己要求系統管理員權限（2.0.54 放在 2_啟動.bat：fltmc 沒權限時回傳負數，
+# 「if not errorlevel 1」當成有權限 → 筆電沒問就開了；cmd 還把一行很長的中文註解讀錯位置）
+RELAUNCHED = 75     # 收集器自己重開了（系統管理員／更新完）：2_啟動.bat 看到就直接關這個視窗、不 pause
+
+
+def _arg(a):
+    a = str(a)
+    return '"' + a.replace('"', '') + '"' if (not a or any(c in a for c in ' \t&()^|<>')) else a
+
+
+def admin_params(bat, args=()):
+    """cmd /c 的參數：外面再包一層引號（cmd 會拿掉第一個和最後一個引號），路徑有空白、括號（桌機的「(1)」）也不會斷"""
+    return '/c ""' + bat + '"' + ''.join(' ' + _arg(a) for a in args) + '"'
+
+
+def relaunch_as_admin(bat, args=()):
+    """用系統管理員權限重開 bat（Windows 會問一次）。開了回傳 True；按「否」、失敗、不是 Windows 回傳 False。"""
+    if not IS_WIN:
+        return False
+    try:
+        sh = ctypes.WinDLL('shell32', use_last_error=True)
+        sh.ShellExecuteW.restype = ctypes.c_void_p
+        sh.ShellExecuteW.argtypes = (wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                     wintypes.LPCWSTR, ctypes.c_int)
+        rc = sh.ShellExecuteW(None, 'runas', os.environ.get('ComSpec') or 'cmd.exe',
+                              admin_params(bat, args), os.path.dirname(bat), 1)
+        return (rc or 0) > 32       # ≤32 是錯誤（按「否」＝ERROR_CANCELLED／SE_ERR_ACCESSDENIED）
+    except Exception:
+        return False
 
 
 def lower_priority():
