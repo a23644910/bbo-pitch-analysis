@@ -445,7 +445,10 @@ GAME_KEYS = set('wasdzc')     # 遊戲用的鍵：打擊 A／S／D 三種揮棒�
 class Hotkeys:
     def __init__(self, tab_delay=0.35, tab_gap=3.0):
         import collections
-        self.game_keys = collections.deque(maxlen=400)   # (時間, 鍵)：遊戲在前面時按的遊戲鍵（記你什麼時候按、按哪一種揮；只記這幾個鍵）
+        self.game_keys = collections.deque(maxlen=400)   # (時間, 鍵)：遊戲在前面時按下的遊戲鍵（記你什麼時候按、按哪一種揮；只記這幾個鍵）
+        self.key_events = collections.deque(maxlen=800)  # (時間, 鍵, 'down'／'up')：按下、放開都記（投球按住多久＝集氣）
+        self._down = set()
+        self.log_path = None                              # 收集器設：captures\<場次>\keys.jsonl（每個按下／放開一行，只有這幾個鍵）
         self.tab_at = None
         self.manual = False
         self.stop = False
@@ -477,7 +480,10 @@ class Hotkeys:
             name = ch.lower() if ch and ch.lower() in GAME_KEYS else \
                 {kb.Key.up: 'up', kb.Key.down: 'down', kb.Key.left: 'left', kb.Key.right: 'right'}.get(key)
             if name and (self.source is None or self.source.is_foreground()):
-                self.game_keys.append((now, name))
+                if name not in self._down:            # 按住不放時 Windows 會一直重送按下：只記第一次
+                    self._down.add(name)
+                    self.game_keys.append((now, name))
+                    self._event(now, name, 'down')
         except Exception:
             pass
         if self._is_alt(key):
@@ -495,7 +501,26 @@ class Hotkeys:
         elif key == kb.Key.f10:
             self.stop = True
 
+    def _event(self, t, name, kind):
+        self.key_events.append((t, name, kind))
+        if self.log_path:
+            try:
+                with open(self.log_path, 'a', encoding='utf-8') as f:
+                    f.write(f'{{"t": {t:.3f}, "key": "{name}", "e": "{kind}"}}\n')
+            except OSError:
+                pass
+
     def _on_release(self, key):
+        try:
+            kb = self._kb
+            ch = getattr(key, 'char', None)
+            name = ch.lower() if ch and ch.lower() in GAME_KEYS else \
+                {kb.Key.up: 'up', kb.Key.down: 'down', kb.Key.left: 'left', kb.Key.right: 'right'}.get(key)
+            if name and name in self._down:
+                self._down.discard(name)
+                self._event(time.time(), name, 'up')
+        except Exception:
+            pass
         if self._is_alt(key):
             self.alt_down = False
 

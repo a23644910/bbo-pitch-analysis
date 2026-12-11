@@ -85,6 +85,39 @@ check('你按的鍵：第一個 A／S／D、什麼時候按、跟到達比早晚
       r.get('key_swing') == 'S' and abs(float(r['key_t']) - 0.42) < 1e-6 and r.get('key_n') == 2
       and abs(float(r['key_dt']) - (0.42 - float(r['mv_ta']))) < 1e-3, str({k: r.get(k) for k in bcol.KEY_FIELDS + ('mv_ta',)}))
 
+# 你投球：最後一次按下的球種鍵、按住多久（集氣）、放開的時間；按住不放的重複按下只記一次
+import bbo_core  # noqa: E402
+hk = bbo_core.Hotkeys.__new__(bbo_core.Hotkeys)
+import collections  # noqa: E402
+hk.game_keys, hk.key_events, hk._down, hk.log_path, hk.source = collections.deque(), collections.deque(), set(), os.path.join(TMP, 'keys.jsonl'), None
+for t, k, e in ((7.0, 'w', 'down'), (7.1, 'w', 'up'), (8.0, 'a', 'down'), (8.3, 'a', 'down'), (8.9, 'a', 'up')):
+    if e == 'down' and k not in hk._down:
+        hk._down.add(k)
+        hk.game_keys.append((t, k))
+        hk._event(t, k, 'down')
+    elif e == 'up' and k in hk._down:
+        hk._down.discard(k)
+        hk._event(t, k, 'up')
+check('按住不放只記一次、按下放開都寫進 keys.jsonl', len(hk.key_events) == 4 and
+      sum(1 for _ in open(os.path.join(TMP, 'keys.jsonl'), encoding='utf-8')) == 4, str(list(hk.key_events)))
+bcol.read_card = _card
+tk = bcol.PitchTracker(os.path.join(TMP, 'pkeys'), _NoWriter(), None, save_images=False)
+tk.keys = hk
+tk.start(10.0, {'visible': True, 'batting': 'home', 'me_row': 'away'}, None, False)      # 對手打擊＝你投球
+for k in range(30):
+    t = k / 30
+    tk.update(10.0 + t, blank, {'zone': (580, 520, 1320, 1080)}, tuple(ring(t)[0]), trk=ring(t))
+tk.close()
+bcol.read_card = orig
+r = tk.rows[-1]
+check('你投球：哪個鍵、按住多久（集氣）、放開距 ◎ 幾秒', r.get('pitcher_side') == 'me' and r.get('key_pitch') == 'A'
+      and abs(float(r['key_hold']) - 0.9) < 1e-6 and abs(float(r['key_rel']) + 1.1) < 1e-6 and not r.get('key_swing'),
+      str({k: r.get(k) for k in bcol.KEY_FIELDS}))
+pk = [{'key_pitch': 'A', 'key_hold': str(0.3 + 0.1 * i), 'speed': str(140 + i), 'pitch': '測試球', 'mv_bu': '0', 'mv_bv': str(0.2 + 0.05 * i)}
+      for i in range(8)]
+pl = learn.pitch_key_lines(pk)
+check('你投球的報告：按越久越快、轉越多；鍵對球種', '按越久球越快（相關 +1.00' in pl[0] and '轉越多（相關 +1.00' in pl[0] and pl[1] == '鍵對球種（最常的）：A→測試球', str(pl))
+
 # ---- 3. 打到的機率模型、模擬器、按鍵報告
 rng = random.Random(1)
 

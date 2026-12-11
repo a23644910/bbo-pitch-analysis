@@ -70,7 +70,9 @@ BURST_FPS = 30
 # 藍圈整條路線（v2.0.43，P5-0）：藍圈在好球帶附近（marker 區）之前就會出現 → 每一圈也在投手丘到本壘那一大塊（movement.TRACK_ROI，
 # 跳像素找，約 1 ms）找藍圈；看到了（◎ 還沒出現）就先讀快一點，那段也記進 tracks_full.jsonl
 KEY_BEFORE, KEY_AFTER = 0.6, 1.0   # 你按的揮棒鍵（A／S／D）：◎ 出現前後這段時間的第一個算這一球的（v2.0.45）
-KEY_FIELDS = ('key_swing', 'key_t', 'key_dt', 'key_n')
+KEY_FIELDS = ('key_swing', 'key_t', 'key_dt', 'key_n', 'key_pitch', 'key_hold', 'key_rel')
+PITCH_KEYS = ('w', 'a', 's', 'd', 'z', 'c')   # 你投球：哪個鍵（球種）、按住多久（集氣）、什麼時候放開（出手）
+PKEY_BEFORE, PKEY_AFTER = 4.0, 0.5
 EARLY_SEC = 0.8         # 最後一次在大範圍看到藍圈後，這麼久還沒有 ◎ 就不再讀快
 EARLY_KEEP = 1.0        # ◎ 出現時，往前留幾秒的藍圈位置
 EARLY_STATIC = 2.0      # 一直都看得到（不是球）超過這麼久就不理它（不讓收集器一直讀快）
@@ -489,6 +491,22 @@ class PitchTracker:
                         row['key_dt'] = f'{kt - ta:.3f}'
             except Exception:
                 pass
+        # 你投球（v2.0.45）：◎ 前 4 秒到後 0.5 秒最後一次按下的球種鍵（W／A／S／D／Z／C）→ 哪個鍵、按住多久（＝集氣）、
+        # 放開的時間（距 ◎ 幾秒）。球速、最後轉多少、落點都在同一列 → 學「集氣多少 → 球多快、轉多少」
+        if self.keys is not None and row.get('pitcher_side') == 'me' and hasattr(self.keys, 'key_events'):
+            try:
+                t0 = a['t0']
+                ev = [(t, k, e) for t, k, e in list(self.keys.key_events)
+                      if t0 - PKEY_BEFORE <= t <= t0 + PKEY_AFTER and k in PITCH_KEYS]
+                downs = [(t, k) for t, k, e in ev if e == 'down' and t <= t0]
+                if downs:
+                    td, kd = downs[-1]
+                    ups = [t for t, k, e in ev if e == 'up' and k == kd and t >= td]
+                    row['key_pitch'] = kd.upper()
+                    if ups:
+                        row.update(key_hold=f'{ups[0] - td:.3f}', key_rel=f'{ups[0] - t0:.3f}')
+            except Exception:
+                pass
         try:
             self.tff.write(json.dumps({'idx': self.idx, 't0': round(a['t0'], 3), 'fps': self.burst_fps, 'live': True,
                                        'pts': a['full']}, ensure_ascii=False) + '\n')
@@ -568,6 +586,7 @@ def run(args, source, hotkeys=None):
     tracker = PitchTracker(out_dir, writer, db, save_images=not args.lite)
     if hotkeys is not None and hasattr(hotkeys, 'game_keys'):
         tracker.keys = hotkeys
+        hotkeys.log_path = os.path.join(out_dir, 'keys.jsonl')   # 這場每個遊戲鍵按下／放開都記（只存在這台電腦）
     tracker.lossy = video
     ptrack = PitcherTracker(db)
     tracker.ptrack = ptrack

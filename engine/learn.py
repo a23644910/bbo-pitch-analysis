@@ -271,6 +271,47 @@ def key_lines(rows):
     return out
 
 
+def _rank_corr(x, y):
+    if len(x) < 5:
+        return float('nan')
+    rx, ry = np.argsort(np.argsort(x)), np.argsort(np.argsort(y))
+    return float(np.corrcoef(rx, ry)[0, 1])
+
+
+def pitch_key_lines(rows):
+    """你投球（2.0.45 起）：按住球種鍵多久（＝集氣）→ 球速（比這個球種平常快多少）、最後轉多少；哪個鍵是哪個球種"""
+    ks = [r for r in rows if r.get('key_pitch') and _f(r.get('key_hold')) is not None]
+    if not ks:
+        return ['你投球的按鍵：還沒有紀錄（收集器 2.0.45 起，你投球時按的 W／A／S／D／Z／C 按住多久才會記）']
+    spd = defaultdict(list)
+    for r in rows:
+        s_ = _f(r.get('speed'))
+        if s_ and s_ >= 100 and r.get('pitch'):
+            spd[r['pitch']].append(s_)
+    med = {p: st.median(v) for p, v in spd.items() if v}
+    hs, fs, hb, bs = [], [], [], []
+    for r in ks:
+        h = _f(r['key_hold'])
+        s_ = _f(r.get('speed'))
+        if s_ and s_ >= 100 and r.get('pitch') in med:
+            hs.append(h)
+            fs.append(s_ - med[r['pitch']])
+        b = _mag(r)
+        if b is not None:
+            hb.append(h)
+            bs.append(b)
+    out = [f"你投球按住球種鍵（集氣）：{len(ks)} 球，按住中位數 {st.median(_f(r['key_hold']) for r in ks):.2f} 秒"
+           + (f"；按越久球越快（相關 {_rank_corr(hs, fs):+.2f}，{len(hs)} 球）" if len(hs) >= 5 else '')
+           + (f"、轉越多（相關 {_rank_corr(hb, bs):+.2f}，{len(hb)} 球）" if len(hb) >= 5 else '')]
+    mp = defaultdict(Counter)
+    for r in ks:
+        if r.get('pitch'):
+            mp[r['key_pitch']][r['pitch']] += 1
+    if mp:
+        out.append('鍵對球種（最常的）：' + '、'.join(f"{k}→{c.most_common(1)[0][0]}" for k, c in sorted(mp.items())))
+    return out
+
+
 def report(rows, family=None, model_line=''):
     """每晚的學習報告（markdown 的每一行）"""
     import outcome
@@ -325,6 +366,7 @@ def report(rows, family=None, model_line=''):
     lines.append('')
     lines.append('## 4. 你按鍵的時機')
     lines += ['- ' + x for x in key_lines(rows)]
+    lines += ['- ' + x for x in pitch_key_lines(rows)]
     lines.append('')
     lines.append('## 5. 預測考試（每一球只用之前的資料）')
     try:
