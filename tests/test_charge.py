@@ -151,6 +151,17 @@ check('點放看用途：搶好球看著進、同點揮空、點放多的場次�
       any('搶好球' in x and '點放 6 球 看著進的好球 100%' in x and '集 9 成以上 6 球 看著進的好球 100%' in x for x in ll)
       and any('同點' in x and '點放 6 球（好球帶外 100%）對手揮 100%、揮了揮空 100%' in x for x in ll)
       and any('點放特別多的場次' in x and 'g1 12/18 球' in x for x in ll), str(ll))
+# 被打出去的球沒有字卡（位置是打到那一刻的藍圈，loc_source ring）也要算進去（2.0.50 漏掉 → 「被打出去 0%」「揮空 100%」）
+cr = []
+for i in range(6):
+    a = pt(0.8, 0.2, 0.95, 'STRIKE', '0', 0, 0, 20 + i)
+    b = pt(0.82, 0.22, 0.95, 'CONTACT', '', 0, 1, 20 + i)
+    b.update(loc_source='ring', outcome='safe' if i < 2 else 'out')
+    cr += [a, b]
+lc = learn._light_lines(cr, cr)
+check('被打出去的球（藍圈位置）也算：搶好球的被打出去、同點的揮了打到',
+      any('搶好球' in x and '集 9 成以上 12 球 看著進的好球 50%、被打出去 50%（上壘 2 球）' in x for x in lc)
+      and any('同點' in x and '集 9 成以上 6 球（好球帶外 0%）對手揮 100%、揮了揮空 0%' in x for x in lc), str(lc))
 shutil.rmtree(TMP, ignore_errors=True)
 print('\n' + ('全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)))
 sys.exit(1 if fails else 0)

@@ -468,9 +468,20 @@ LIGHT_GAME_SHARE, LIGHT_GAME_MIN = 0.3, 10
 
 
 def _uv(r):
+    """落點（相對好球帶）。被打出去的球沒有字卡、◎，位置是打到那一刻藍圈的位置（loc_source ring）——
+    2.0.50 只用字卡／◎ 的位置，被打出去的球全部被拿掉，「被打出去 0%」「揮了揮空 100%」是錯的（v2.0.51 修）"""
     import report
-    z = report.zone_uv(r) if report.reliable_loc(r) else None
-    return None if z is None else (z[0], z[1])
+    ok = report.reliable_loc(r) or (r.get('result') == 'CONTACT' and r.get('loc_source') == 'ring')
+    z = report.zone_uv(r) if ok else None
+    return None if z is None else (z[0], z[1], z[2])
+
+
+def _in_zone(r):
+    z = _uv(r)
+    if z is None:
+        return None
+    u, v, e = z
+    return -e <= u <= 1 + e and -e <= v <= 1 + e
 
 
 def _light_lines(rows, rs):
@@ -479,7 +490,6 @@ def _light_lines(rows, rs):
     ② 同點：猜對方在抓你的配球，投一顆跟上一球同一點、比較壞的點放 → 對方心急揮、揮空 → 同點的點放對手揮幾 %、揮空幾 %；
     ③ 放棄比賽／講好隨便打的場次會故意點放 → 列出點放特別多的場次，使用者說是的話標成不算（store.py exclude）"""
     import batbox
-    import report
     import tabcards
     mine = {id(r) for r in rs}
     zone = {'light': Counter(), 'full': Counter()}
@@ -496,7 +506,7 @@ def _light_lines(rows, rs):
         k = kind(r)
         if k is None or r.get('result') not in ('STRIKE', 'BALL', 'CONTACT'):
             continue
-        if report.outside(r) is False:
+        if _in_zone(r):
             z = zone[k]
             z['n'] += 1
             s_ = sw(r)
@@ -504,6 +514,7 @@ def _light_lines(rows, rs):
                 z['look'] += 1
             elif r.get('result') == 'CONTACT':
                 z['con'] += 1
+                z['safe'] += r.get('outcome') == 'safe'
     for pa in tabcards.pa_groups(rows):
         for a, b in zip(pa, pa[1:]):
             if id(b) not in mine:
@@ -518,14 +529,15 @@ def _light_lines(rows, rs):
             if s_ == '1':
                 c['sw'] += 1
                 c['miss'] += b.get('result') == 'STRIKE'
-            if report.outside(b):
+            if _in_zone(b) is False:
                 c['out'] += 1
     out = []
     zt = []
     for k, nm in (('light', '點放'), ('full', '集 9 成以上')):
         z = zone[k]
         if z['n'] >= 5:
-            zt.append(f"{nm} {z['n']} 球 看著進的好球 {100 * z['look'] / z['n']:.0f}%、被打出去 {100 * z['con'] / z['n']:.0f}%")
+            zt.append(f"{nm} {z['n']} 球 看著進的好球 {100 * z['look'] / z['n']:.0f}%、被打出去 {100 * z['con'] / z['n']:.0f}%"
+                      f"（上壘 {z['safe']} 球）")
     if zt:
         out.append('搶好球（好球帶內的球）：' + '｜'.join(zt))
     st_ = []
