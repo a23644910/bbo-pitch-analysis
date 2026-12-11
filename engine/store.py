@@ -615,7 +615,7 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
 
 DUP_FILL = ('box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score',
             'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h')
-MOVE_FILL = ('mv_du', 'mv_dv', 'mv_vis')   # 球最後怎麼跑（v2.0.43）：直播（影片每一格）量得比比賽當下準，比賽當下沒有就補（不算揮棒來源）
+MOVE_FILL = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis')   # 球最後怎麼跑（v2.0.43）：直播（影片每一格）量得比比賽當下準，比賽當下沒有就補（不算揮棒來源）
 DUP_TOL = 0.7          # 對齊之後同一球兩邊差不到這麼多秒
 LAST_DUPS = []         # 最近一次 load 找到的重複：[(比賽當下的場次, 直播的場次, 時間差, 對上幾球, 拿掉幾球)]
 

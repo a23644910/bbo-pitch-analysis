@@ -68,6 +68,7 @@ with open(os.path.join(gd, 'pitches.csv'), encoding='utf-8-sig') as f:
 r = rows[0]
 assert abs(float(r['mv_du']) - 25 / movement.ZW) < 0.04 and abs(float(r['mv_dv']) - 141.7 / movement.ZH) < 0.06, r
 assert 0.5 <= float(r['mv_vis']) <= 0.7, r
+assert abs(float(r['mv_bu'])) < 0.05 and abs(float(r['mv_bv'])) < 0.05, r      # 直直跑：沒有轉彎
 assert 0.0 <= float(r['rel_p']) <= 1.0 and abs(float(r['rel_left']) - 0.4) < 0.08 and r['rel_votes'], r
 assert rows[1]['mv_du'] == '' and rows[1]['rel_p'] == '', rows[1]           # 沒有路線的球留空
 assert os.path.exists(os.path.join(gd, 'pitches.pre_tracks.csv'))
@@ -108,15 +109,39 @@ r = tk.rows[-1]
 assert r['result'] == 'BALL' and abs(float(r['mv_dv']) - 141.7 / movement.ZH) < 0.08 and r['mv_vis'] != '', r
 print(f"比賽當下整條路線測試通過（◎ 前 3 格＋之後 30 格；往下 {r['mv_dv']}）")
 
-# 4. 分析
+# 4. 轉彎：直直往下跑，最後 0.25 秒往右彎 200 像素 → 往右轉約 3.6 格（扣掉本來就在走的）
+pts = []
+for k in range(-30, 34):
+    t = k / 60
+    x = 950 + (200 * (t / 0.25) ** 2 if t > 0 else 0) if t <= 0.25 else 1150
+    y = 600 + 400 * (min(t, 0.25) + 0.5)
+    pts.append([round(t, 3), [[x, y, 40.0]]])
+m = movement.late({'loc_x': '1150', 'loc_y': '900'}, {'pts': pts})
+assert abs(float(m['mv_bu']) - 200 / movement.ZW) < 0.1 and abs(float(m['mv_bv'])) < 0.05, m
+assert movement.direction(float(m['mv_bu']), float(m['mv_bv'])) == '右', m
+assert movement.direction(-0.5, 0.5) == '左下' and movement.direction(0.05, 0.05) == ''
+print(f"轉彎測試通過（往右 {m['mv_bu']}、往下 {m['mv_bv']}）")
+
+# 5. 分析
 assert movement.cells_text(0.15, 0.885) == '往下 2.7 格', movement.cells_text(0.15, 0.885)
 assert movement.cells_text(-0.4, 0.05) == '往左 1.2 格' and movement.cells_text(0.05, -0.1) == '幾乎直直進來'
-hist = [{'card': 'P1', 'pitch': '指叉', 'result': 'STRIKE', 'mv_du': '0.02', 'mv_dv': str(0.7 + 0.01 * i)} for i in range(5)]
+hist = [{'card': 'P1', 'pitch': '指叉', 'result': 'STRIKE', 'mv_bu': '0.0', 'mv_bv': str(bv), 'speed': str(sp)}
+        for bv, sp in ((0.5, 140), (0.7, 145), (0.9, 150)) for _ in range(3)]
 prof = movement.Profile(hist)
-assert prof.text(['P1'], '指叉') == '往下 2.2 格' and prof.text(['P2'], '指叉') is None
-assert movement.Profile(hist[:2]).text(['P1'], '指叉') is None             # 少於 3 球不說
+assert prof.text(['P1'], '指叉') == '往下轉 2.1 格（145 以下 1.8、150 以上 2.7）', prof.text(['P1'], '指叉')
+assert prof.text(['P1'], '指叉', short=True) == '往下轉 1.8～2.7 格' and prof.text(['P2'], '指叉') is None
+assert movement.Profile(hist[:3]).text(['P1'], '指叉') == '往下轉 1.5 格'          # 球速都一樣：不分快慢
+assert movement.Profile(hist[:2]).text(['P1'], '指叉') is None                     # 少於 3 球不說
+assert movement.Profile([dict(h, mv_bv='0.05') for h in hist]).text(['P1'], '指叉') == '幾乎不轉'
 lines = movement.game_lines([dict(hist[0], pitcher_side='opp')], hist)
-assert lines and lines[0].startswith('指叉：往下 2.1 格（6 球）'), lines
+assert lines and lines[0].startswith('指叉：往下轉'), lines
+me = {'pitcher_side': 'opp', 'mybox_col': '0', 'mybox_row': '0'}
+sw = [dict(me, result='STRIKE', pitch='大滑球', mv_bu='-1.2', mv_bv='0.2', swing_score='50')] * 3 + \
+     [dict(me, result='CONTACT', mv_bu='0.05', mv_bv='0.0')] * 4 + [dict(me, result='BALL', pitch='速球', mv_bu='0', mv_bv='0', swing_score='20')] * 4 + \
+     [dict(me, result='STRIKE', pitch='大滑球', mv_bu='-1.2', mv_bv='0.2', swing_score='50', pitcher_side='me')]       # 你投的不算
+sl = movement.swing_lines(sw)
+assert '轉不到 1 格 8 球 揮 50%、打到 100%' in sl[0] and '3 格以上 3 球 揮 100%、打到 0%' in sl[0], sl
+assert sl[1] == '轉 2 格以上你揮空的球種：大滑球 3 次', sl
 ex = [{'card': 'P1', 'pitch': '指叉', 'result': 'BALL', 'rel_p': '0.9', 'rel_left': '0.3', 'rel_votes': '指叉:0.6|速球:0.4',
        'loc_x': '1200', 'loc_y': '830', 'zone_hand': 'R', 'loc_source': 'mark', 'zone_u': '2', 'zone_v': '0.5'},
       {'card': 'P1', 'pitch': '速球', 'result': 'STRIKE', 'rel_p': '0.2', 'rel_left': '0.25', 'rel_votes': '速球:1.0',

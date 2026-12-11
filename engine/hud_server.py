@@ -367,10 +367,10 @@ class HudServer:
                 out['pred'] = self.pred.predict([pid] + self.alias.get(pid, []), sb.get('balls'), sb.get('strikes'),
                                                 [player] + self.alias_pl.get(player, []) if player else [])
                 pr = out['pred']
-                if pr and pr.get('mix') and self.mvp is not None:   # 下一球那個球種最後怎麼跑（這張卡＋直播別名＋同選手的卡）
+                if pr and pr.get('mix') and self.mvp is not None:   # 下一球那個球種最後轉多少（這張卡＋直播別名＋同選手的卡；慢～快）
                     cards = [pid] + self.alias.get(pid, [])
-                    pr['move'] = self.mvp.text(cards, pr['mix'][0][0]) or \
-                        self.mvp.text(cards + [d for c in cards for d in self.pred.family.get(c, ())], pr['mix'][0][0]) or ''
+                    pr['move'] = self.mvp.text(cards, pr['mix'][0][0], short=True) or \
+                        self.mvp.text(cards + [d for c in cards for d in self.pred.family.get(c, ())], pr['mix'][0][0], short=True) or ''
         except Exception as e:
             print(f'[手機] 預測下一球失敗：{e}')
         try:   # 建議放框：這張卡（＋同選手的卡）在這個球數群最常來的那一格

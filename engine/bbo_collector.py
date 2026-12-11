@@ -975,6 +975,9 @@ def run(args, source, hotkeys=None):
                 hist = [r for r in allr if r.get('game') not in gids]
                 move_line = movement.game_line(this_rows, hist)
                 rel_line = movement.exam_line(movement.exam(this_rows, hist))
+                sw = movement.swing_lines(allr)        # 全部紀錄：轉多少的球你揮了幾 %、打到幾 %（選掉位移大的球）
+                if sw:
+                    move_line = (move_line + '。' if move_line else '') + '全部紀錄：' + '；'.join(sw)
                 for x in (move_line, rel_line):
                     if x:
                         print(f"[紀錄] {x}")

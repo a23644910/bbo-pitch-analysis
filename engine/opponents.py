@@ -256,15 +256,15 @@ def profile(rows, card_info=None):
 
 
 def move_of(rows, pitches, top=2):
-    """這個對手的球種最後 0.25 秒怎麼跑（他所有卡的這個球種合起來的中位數，≥3 球才說）→ [[球種, '往下 2.2 格'], …]（v2.0.43）"""
+    """這個對手的球種最後轉多少（他所有卡的這個球種合起來，≥3 球才說；球速慢～快）→ [[球種, '往左轉 2.8～5.1 格'], …]（v2.0.43）"""
     import movement
+    prof = movement.Profile(rows)
+    cards = sorted({movement._card(r) for r in rows if movement._card(r)})
     out = []
     for p in pitches:
-        v = [(_f(r.get('mv_du')), _f(r.get('mv_dv'))) for r in rows
-             if r.get('pitch') == p and r.get('result') in ('STRIKE', 'BALL')]
-        v = [x for x in v if x[0] is not None and x[1] is not None]
-        if len(v) >= movement.Profile.MIN_N:
-            out.append([p, movement.cells_text(sorted(x[0] for x in v)[len(v) // 2], sorted(x[1] for x in v)[len(v) // 2])])
+        t = prof.text(cards, p, short=True)
+        if t:
+            out.append([p, t])
         if len(out) >= top:
             break
     return out

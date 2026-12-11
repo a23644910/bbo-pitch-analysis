@@ -34,7 +34,9 @@ LATE = 0.25          # 最後幾秒的變化
 JUMP = 140           # 往回追同一個圈：相鄰兩格最多跳幾像素
 STOP = 3             # 離落點幾像素內算停住了
 MIN_PTS = 6
-FIELDS = ('mv_du', 'mv_dv', 'mv_vis', 'rel_p', 'rel_left', 'rel_votes')
+FIELDS = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis', 'rel_p', 'rel_left', 'rel_votes')
+BREAK_FROM = 0.35    # 轉彎：到達前 0.35→0.25 秒的方向直直走到到達那一刻，跟最後落點差多少（mv_bu、mv_bv）
+BIG = 2 / 3          # 轉 2 格以上（好球帶單位 0.67）算「位移大」
 REL_DT = 0.2         # 藍圈第一次看到後幾秒判斷
 REL_K = 30
 REL_SURE = 0.8       # 把握多少才算「說壞球」
@@ -139,7 +141,9 @@ def _final(row):
 
 
 def late(row, d, dl=LATE):
-    """這一球最後 dl 秒往哪跑 → {'mv_du', 'mv_dv', 'mv_vis'}（看得到藍圈幾秒）；算不出來回傳 {}"""
+    """這一球最後 dl 秒往哪跑 → {'mv_du', 'mv_dv'（最後 dl 秒移動多少）, 'mv_bu', 'mv_bv'（轉彎：照到達前 0.35→0.25 秒的方向
+    直直走會到的地方 → 最後落點，＝「以為會到那裡、結果跑掉多少」，扣掉本來就在走的）, 'mv_vis'（看得到藍圈幾秒）}；算不出來回傳 {}
+    同一張卡同一個球種：集氣越多（球速越快）轉越多、同一場投越多球轉越少（使用者 12/11；9 部直播 38 組中位數相關 +0.64）"""
     fin = _final(row)
     if fin is None or not d:
         return {}
@@ -150,7 +154,13 @@ def late(row, d, dl=LATE):
     q = pos(mv, ta - dl)
     if q is None:
         return {}
-    return {'mv_du': f'{(fin[0] - q[0]) / ZW:.2f}', 'mv_dv': f'{(fin[1] - q[1]) / ZH:.2f}', 'mv_vis': f'{ta - mv[0][0]:.2f}'}
+    out = {'mv_du': f'{(fin[0] - q[0]) / ZW:.2f}', 'mv_dv': f'{(fin[1] - q[1]) / ZH:.2f}', 'mv_vis': f'{ta - mv[0][0]:.2f}'}
+    a = pos(mv, ta - BREAK_FROM)
+    if a is not None:
+        k = dl / (BREAK_FROM - dl)
+        ex = (q[0] + (q[0] - a[0]) * k, q[1] + (q[1] - a[1]) * k)
+        out.update(mv_bu=f'{(fin[0] - ex[0]) / ZW:.2f}', mv_bv=f'{(fin[1] - ex[1]) / ZH:.2f}')
+    return out
 
 
 # ---------------------------------------------------------------- 出手判斷
@@ -267,42 +277,116 @@ def cells_text(du, dv):
     return '、'.join(parts) if parts else '幾乎直直進來'
 
 
+def direction(du, dv):
+    """轉彎的方向（畫面上）：上、右上、右…；太小回傳 ''"""
+    if math.hypot(du, dv) * 3 < 0.5:
+        return ''
+    a = math.degrees(math.atan2(-dv, du)) % 360        # 0＝右、90＝上
+    return ['右', '右上', '上', '左上', '左', '左下', '下', '右下'][int(((a + 22.5) % 360) // 45)]
+
+
+def _brk(r):
+    bu, bv = _fl(r.get('mv_bu')), _fl(r.get('mv_bv'))
+    return None if bu is None or bv is None else (bu, bv)
+
+
 class Profile:
-    """每張卡每個球種最後 0.25 秒的變化（中位數）。一球一球加（HUD），`text(卡們, 球種)` 給一句話"""
+    """每張卡每個球種最後轉多少（轉彎 mv_bu／mv_bv 的中位數），照球速分快慢（集氣多＝快＝轉越多）。
+    一球一球加（HUD），`get` 回傳 dict、`text` 給一句話"""
     MIN_N = 3
+    MIN_SPLIT = 9      # 有球速的球這麼多才分快慢
 
     def __init__(self, rows=()):
-        self.d = defaultdict(list)     # (卡, 球種) → [(du, dv)]
+        self.d = defaultdict(list)     # (卡, 球種) → [(bu, bv, 球速 or None)]
         for r in rows:
             self.add(r)
 
     def add(self, r):
         if r.get('result') not in ('STRIKE', 'BALL'):
             return
-        du, dv = _fl(r.get('mv_du')), _fl(r.get('mv_dv'))
+        b = _brk(r)
         k, p = _card(r), r.get('pitch') or ''
-        if du is None or dv is None or not k or not p:
+        if b is None or not k or not p:
             return
-        self.d[(k, p)].append((du, dv))
+        sp = _fl(r.get('speed'))
+        self.d[(k, p)].append((b[0], b[1], sp if sp is not None and sp >= 100 else None))
 
     def get(self, cards, pitch):
         v = [x for c in cards for x in self.d.get((c, pitch), ())]
         if len(v) < self.MIN_N:
             return None
-        return st.median(x[0] for x in v), st.median(x[1] for x in v), len(v)
+        bu, bv = st.median(x[0] for x in v), st.median(x[1] for x in v)
+        g = {'n': len(v), 'bu': bu, 'bv': bv, 'dir': direction(bu, bv),
+             'mag': st.median(math.hypot(x[0], x[1]) * 3 for x in v), 'slow': None, 'fast': None}
+        sv = [x for x in v if x[2] is not None]
+        if len(sv) >= self.MIN_SPLIT:
+            sps = sorted(x[2] for x in sv)
+            lo, hi = sps[len(sps) // 3], sps[(2 * len(sps)) // 3]
+            if hi - lo >= 1.0:
+                ms = [math.hypot(x[0], x[1]) * 3 for x in sv if x[2] <= lo]
+                mf = [math.hypot(x[0], x[1]) * 3 for x in sv if x[2] >= hi]
+                g.update(slow=(lo, st.median(ms)), fast=(hi, st.median(mf)))
+        return g
 
-    def text(self, cards, pitch):
+    def text(self, cards, pitch, short=False):
         g = self.get(cards, pitch)
-        return None if g is None else cells_text(g[0], g[1])
+        if g is None:
+            return None
+        if not g['dir'] and g['mag'] < 0.5:
+            return '幾乎不轉'
+        d = f"往{g['dir']}轉" if g['dir'] else '轉（方向不固定）'
+        if g['slow'] and g['fast'] and g['fast'][1] - g['slow'][1] >= 0.3:
+            (lo, ms), (hi, mf) = g['slow'], g['fast']
+            if short:
+                return f"{d} {ms:.1f}～{mf:.1f} 格"
+            return f"{d} {g['mag']:.1f} 格（{lo:.0f} 以下 {ms:.1f}、{hi:.0f} 以上 {mf:.1f}）"
+        return f"{d} {g['mag']:.1f} 格"
 
     def table(self, min_n=MIN_N):
-        """[(卡, 球種, 幾球, du, dv)]，球多的先"""
+        """[(卡, 球種, 幾球, 這句話)]，球多的先"""
         out = []
         for (k, p), v in self.d.items():
             if len(v) >= min_n:
-                out.append((k, p, len(v), st.median(x[0] for x in v), st.median(x[1] for x in v)))
+                out.append((k, p, len(v), self.text([k], p)))
         out.sort(key=lambda x: -x[2])
         return out
+
+
+def swing_lines(rows):
+    """你打擊（出手前看得到你的框）、揮棒判得出來的球：照轉多少分，你揮了幾 %、揮了打到幾 %（看位移大的球要不要放掉）"""
+    try:
+        import batbox
+        import guess
+    except Exception:
+        return []
+    buck = [(0, 1, '轉不到 1 格'), (1, 2, '1～2 格'), (2, 3, '2～3 格'), (3, 99, '3 格以上')]
+    c = defaultdict(lambda: [0, 0, 0])      # 球數、揮、打到
+    big = defaultdict(lambda: [0, 0])
+    for r in rows:
+        m = guess.mybox(r)
+        b = _brk(r)
+        if not m or m[1] != 'pre' or b is None or r.get('pitcher_side') not in ('opp', ''):
+            continue
+        sw = '1' if r.get('result') == 'CONTACT' else batbox.swing_of(r)
+        if sw not in ('1', '0'):
+            continue
+        mag = math.hypot(*b) * 3
+        for lo, hi, name in buck:
+            if lo <= mag < hi:
+                c[name][0] += 1
+                c[name][1] += sw == '1'
+                c[name][2] += r.get('result') == 'CONTACT'
+        if mag >= BIG * 3 and sw == '1' and r.get('result') != 'CONTACT' and r.get('pitch'):
+            big[r['pitch']][0] += 1        # 有字卡＝沒打到（打出去的球沒有字卡、不知道球種）
+    if not c:
+        return []
+    out = ['你打擊時，球最後轉多少 → 你揮了幾 %、揮了打到幾 %：' + '｜'.join(
+        f"{name} {v[0]} 球 揮 {100 * v[1] / v[0]:.0f}%、打到 {100 * v[2] / max(1, v[1]):.0f}%" for _, _, name in buck
+        for v in [c[name]] if v[0])]
+    if big:
+        out.append('轉 2 格以上你揮空的球種：' + '、'.join(f'{p} {a[0]} 次' for p, a in
+                                               sorted(big.items(), key=lambda x: -x[1][0])[:8]))
+    return out
 
 
 def game_lines(rows, hist=(), top=6):
@@ -321,10 +405,10 @@ def game_lines(rows, hist=(), top=6):
         names[p] += 1
     out = []
     for (k, p), n in sorted(use.items(), key=lambda x: -x[1]):
-        g = prof.get([k], p)
-        if g is None:
+        t = prof.text([k], p)
+        if t is None:
             continue
-        out.append(f"{k + ' ' if names[p] > 1 else ''}{p}：{cells_text(g[0], g[1])}（{g[2]} 球）")
+        out.append(f"{k + ' ' if names[p] > 1 else ''}{p}：{t}（{prof.get([k], p)['n']} 球）")
         if len(out) >= top:
             break
     return out
@@ -333,7 +417,7 @@ def game_lines(rows, hist=(), top=6):
 def game_line(rows, hist=()):
     """賽後摘要的一行"""
     ls = game_lines(rows, hist)
-    return ('對手的球最後 0.25 秒怎麼跑（1 格＝好球帶的 1/3）：' + '｜'.join(ls)) if ls else ''
+    return ('對手的球最後轉多少（1 格＝好球帶的 1/3；集氣越多、球越快轉越多）：' + '｜'.join(ls)) if ls else ''
 
 
 def exam(rows, hist=()):
@@ -413,22 +497,29 @@ def main(argv=None):
     if not tab:
         print('還沒有變化幅度的紀錄（收集器 2.0.43 以後、或 add_tracks 補過的直播）')
         return 0
-    print('每張卡每個球種最後 0.25 秒怎麼跑（中位數，1 格＝好球帶的 1/3）')
+    print('每張卡每個球種最後轉多少（照到達前 0.35→0.25 秒的方向直直走 vs 最後落點；中位數，1 格＝好球帶的 1/3）')
     by = defaultdict(list)
     for r in rows:
-        if r.get('result') in ('STRIKE', 'BALL') and _fl(r.get('mv_du')) is not None and r.get('pitch'):
-            by[r['pitch']].append((_fl(r['mv_du']), _fl(r['mv_dv']), r.get('throws') or ''))
+        b = _brk(r)
+        if r.get('result') in ('STRIKE', 'BALL') and b is not None and r.get('pitch'):
+            by[(r['pitch'], r.get('throws') or '')].append(r)
     print('\n球種（全部的卡；左右投分開）')
-    for p, v in sorted(by.items(), key=lambda x: -len(x[1]))[:30]:
+    names = defaultdict(int)
+    for (p, t), v in by.items():
+        names[p] += len(v)
+    for p, _ in sorted(names.items(), key=lambda x: -x[1])[:30]:
         parts = []
         for t, name in (('R', '右投'), ('L', '左投'), ('', '不知道')):
-            w = [x for x in v if x[2] == t]
+            w = [_brk(r) for r in by.get((p, t), ())]
             if len(w) >= 5:
-                parts.append(f"{name} {cells_text(st.median(x[0] for x in w), st.median(x[1] for x in w))}（{len(w)}）")
-        print(f"  {p}：{'｜'.join(parts) or f'{len(v)} 球'}")
+                du, dv = st.median(x[0] for x in w), st.median(x[1] for x in w)
+                parts.append(f"{name} 往{direction(du, dv) or '各方向'} {st.median(math.hypot(*x) * 3 for x in w):.1f} 格（{len(w)}）")
+        print(f"  {p}：{'｜'.join(parts)}")
     print('\n每張卡')
-    for k, p, n, du, dv in tab[:60]:
-        print(f"  {k} {p}：{cells_text(du, dv)}（{n} 球）")
+    for k, p, n, t in tab[:60]:
+        print(f"  {k} {p}：{t}（{n} 球）")
+    for x in swing_lines(rows):
+        print('\n' + x)
     return 0
 
 
