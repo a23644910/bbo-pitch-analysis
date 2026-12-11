@@ -153,5 +153,63 @@ ex = [{'card': 'P1', 'pitch': '指叉', 'result': 'BALL', 'rel_p': '0.9', 'rel_l
 res = movement.exam(ex, [{'card': 'P1', 'pitch': '指叉'}] * 6 + [{'card': 'P1', 'pitch': '速球'}] * 6)
 assert res['n'] == 2 and res['ok'] == 2 and res['sure'] == 1 and res['sure_ok'] == 1 and res['p1'] == 2, res
 assert '猜對 100%' in movement.exam_line(res), movement.exam_line(res)
-shutil.rmtree(TMP, ignore_errors=True)
 print('變化幅度、出手判斷分析測試通過')
+
+# 5. 被打出去的球（tools/dev/contact_check.py，只讀）：藍圈停住＝可靠、沒停住（鏡頭切走）不算；好球帶內 % 加上可靠的；路線猜球種
+import random  # noqa: E402
+import contact_check as CC  # noqa: E402
+cg = os.path.join(TMP, 'bbo_20261211_020000')
+os.makedirs(cg)
+rng = random.Random(3)
+crow, ctrk = [], []
+
+
+def ring_path(fx, fy, curve, stop, cut=False):
+    pts = []
+    for k in range(-15, 15):                  # 30 fps：-0.5 秒出現、0 秒到、之後停住 stop 秒
+        t = k / 30
+        if t > (0 if cut else stop) + 1e-6:
+            break
+        a = min(1.0, (t + 0.5) / 0.5)
+        x = 950 + (fx - 950) * a + curve * a ** 3
+        y = 500 + (fy - 500) * a
+        pts.append([round(t, 3), [[x + (curve if a >= 1 else 0) * 0, y, 40.0]]])
+    return pts
+
+
+idx = 0
+for i in range(40):                            # 有字卡的好壞球：直球直直進來、曲球最後往右彎 60 像素
+    idx += 1
+    kind = '直球' if i % 2 else '曲球'
+    fx, fy = 900 + rng.uniform(0, 130), 760 + rng.uniform(0, 140)
+    curve = 0 if kind == '直球' else 60
+    crow.append({'idx': idx, 'result': 'STRIKE' if i % 3 else 'BALL', 'pitch': kind, 'pitcher_id': 'P1', 'pitcher_side': 'opp',
+                 'loc_x': f'{fx + curve:.1f}', 'loc_y': f'{fy:.1f}', 'loc_source': 'mark', 'zone_u': '0.5', 'zone_v': '0.5',
+                 'zone_hand': 'R', 'balls': '0', 'strikes': '0'})
+    ctrk.append({'idx': idx, 't0': 0, 'fps': 30, 'pts': ring_path(fx, fy, curve, 0.3)})
+for i in range(10):                            # 打出去：6 球藍圈停住（可靠，好球帶內）、4 球到一半鏡頭切走
+    idx += 1
+    cut = i >= 6
+    fx, fy = 950, (820 if not cut else 640)
+    crow.append({'idx': idx, 'result': 'CONTACT', 'pitcher_id': 'P1', 'pitcher_side': 'opp', 'loc_x': str(fx), 'loc_y': str(fy),
+                 'loc_source': 'ring', 'zone_hand': 'R', 'balls': '0', 'strikes': '0'})
+    ctrk.append({'idx': idx, 't0': 0, 'fps': 30, 'pts': ring_path(fx, fy if not cut else 900, 0, 0.3, cut=False)[:12 if cut else 99]})
+with open(os.path.join(cg, 'pitches.csv'), 'w', newline='', encoding='utf-8-sig') as f:
+    w = csv.DictWriter(f, fieldnames=sorted({k for r in crow for k in r}))
+    w.writeheader()
+    w.writerows(crow)
+with open(os.path.join(cg, 'tracks_full.jsonl'), 'w', encoding='utf-8') as f:
+    for d in ctrk:
+        f.write(json.dumps(d) + '\n')
+out = []
+res = CC.run([cg], log=out.append)
+cat = res['cat']['全部']
+assert cat['停住（可靠）'] == 6 and cat['停住（可靠）'] + cat['沒停住'] + cat['追不到路線'] + cat['只看到停住'] == 10, (dict(cat), out)
+g = res['grp']['all']
+assert g[0] == 40 and g[2] == 6 and g[3] == 6 and g[4] == 10, g     # 有字卡 40 球、可靠的打出去 6 球都在好球帶內
+n, t1, t2, base = res['exam']
+assert n == 40 and t1 >= 36 and t2 == 40, res['exam']                 # 直球／曲球從路線分得出來
+assert sum(res['guess'].values()) == 6 and res['guess']['直球'] == 6, res['guess']
+assert any('停住（可靠） 6' in x for x in out), out
+shutil.rmtree(TMP, ignore_errors=True)
+print('被打出去的球：落點可不可靠、好球帶內 %、路線猜球種測試通過')
