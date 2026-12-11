@@ -215,7 +215,7 @@ class PitchTracker:
               'batter_hand', 'track_n', 'game_no',
               'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
               'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws'] + list(tabcards.BAT_FIELDS) + \
-        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS) + list(CHARGE_FIELDS)
+        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS) + list(CHARGE_FIELDS) + [tabcards.MENU_FIELD]
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -223,6 +223,8 @@ class PitchTracker:
         self.ptrack = None      # run() 會接上 PitcherTracker
         self.throws = collections.defaultdict(collections.Counter)   # 投手卡 → TAB 畫面讀到右投／左投幾次（v2.0.38）
         self.pit_card = collections.defaultdict(collections.Counter)  # 投手卡 → TAB 讀到的（體力, 控球, 卡的天氣）幾次（v2.0.44）
+        self.pit_menu = collections.defaultdict(collections.Counter)  # 投手卡 → TAB 讀到的球種表（字串）幾次（v2.0.52）
+        self.menu_reads = collections.defaultdict(list)  # 投手卡 → 每次讀到的球種表（認不出來的格留字形，收尾自動補樣板用）
         self.bat_reads = []     # TAB 畫面讀到的打者卡 [(時間, 等級＋卡的天氣)]，收尾寫進那個打席的每一球（v2.0.40）
         self.team_tracker = None
         self.rows = []
@@ -422,6 +424,9 @@ class PitchTracker:
             pv = tabcards.vote(self.pit_card.get(a['pid'], collections.Counter()))
             if pv:
                 row.update(zip(tabcards.PIT_FIELDS, pv))   # 投手卡的體力、控球、天氣（TAB 讀到的；收尾再補）
+            mv = tabcards.menu_vote(self.pit_menu.get(a['pid'], collections.Counter()))
+            if mv:
+                row[tabcards.MENU_FIELD] = mv              # 投手卡的球種表（TAB 讀到的；收尾再補）
         # 2v2／3v3：左右面板決定你在哪隊、誰在投（你／隊友／對手哪一位）
         team = a.get('team')
         # 這一場已經看過左右面板＝2v2／3v3。這球剛好沒看到面板（按著 TAB、面板被擋）也不能當 1v1：
@@ -763,10 +768,11 @@ def run(args, source, hotkeys=None):
                 # 打者卡（v2.0.40，P4-4）：同一張畫面讀右下 Batter 卡的五項等級（看顏色）和卡的天氣；只在打擊畫面
                 # （看得到好球帶白框）才算，打出去後鏡頭在外野時按的 TAB 不知道是哪個打席
                 if not tab_read and now - tab_start >= TAB_HAND_AFTER:
-                    hd = bt = pc = None
+                    hd = bt = pc = pm = None
                     try:
                         hd = tabcards.hand(frame, 'pitcher', ui_scale)
                         pc = tabcards.pitcher(frame, ui_scale, lossy=video) if hd else None
+                        pm = tabcards.pitch_menu(frame, ui_scale, lossy=video, detail=True) if hd else None   # 球種表（v2.0.52）
                         bt = tabcards.batter(frame, ui_scale, lossy=video)
                         if bt and batbox.zone_frame(frame)[1] is None:
                             bt = None
@@ -780,6 +786,11 @@ def run(args, source, hotkeys=None):
                     if pc and any(pc.values()) and ptrack.current:
                         tracker.pit_card[ptrack.current][tabcards.pit_key(pc)] += 1
                         log("pitcher", tab_idx, now, f"{ptrack.current} {'/'.join(tabcards.pit_key(pc))}")
+                    if pm and ptrack.current:
+                        tracker.pit_menu[ptrack.current][tabcards.menu_str(pm)] += 1
+                        if not video:      # 認不出來的格留字形（收尾照這張卡投過的球種自動補樣板；直播太糊不補）
+                            tracker.menu_reads[ptrack.current].append(tabcards.slim(pm))
+                        log("menu", tab_idx, now, f"{ptrack.current} {tabcards.menu_str(pm)}")
                     if bt:
                         tracker.bat_reads.append((now, tabcards.bat_fields(bt)))
                         log("batter", tab_idx, now, tabcards.card_key(bt))
@@ -960,10 +971,23 @@ def run(args, source, hotkeys=None):
         n_pit = tabcards.fill_pitchers(tracker.rows, tracker.pit_card) if tracker.pit_card else 0
         if tracker.pit_card:        # 投手卡的體力、控球、天氣（TAB 讀到的）：第一次按 TAB 之前的球也補上
             print(f"[紀錄] 投手卡：TAB 讀到 {len(tracker.pit_card)} 張的體力、控球、天氣，寫了 {n_pit} 球")
+        n_menu, learned = 0, []
+        if tracker.pit_menu:        # 投手卡的球種表（TAB 讀到的，v2.0.52）：先照這場投過的球種自動補樣板，再多數決寫進每一球
+            try:
+                learned = tabcards.auto_label(tracker.menu_reads, tracker.rows, game_id) if tracker.menu_reads else []
+                if learned:
+                    tracker.pit_menu.update(tabcards.rematch(tracker.menu_reads))
+            except Exception as e:
+                print(f"[紀錄] 球種表自動補樣板失敗：{e}")
+            n_menu = tabcards.fill_menus(tracker.rows, tracker.pit_menu)
+            known, slots = tabcards.menu_known(tracker.pit_menu)
+            print(f"[紀錄] 球種表：TAB 讀到 {len(tracker.pit_menu)} 張卡、認得 {known}/{slots} 格、寫了 {n_menu} 球"
+                  + (('；自動補樣板 ' + '、'.join(f'{c} 第 {k + 1} 格＝{n}' for c, k, n in learned)
+                      + '（learned\\tab_names.npz，不對就 python tools\\dev\\add_tab_names.py --undo）') if learned else ''))
         n_bat = tabcards.fill_batters(tracker.rows, tracker.bat_reads) if tracker.bat_reads else 0
         if tracker.bat_reads:       # 打者卡（TAB 讀到的）→ 那個打席的每一球
             print(f"[紀錄] 打者卡：TAB 讀到 {len(tracker.bat_reads)} 次、寫了 {n_bat} 球")
-        if filled or n_bat or n_pit or n_out or any(r.get('mode') == 'multi' for r in tracker.rows):
+        if filled or n_bat or n_pit or n_menu or n_out or any(r.get('mode') == 'multi' for r in tracker.rows):
             try:
                 with open(os.path.join(out_dir, "pitches.csv"), "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.DictWriter(f, fieldnames=PitchTracker.FIELDS, extrasaction="ignore")

@@ -417,3 +417,390 @@ def size_lines(rows, mine=None, top=8):
     if shrink and white:
         out.append(f"縮框（四個角黃色）{len(shrink)} 球：寬 {med([x[0] for x in shrink]):.2f}，放框 {len(white)} 球 {med([x[0] for x in white]):.2f}")
     return out
+
+
+# ---------------------------------------------------------------
+# 投手卡的球種表（v2.0.52，P4-8）：體力／控球下面三行、每行左右兩格，最多 6 個球種。
+# 每一格＝球種名字（靠左）＋等級（置中在固定位置）；名字和等級同一個顏色：下 白、中 青、上 金、最上 紅、超上 黃、極上 紫。
+# 名字：UI 固定像素 → 「亮度」（三個顏色最大的那個，跟顏色無關）在固定的窗裡跟樣板比（上下左右差 2 像素也行）。
+#   12/10 那場 5 張投手卡（28 格、16 種名字）拿掉自己那張考：認得的名字 0.99 以上，不同的名字最高 0.92（H-二縫 vs V-二縫，
+#   只差第一個字母）→ 整個名字 ≥ NAME_MIN、每一小段（約一個字寬）≥ NAME_STRIP_MIN、贏第二名 NAME_GAP 才算，不然留 '?'。
+#   放大 1.75 倍、存成 jpg 也一樣分得開（jpg 認得的最低 0.94／每段 0.85，不同的名字每段最高 0.79）。
+# 樣板：engine/tab_names.npz（tools/dev/build_tab_names.py 從 tests/baseline/tab 標好的做）＋ learned\tab_names.npz
+#   （這台電腦／雲端學到的：tools/dev/add_tab_names.py 手動加，或收尾時 auto_label 照「這張卡投過的球種」自動補）。
+MENU_ROWS = (831, 851, 872)          # 三行球種的上緣（1920 畫面；體力／控球那行在 811）
+MENU_COLS = (1733, 1819)             # 左、右兩格名字的左緣
+MENU_GRADE = (1789, 1875)            # 左、右兩格等級字那塊的左緣（等級置中在 1802、1888.5）
+NAME_W, NAME_H, MENU_GRADE_W = 58, 16, 28   # 名字的窗只到兩個字的等級（最上）左邊：長名字（強化s-curv）尾巴切掉一點，每次都一樣
+NAME_PAD = 2                         # 找名字時窗外多看幾像素（對不準一兩像素也行）
+NAME_LO, NAME_SPAN = 70, 130         # 亮度 70 以下＝底色、200 以上＝字
+NAME_MIN, NAME_STRIP_MIN, NAME_GAP = 0.90, 0.80, 0.02
+STRIP_W = 12                         # 一小段的寬（約一個中文字）
+MENU_MIN_PX = 10                     # 名字的窗裡亮的點少於這個＝這格是空的（只有 5 個球種的卡）
+MENU_FIELD = 'pit_menu'              # 每一球寫這張卡的球種表：「四縫線:最上|C-變速:上|…」，認不出來的名字寫 ?
+NAMES_FILE = 'tab_names.npz'
+NAMES_LOG = 'tab_names_log.json'
+_NAMES = None
+
+
+def slot_box(k, pad=NAME_PAD):
+    """第 k 格（0～5：左上、右上、左中、右中、左下、右下）名字＋等級那一塊（1920 畫面，存圖給人看用）"""
+    r, c = divmod(k, 2)
+    x, y = MENU_COLS[c], MENU_ROWS[r]
+    return (x - pad, y - pad, MENU_GRADE[c] + MENU_GRADE_W, y + NAME_H + pad)
+
+
+def name_feat(img):
+    """名字那塊 → 亮度（0～1，跟顏色無關），模糊 0.7"""
+    v = img.max(axis=2).astype(np.float32) if img.ndim == 3 else img.astype(np.float32)
+    f = np.clip((v - NAME_LO) / NAME_SPAN, 0, 1)
+    return cv2.GaussianBlur(f, (0, 0), BLUR)
+
+
+def _names_paths():
+    import paths
+    return [os.path.join(os.path.dirname(os.path.abspath(__file__)), NAMES_FILE), os.path.join(paths.LEARNED, NAMES_FILE)]
+
+
+def name_templates(reload=False):
+    """{球種: [樣板…]}（內建＋learned；樣板＝名字的窗 NAME_H×NAME_W 的 name_feat）"""
+    global _NAMES
+    if _NAMES is None or reload:
+        out = defaultdict(list)
+        for p in _names_paths():
+            if not os.path.exists(p):
+                continue
+            try:
+                z = np.load(p)
+            except (OSError, ValueError):
+                continue
+            for k in z.files:
+                parts = k.split('|')
+                if len(parts) >= 2 and parts[0] == 'name':
+                    out[parts[1]].append(z[k].astype(np.float32))
+        _NAMES = dict(out)
+    return _NAMES
+
+
+def _ncc(a, b):
+    a = a - a.mean()
+    b = b - b.mean()
+    d = float(np.sqrt((a * a).sum() * (b * b).sum()))
+    return float((a * b).sum() / d) if d > 1e-6 else 0.0
+
+
+def _strip_min(win, t):
+    """對齊之後一小段一小段比（只差一個字母的名字整體很像，那一段不像）"""
+    out = 1.0
+    for x0 in range(0, t.shape[1], STRIP_W):
+        a, b = win[:, x0:x0 + STRIP_W], t[:, x0:x0 + STRIP_W]
+        if a.max() < 0.3 and b.max() < 0.3:
+            continue
+        out = min(out, _ncc(a, b))
+    return out
+
+
+def match_name(f, templates=None):
+    """名字那塊（name_feat，四邊各多 NAME_PAD）→ (球種 或 '', 整個名字的分數, 每段最低, 第二名的分數, 第二名)"""
+    tp = name_templates() if templates is None else templates
+    best = []
+    for name, ts in tp.items():
+        top = (-1.0, None)
+        for t in ts:
+            if f.shape[0] < t.shape[0] or f.shape[1] < t.shape[1]:
+                continue
+            r = cv2.matchTemplate(f, t, cv2.TM_CCOEFF_NORMED)
+            _, s, _, loc = cv2.minMaxLoc(r)
+            if s > top[0]:
+                top = (float(s), (loc, t))
+        if top[1] is not None:
+            best.append((top[0], name, top[1]))
+    if not best:
+        return '', 0.0, 0.0, 0.0, ''
+    best.sort(key=lambda x: -x[0])
+    s, name, ((x, y), t) = best[0]
+    s2, n2 = (best[1][0], best[1][1]) if len(best) > 1 else (0.0, '')
+    st = _strip_min(f[y:y + t.shape[0], x:x + t.shape[1]], t)
+    ok = s >= NAME_MIN and st >= NAME_STRIP_MIN and s - s2 >= NAME_GAP
+    return (name if ok else ''), s, st, s2, n2
+
+
+def slot_grade(cell):
+    """等級字那塊的顏色 → 下（白）／中（青）／上（金）／最上（紅）／超上（黃）／極上（紫）；空的或看不出來 ''"""
+    if cell is None or cell.size == 0:
+        return ''
+    hsv = cv2.cvtColor(cell, cv2.COLOR_BGR2HSV).astype(int)
+    m = hsv[..., 2] > 140
+    if int(m.sum()) < 8:
+        return ''
+    if float(np.median(hsv[..., 1][m])) < 60:
+        return '下'
+    m &= hsv[..., 1] > 90
+    if int(m.sum()) < 8:
+        return ''
+    hue = hsv[..., 0][m]
+    med = float(np.median(np.where(hue >= 165, hue - 180, hue)))
+    for lo, hi, g in ((-15, 7, '最上'), (10, 23, '上'), (24, 38, '超上'), (80, 105, '中'), (130, 165, '極上')):
+        if lo <= med <= hi:
+            return g
+    return ''
+
+
+def pitch_menu(frame, ui_scale=1.0, lossy=False, detail=False, templates=None):
+    """TAB 畫面右下投手卡的球種表 → [{'name': 球種 或 '', 'grade': 等級, 'score', 'strip'}…]（照順序，空的格不列）；
+    讀不到 Pitcher 標題列回傳 None。detail=True 每格多給 'feat'（名字那塊，auto_label、存樣板用）和 'k'（第幾格）"""
+    if hand(frame, 'pitcher', ui_scale) is None:
+        return None
+    out = []
+    for k in range(6):
+        r, c = divmod(k, 2)
+        x, y = MENU_COLS[c], MENU_ROWS[r]
+        win = _crop_br(frame, (x - NAME_PAD, y - NAME_PAD, x + NAME_W + NAME_PAD, y + NAME_H + NAME_PAD), ui_scale)
+        if win is None:
+            continue
+        f = name_feat(win)
+        if int((f > 0.5).sum()) < MENU_MIN_PX:
+            continue
+        name, s, st, s2, n2 = match_name(f, templates)
+        slot = {'name': name, 'grade': slot_grade(_crop_br(frame, (MENU_GRADE[c], y, MENU_GRADE[c] + MENU_GRADE_W,
+                                                                   y + NAME_H), ui_scale)),
+                'score': round(s, 3), 'strip': round(st, 3)}
+        if detail:
+            slot.update(feat=f, k=k, second=n2, score2=round(s2, 3))
+        out.append(slot)
+    return out
+
+
+def menu_str(menu):
+    """pitch_menu 的結果 → 「四縫線:最上|C-變速:上|…」（認不出來的名字寫 ?）"""
+    return '|'.join(f"{s.get('name') or '?'}:{s.get('grade') or ''}" for s in (menu or ()))
+
+
+def parse_menu(s):
+    """「四縫線:最上|…」→ [(球種 或 '?', 等級)…]"""
+    out = []
+    for p in (s or '').split('|'):
+        if p:
+            n, _, g = p.partition(':')
+            out.append((n, g))
+    return out
+
+
+def menu_vote(c):
+    """一張卡讀到的球種表（menu_str 的字串 → 次數）→ 多數決的球種表字串。
+    每一格分開投票：認得的名字優先（同一格有一次讀成 ? 不算反對）；格數用最多次的。都沒有回 ''"""
+    if not c:
+        return ''
+    lens, names, grades = Counter(), defaultdict(Counter), defaultdict(Counter)
+    for s, n in c.items():
+        m = parse_menu(s)
+        lens[len(m)] += n
+        for i, (nm, g) in enumerate(m):
+            if nm and nm != '?':
+                names[i][nm] += n
+            if g:
+                grades[i][g] += n
+    L = max(lens.items(), key=lambda x: (x[1], x[0]))[0] if lens else 0
+    out = []
+    for i in range(L):
+        out.append(f"{vote(names[i]) or '?'}:{vote(grades[i])}")
+    return '|'.join(out) if L else ''
+
+
+def fill_menus(rows, votes):
+    """收尾／補舊資料：每張投手卡讀到的球種表多數決 → 這張卡的每一球寫 pit_menu。回傳寫了幾球"""
+    n = 0
+    for r in rows:
+        v = menu_vote(votes.get(r.get('pitcher_id') or '', Counter()))
+        if v and r.get(MENU_FIELD) != v:
+            r[MENU_FIELD] = v
+            n += 1
+    return n
+
+
+def menu_of(rows, key=None):
+    """所有紀錄：每張卡（預設 predict._card：接好的編號）的球種表 [(球種, 等級)…]（每一球的 pit_menu 多數決）"""
+    if key is None:
+        import predict
+        key = predict._card
+    c = defaultdict(Counter)
+    for r in rows:
+        s, k = r.get(MENU_FIELD), key(r)
+        if s and k:
+            c[k][s] += 1
+    return {k: parse_menu(v) for k, v in ((k, menu_vote(x)) for k, x in c.items()) if v}
+
+
+def pitch_grade(r):
+    """這一球的球種在這張卡的球種表上是什麼等級（沒有球種表、表上沒這個球種 ''）"""
+    p = r.get('pitch')
+    if not p:
+        return ''
+    for n, g in parse_menu(r.get(MENU_FIELD)):
+        if n == p:
+            return g
+    return ''
+
+
+# 自動補樣板：一張卡的球種表只剩一格認不出來，而這張卡（字卡讀到的）投過 ≥ AUTO_MIN_THROWN 球、不在表上的球種只剩一個
+# → 那一格就是那個球種。這格至少讀到 AUTO_MIN_READS 次、每次的字形都一樣（≥ AUTO_SAME）；那個球種已經有樣板卻對不上的不補
+# （字卡讀錯、這張卡記錯都有可能）。只用比賽當下的畫面（直播 jpg 太糊，做出來的樣板會讓清楚的畫面分不開）。
+# 補的寫進 learned\tab_names.npz（key 'name|球種|auto_…'）、learned\tab_names_log.json 記一筆；
+# tools/dev/add_tab_names.py --list 列出來、--undo 拿掉。
+AUTO_MIN_THROWN, AUTO_MIN_READS, AUTO_SAME = 3, 2, 0.95
+
+
+def _center(f):
+    """name_feat（四邊各多 NAME_PAD）→ 樣板大小（NAME_H×NAME_W）"""
+    return f[NAME_PAD:NAME_PAD + NAME_H, NAME_PAD:NAME_PAD + NAME_W].copy()
+
+
+def auto_candidates(reads, thrown):
+    """reads：{卡: [pitch_menu(detail=True)…]}；thrown：{卡: Counter(字卡讀到的球種)}。
+    回傳 [(卡, 第幾格, 球種, 樣板, 這格讀到幾次)]（還沒寫進 learned）"""
+    tp = name_templates()
+    out = []
+    for card, ms in reads.items():
+        ms = [m for m in ms if m]
+        if not ms:
+            continue
+        by = defaultdict(list)
+        for m in ms:
+            for s in m:
+                by[s['k']].append(s)
+        known, unknown = set(), []
+        for k, ss in by.items():
+            nm = vote(Counter(s['name'] for s in ss if s['name']))
+            if nm:
+                known.add(nm)
+            elif all(not s['name'] for s in ss):
+                unknown.append(k)
+        if len(unknown) != 1:
+            continue
+        k = unknown[0]
+        ss = by[k]
+        if len(ss) < AUTO_MIN_READS:
+            continue
+        th = thrown.get(card) or Counter()
+        cand = [n for n, c in th.items() if c >= AUTO_MIN_THROWN and n not in known and not n.startswith('新球種')]
+        many = sum(1 for n, c in th.items() if c >= AUTO_MIN_THROWN and not n.startswith('新球種'))
+        if len(cand) != 1 or cand[0] in tp or many > len(by):    # 投過的球種比表上的格子多＝卡記錯或字卡讀錯
+            continue
+        fs = [_center(s['feat']) for s in ss]
+        if min(_ncc(fs[0], x) for x in fs[1:]) < AUTO_SAME:
+            continue
+        out.append((card, k, cand[0], np.mean(fs, 0).astype(np.float32), len(ss)))
+    return out
+
+
+def _learned_path():
+    import paths
+    return os.path.join(paths.LEARNED, NAMES_FILE)
+
+
+def add_templates(items, source='manual', note=''):
+    """items：[(球種, 樣板, 標籤)] → 加進 learned\\tab_names.npz（整個檔寫到暫存檔再換掉），log 記一筆。回傳加了幾個"""
+    import datetime
+    import json
+    import paths
+    if not items:
+        return 0
+    p = _learned_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    z = {}
+    if os.path.exists(p):
+        try:
+            with np.load(p) as old:
+                z = {k: old[k] for k in old.files}
+        except (OSError, ValueError):
+            z = {}
+    keys = []
+    for name, t, tag in items:
+        key = f'name|{name}|{tag}'
+        z[key] = np.asarray(t, np.float32)
+        keys.append(key)
+    tmp = p + '.tmp.npz'
+    np.savez_compressed(tmp, **z)
+    os.replace(tmp, p)
+    lp = os.path.join(paths.LEARNED, NAMES_LOG)
+    try:
+        with open(lp, encoding='utf-8') as f:
+            log = json.load(f)
+    except (OSError, ValueError):
+        log = []
+    try:
+        import store
+        host = store.computer()
+    except Exception:
+        host = ''
+    now = datetime.datetime.now().isoformat(timespec='seconds')
+    log += [{'key': k, 'source': source, 'note': note, 'at': now, 'host': host, 'version': paths.version()} for k in keys]
+    with open(lp + '.tmp', 'w', encoding='utf-8') as f:
+        json.dump(log, f, ensure_ascii=False, indent=1)
+    os.replace(lp + '.tmp', lp)
+    name_templates(reload=True)
+    return len(keys)
+
+
+def remove_templates(keys):
+    """從 learned\\tab_names.npz 拿掉這些 key。回傳拿掉幾個"""
+    p = _learned_path()
+    if not os.path.exists(p):
+        return 0
+    with np.load(p) as old:
+        z = {k: old[k] for k in old.files}
+    n = sum(1 for k in keys if z.pop(k, None) is not None)
+    if n:
+        tmp = p + '.tmp.npz'
+        np.savez_compressed(tmp, **z)
+        os.replace(tmp, p)
+        name_templates(reload=True)
+    return n
+
+
+def auto_label(reads, rows, game='', key='pitcher_id'):
+    """收尾／補舊資料：照這場每張卡投過的球種自動補球種表的樣板（見上面）。回傳 [(卡, 第幾格, 球種)]"""
+    thrown = defaultdict(Counter)
+    for r in rows:
+        if r.get(key) and r.get('pitch'):
+            thrown[r[key]][r['pitch']] += 1
+    cands = auto_candidates(reads, thrown)
+    seen, items, out = set(), [], []
+    for card, k, name, t, n in cands:
+        if name in seen:          # 同一場兩張卡都補同一個球種：留第一張
+            continue
+        seen.add(name)
+        items.append((name, t, f'auto_{game}_{card}_{k}'))
+        out.append((card, k, name))
+    if items:
+        add_templates(items, 'auto', game)
+    return out
+
+
+def slim(menu):
+    """pitch_menu(detail=True) → 留著收尾用：認得的格拿掉字形（省記憶體），認不出來的留著"""
+    return [dict(s, feat=None) if s.get('name') else s for s in (menu or ())]
+
+
+def rematch(reads, templates=None):
+    """補了樣板之後：每次讀到的球種表裡認不出來的格重新比一次 → {卡: Counter(球種表字串)}"""
+    out = defaultdict(Counter)
+    for card, ms in reads.items():
+        for m in ms:
+            if not m:
+                continue
+            for s in m:
+                if not s.get('name') and s.get('feat') is not None:
+                    s['name'] = match_name(s['feat'], templates)[0]
+            out[card][menu_str(m)] += 1
+    return out
+
+
+def menu_known(votes):
+    """{卡: Counter(球種表字串)} → (認得的格數, 全部格數)（多數決之後）"""
+    k = n = 0
+    for c in votes.values():
+        for nm, _ in parse_menu(menu_vote(c)):
+            n += 1
+            k += nm != '?'
+    return k, n

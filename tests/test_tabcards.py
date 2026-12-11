@@ -239,6 +239,178 @@ with open(os.path.join(gd2, 'pitches.csv'), encoding='utf-8-sig') as f:
     got = [(r.get('bat_power'), r.get('bat_wx')) for r in csv.DictReader(f)]
 check('以前的場次補打者卡（打擊畫面才算）', got == [('極上', '雨'), ('極上', '雨'), ('', '')], str(got))
 
+# ---- 投手卡的球種表（v2.0.52，P4-8）：三行兩格，名字＋等級（同一個顏色）
+with open(os.path.join(D, 'pitch_menus.csv'), encoding='utf-8') as f:
+    mlabels = list(csv.DictReader(f))
+want_menu = {}
+for r in mlabels:
+    want_menu.setdefault(r['file'], []).append((r['name'], r['grade']))
+PY = T.PANEL_Y + T.PIT_DY
+
+
+def pframe(crop):
+    f = np.full((1080, 1920, 3), 40, np.uint8)
+    f[PY:PY + crop.shape[0], T.PANEL_X:T.PANEL_X + crop.shape[1]] = crop
+    return f
+
+
+def variants(f):
+    return (('1920', f, 1.0, False), ('3360', cv2.resize(f, (3360, 1890), interpolation=cv2.INTER_CUBIC), 1.75, False),
+            ('1360', f[1080 - 768:, 1920 - 1360:], 1.0, False),
+            ('jpg', cv2.imdecode(cv2.imencode('.jpg', f, [cv2.IMWRITE_JPEG_QUALITY, 80])[1], 1), 1.0, True))
+
+
+ok, bad = Counter(), []
+for fn, want in want_menu.items():
+    for name, im, sc, lossy in variants(pframe(cv2.imread(os.path.join(D, fn)))):
+        got = [(x['name'], x['grade']) for x in T.pitch_menu(im, sc, lossy) or []]
+        ok[name] += got == want
+        if got != want:
+            bad.append((fn, name, got))
+nm_ = len(want_menu)
+check(f'球種表 {nm_} 張投手卡（{len(mlabels)} 格、{len({r["name"] for r in mlabels})} 種名字、6 種等級裡的 5 種）：'
+      '1920／放大 1.75 倍／1360／jpg 名字和等級都對', all(v == nm_ for v in ok.values()) and len(ok) == 4, f'{dict(ok)} {bad[:2]}')
+check('沒有 TAB 的畫面 → 沒有球種表', T.pitch_menu(blank) is None)
+check('只有 5 個球種的卡：第 6 格是空的不列', len(T.pitch_menu(pframe(cv2.imread(os.path.join(D, 'p1210_0080.png'))))) == 5)
+
+# 沒看過的名字：拿掉自己那張做的樣板考（5 張輪流）→ 認不出來就留空，不能認成別的（H-二縫／V-二縫、阿草指叉／阿三指叉、S-曲球／ES曲球 只差一個字）
+import build_tab_names as BTN  # noqa: E402
+allsamp = BTN.samples()
+wrong, unk, okn, tot_new = [], 0, 0, 0
+for fn, want in want_menu.items():
+    tag = os.path.splitext(fn)[0]
+    tp = {}
+    for nm, g, tg, win in allsamp:
+        if not tg.startswith(tag):
+            tp.setdefault(nm, []).append(T._center(T.name_feat(win)))
+    for name, im, sc, lossy in variants(pframe(cv2.imread(os.path.join(D, fn)))):
+        for x, (wn, wg) in zip(T.pitch_menu(im, sc, lossy, templates=tp) or [], want):
+            if wn in tp:
+                okn += x['name'] == wn
+            else:
+                tot_new += 1
+                unk += x['name'] == ''
+            if x['name'] and x['name'] != wn:
+                wrong.append((fn, name, wn, x['name'], x['score']))
+check(f'拿掉自己那張的樣板考：看過的名字都認對、沒看過的 {tot_new} 格都留空（不認錯）',
+      not wrong and unk == tot_new and okn > 0, f'認錯 {wrong[:3]}、留空 {unk}/{tot_new}')
+
+check('球種表字串＋解析', T.menu_str([{'name': '四縫線', 'grade': '最上'}, {'name': '', 'grade': '上'}]) == '四縫線:最上|?:上'
+      and T.parse_menu('四縫線:最上|?:上') == [('四縫線', '最上'), ('?', '上')])
+mv = T.menu_vote(Counter({'四縫線:最上|?:上|滑球:上': 2, '四縫線:最上|阿草指叉:上|滑球:上': 1, '四縫線:最上|阿草指叉:上': 1}))
+check('球種表多數決：每一格分開投，讀成 ? 的不算反對；格數用最多次的', mv == '四縫線:最上|阿草指叉:上|滑球:上', mv)
+check('球種表多數決：同一格兩個名字一樣多 → ?', T.menu_vote(Counter({'A:上': 1, 'B:上': 1})) == '?:上')
+mrows = [{'pitcher_id': 'P1', 'pitch': '滑球'}, {'pitcher_id': 'P1', 'pitch': '曲球'}, {'pitcher_id': 'P2', 'pitch': '滑球'}]
+nfm = T.fill_menus(mrows, {'P1': Counter({'四縫線:最上|滑球:上': 2})})
+check('球種表寫進這張卡的每一球；這球的球種在表上的等級', nfm == 2 and T.pitch_grade(mrows[0]) == '上'
+      and T.pitch_grade(mrows[1]) == '' and T.pitch_grade(mrows[2]) == '' and 'pit_menu' not in mrows[2])
+check('所有紀錄每張卡的球種表', T.menu_of(mrows, key=lambda r: r['pitcher_id']) == {'P1': [('四縫線', '最上'), ('滑球', '上')]})
+check('pitches.csv 有 pit_menu 欄', T.MENU_FIELD in bcol.PitchTracker.FIELDS)
+tk2 = bcol.PitchTracker(os.path.join(TMP, 'tk2'), _NoWriter(), None, save_images=False)
+tk2.pit_menu['P0009']['四縫線:最上|滑球:上'] += 2
+tk2.start(0.0, {}, None, False, pid='P0009')
+tk2.finish()
+tk2.close()
+check('收集器：每一球寫這張卡的球種表', tk2.rows[0].get('pit_menu') == '四縫線:最上|滑球:上', str(tk2.rows[0].get('pit_menu')))
+
+# 自動補樣板：一張卡只剩一格認不出來、這張卡投過（≥3 球）不在表上的球種只剩一個 → 那一格就是那個球種
+base_tp = T.name_templates(reload=True)
+fr1 = pframe(cv2.imread(os.path.join(D, 'p1210_0001.png')))      # 四縫線 C-變速 強化s-curv 滑球 V-二縫 阿草指叉
+
+
+def without(*names):
+    T._NAMES = {k: v for k, v in base_tp.items() if k not in names}
+
+
+def reads_of(fr, n=2):
+    return {'P0001': [T.slim(T.pitch_menu(fr, detail=True)) for _ in range(n)]}
+
+
+without('阿草指叉')
+rd = reads_of(fr1)
+check('（拿掉阿草指叉的樣板）第 6 格認不出來', [x['name'] for x in rd['P0001'][0]][5] == '')
+th = [{'pitcher_id': 'P0001', 'pitch': p} for p in ['四縫線'] * 5 + ['滑球'] * 4 + ['阿草指叉'] * 3 + ['C-變速'] * 2]
+without('阿草指叉')
+check('不補：只投了 2 球', T.auto_label(reads_of(fr1), [r for r in th if r['pitch'] != '阿草指叉'] + th[9:11], 'g') == [])
+without('阿草指叉')
+check('不補：只讀到一次 TAB', T.auto_label(reads_of(fr1, 1), th, 'g') == [])
+without('阿草指叉')
+th2 = th + [{'pitcher_id': 'P0001', 'pitch': '指叉球'}] * 3
+check('不補：不在表上的球種有兩個（不知道是哪個）', T.auto_label(reads_of(fr1), th2, 'g') == [])
+without('阿草指叉')
+th3 = th + [{'pitcher_id': 'P0001', 'pitch': p} for p in ['曲球', '卡特球', 'S-曲球'] for _ in range(3)]
+check('不補：投過的球種比表上的格子多（卡記錯）', T.auto_label(reads_of(fr1), th3, 'g') == [])
+without('阿草指叉', '強化s-curv')
+check('不補：兩格認不出來', T.auto_label(reads_of(fr1), th, 'g') == [])
+without('阿草指叉')
+rd = reads_of(fr1)
+got = T.auto_label(rd, th, 'bbo_test')
+lp = os.path.join(os.environ['BBO_DATA'], 'learned')
+with np.load(os.path.join(lp, T.NAMES_FILE)) as z:
+    lk = list(z.files)
+check('補了：第 6 格＝阿草指叉，寫進 learned（記一筆）', got == [('P0001', 5, '阿草指叉')] and lk == ['name|阿草指叉|auto_bbo_test_P0001_5']
+      and os.path.exists(os.path.join(lp, T.NAMES_LOG)), f'{got} {lk}')
+mv2 = T.menu_vote(T.rematch(rd)['P0001'])
+check('補了之後重新比：球種表認全', mv2.split('|')[5] == '阿草指叉:最上', mv2)
+without('阿草指叉')       # 只剩 learned 補的那個樣板也認得
+T._NAMES['阿草指叉'] = T.name_templates(reload=True)['阿草指叉'][-1:]
+check('learned 補的樣板認得到（放大 1.75 倍也是）',
+      T.pitch_menu(cv2.resize(fr1, (3360, 1890), interpolation=cv2.INTER_CUBIC), 1.75)[5]['name'] == '阿草指叉')
+import add_tab_names as ATN  # noqa: E402
+ATN.main(['--undo'])
+check('--undo 拿掉自動補的', ATN.learned_keys() == [] and '阿草指叉' in T.name_templates(reload=True))
+
+# 以前的場次：add_throws 補球種表（比賽當下的 png 自動補樣板）；沒有 pitches.csv 的跳過
+gd3 = os.path.join(os.environ['BBO_DATA'], 'captures', 'bbo_20261210_210000')
+os.makedirs(os.path.join(gd3, 'tab'))
+cv2.imwrite(os.path.join(gd3, 'tab', 'tab0001.png'), fr1)
+cv2.imwrite(os.path.join(gd3, 'tab', 'tab0002.png'), fr1)
+with open(os.path.join(gd3, 'events.csv'), 'w', newline='', encoding='utf-8-sig') as f:
+    w = csv.writer(f)
+    w.writerow(['type', 'idx', 'unix_time', 'time', 'info'])
+    w.writerows([['tab', 1, '100.0', '', ''], ['tab', 2, '105.5', '', '']])
+prow3 = [{'idx': i + 1, 'unix_time': f'{101 + i}.0', 'pitcher_id': 'P0001', 'result': 'BALL', 'pitch': p} for i, p in enumerate(
+    ['四縫線'] * 5 + ['滑球'] * 4 + ['阿草指叉'] * 3)]
+with open(os.path.join(gd3, 'pitches.csv'), 'w', newline='', encoding='utf-8-sig') as f:
+    w = csv.DictWriter(f, fieldnames=list(prow3[0]))
+    w.writeheader()
+    w.writerows(prow3)
+without('阿草指叉')
+logs = []
+AT.add_throws(gd3, log=logs.append)
+with open(os.path.join(gd3, 'pitches.csv'), encoding='utf-8-sig') as f:
+    got = [r.get('pit_menu') for r in csv.DictReader(f)]
+check('以前的場次補球種表（自動補了阿草指叉）', got[0] == '四縫線:最上|C-變速:上|強化s-curv:上|滑球:上|V-二縫:上|阿草指叉:最上'
+      and len(set(got)) == 1 and any('自動補樣板' in x for x in logs), f'{got[0]} {logs[-1:]}')
+ATN.main(['--undo'])
+T.name_templates(reload=True)
+empty = os.path.join(os.environ['BBO_DATA'], 'captures', 'bbo_20261203_074535')
+os.makedirs(empty)
+check('沒有 pitches.csv 的場次跳過（不噴錯）', AT.add_throws(empty, log=lambda *a: None) == ({}, None))
+
+# 收集認不出來的名字給 Claude 看圖標
+import collect_tab_names as CTN  # noqa: E402
+without('阿草指叉', '強化s-curv')
+outd = os.path.join(TMP, 'tabnames_out')
+gr = CTN.collect([gd3, empty], outd, known=True, log=lambda *a: None)
+with open(os.path.join(outd, 'index.csv'), encoding='utf-8-sig') as f:
+    idx = list(csv.DictReader(f))
+check('收集：認不出來的 2 種名字各一張小圖（同一個字形併成一組）、提示寫這張卡投過但表上沒有的球種',
+      len(gr) == 2 and all(r['reads'] == '2' for r in idx) and all('阿草指叉' in r['hint'] for r in idx)
+      and os.path.exists(outd + '.zip') and len(os.listdir(os.path.join(outd, 'known'))) == 4, str(idx))
+T.name_templates(reload=True)
+
+# 球種等級 vs 球速、轉彎（不同的卡混在一起比）
+import movement  # noqa: E402
+gr_rows = []
+for i in range(10):
+    gr_rows.append({'result': 'STRIKE', 'pitch': '四縫線', 'speed': '160', 'pit_menu': '四縫線:最上|滑球:上', 'card': 'A',
+                    'mv_bu': '0.1', 'mv_bv': '0'})
+    gr_rows.append({'result': 'BALL', 'pitch': '四縫線', 'speed': '150', 'pit_menu': '四縫線:上', 'card': 'B',
+                    'mv_bu': '0.2', 'mv_bv': '0'})
+gl = movement.grade_lines(gr_rows)
+check('同一個球種、卡上的等級不同：球速、轉彎', gl == ['四縫線：上 150.0 km/h、轉 0.6 格（10 球、1 張卡）｜最上 160.0 km/h、轉 0.3 格（10 球、1 張卡）'], str(gl))
+
 shutil.rmtree(TMP, ignore_errors=True)
 print()
 if fails:

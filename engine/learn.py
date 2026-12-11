@@ -655,6 +655,10 @@ def report(rows, family=None, model_line=''):
         import movement
         lines.append('- 出手判斷（只記錄）：' + (movement.exam_line(movement.exam(rows)) or '還沒有'))
         lines += ['- ' + x for x in movement.swing_lines(rows)]
+        gl = movement.grade_lines(rows)
+        if gl:          # TAB 投手卡的球種表（v2.0.52）：同一個球種、卡上的等級不同
+            lines.append('- 同一個球種、卡上的等級不同（不同的卡混在一起比）：')
+            lines += ['  - ' + x for x in gl]
     except Exception as e:
         lines.append(f'- 出手判斷沒算成：{e}')
     return lines

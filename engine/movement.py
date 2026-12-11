@@ -397,6 +397,38 @@ def weather_line(rows, min_n=10):
     return ('投手卡的天氣 vs 這局：轉彎是平常的 ' + '｜'.join(parts)) if parts else ''
 
 
+GRADE_ORDER = ('下', '中', '上', '最上', '超上', '極上')
+
+
+def grade_lines(rows, min_n=8, top=12):
+    """同一個球種名字、在卡上的等級不同（TAB 投手卡的球種表，v2.0.52）：球速、轉彎的中位數。
+    不同的卡混在一起比（同一個球種名字，等級高的多半是比較好的卡），每個等級寫幾張卡。每個等級 ≥ min_n 球、至少兩個等級才列"""
+    import tabcards
+    g = defaultdict(lambda: defaultdict(list))
+    for r in rows:
+        b = _brk(r)
+        gr = tabcards.pitch_grade(r)
+        if r.get('result') in ('STRIKE', 'BALL') and gr and r.get('pitch'):
+            g[r['pitch']][gr].append((math.hypot(*b) * 3 if b is not None else None, _fl(r.get('speed')), _card(r)))
+    out = []
+    for p, by in sorted(g.items(), key=lambda x: -sum(len(v) for v in x[1].values())):
+        parts = []
+        for gr in GRADE_ORDER:
+            v = by.get(gr) or []
+            if len(v) < min_n:
+                continue
+            sp = [x[1] for x in v if x[1]]
+            mg = [x[0] for x in v if x[0] is not None]
+            t = [f"{st.median(sp):.1f} km/h"] if sp else []
+            t += [f"轉 {st.median(mg):.1f} 格"] if len(mg) >= min_n else []
+            parts.append(f"{gr} " + '、'.join(t) + f"（{len(v)} 球、{len({x[2] for x in v if x[2]})} 張卡）")
+        if len(parts) >= 2:
+            out.append(f"{p}：" + '｜'.join(parts))
+        if len(out) >= top:
+            break
+    return out
+
+
 def swing_lines(rows):
     """你打擊（出手前看得到你的框）、揮棒判得出來的球：照轉多少分，你揮了幾 %、揮了打到幾 %（看位移大的球要不要放掉）"""
     try:
@@ -569,6 +601,11 @@ def main(argv=None):
         print('\n' + x)
     w = weather_line(rows)
     print('\n' + (w or '投手卡的天氣還不夠多（2.0.44 起按 TAB 讀；以前的場次用 tools/dev/add_throws.py 補）'))
+    gl = grade_lines(rows)
+    print('\n同一個球種、卡上的等級不同（TAB 投手卡的球種表）：' if gl else
+          '\n球種的等級還不夠多（2.0.52 起按 TAB 讀投手卡的球種表；以前的場次用 tools/dev/add_throws.py 補）')
+    for x in gl:
+        print('  ' + x)
     return 0
 
 
