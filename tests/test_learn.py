@@ -195,6 +195,42 @@ if rec['promoted']:
     check('換上的是用全部場次學的、舊的留一份', len(z['games']) == 3 and os.path.exists(os.path.join(paths.LEARNED, 'release_model.prev.npz')))
 check('出手判斷優先用 learned 裡的', movement.learned_model_path() == os.path.join(paths.LEARNED, 'release_model.npz'))
 
+# ---- 5. 排程換到別台電腦（v2.0.49）：重學用的資料放雲端 learned\train、同一天只跑一台
+import time  # noqa: E402
+import trainset  # noqa: E402
+check('先設 OPENBLAS_NUM_THREADS（記憶體不夠時不會失敗）', bool(os.environ.get('OPENBLAS_NUM_THREADS')))
+other = fake_game('bbo_20261213_200000', 20, 4)
+with open(os.path.join(other, 'meta.json'), 'w', encoding='utf-8') as f:
+    json.dump({'video': {'kind': 'other'}}, f)                     # 別人的影片：不拿來學
+n_new, n_upd, n_tot = trainset.export_all(log=lambda *a: None)
+cl = [os.path.basename(g) for g in trainset.cloud_dirs()]
+check('這台的場次放一份到雲端（tracks 壓成 .gz）、別人的影片不放', n_new == 3 and n_tot == 3 and 'bbo_20261213_200000' not in cl
+      and os.path.exists(os.path.join(trainset.root(), 'bbo_20261212_200000', 'tracks_full.jsonl.gz')), str((n_new, n_upd, n_tot, cl)))
+check('來源沒變就不再寫', trainset.export(os.path.join(TMP, 'video', 'captures', 'bbo_20261212_200000')) is False)
+src = os.path.join(TMP, 'video', 'captures', 'bbo_20261212_200000', 'pitches.csv')
+os.utime(src, (time.time() + 60, time.time() + 60))
+check('來源改過（例如補了東西）就更新', trainset.export(os.path.dirname(src)) is True)
+loc = {os.path.basename(g): brm.load_game(g) for g in trainset.local_dirs()}
+shutil.rmtree(os.path.join(TMP, 'video'))                            # 換到筆電：這台沒有直播的資料夾
+gd = nightly.game_dirs()
+ok_same = all(len(brm.load_game(g)[0]) == len(loc[os.path.basename(g)][0]) and
+              len(brm.load_game(g)[1]) == len(loc[os.path.basename(g)][1]) for g in gd)
+check('別台電腦：用雲端的副本（球數、路線跟原本一樣）', len(gd) == 3 and ok_same and all(g.startswith(trainset.root()) for g in gd), str(gd))
+rec = nightly.retrain(holdout=1, log=lambda *a: None)
+check('別台電腦：學過的場次一樣 → 不重學（不會只用這台的少數場次重學）', rec.get('reason') == 'no new games' or rec.get('n_test', 0) > 0, str(rec))
+with open(os.path.join(paths.LEARNED, 'nightly_last.json'), 'w', encoding='utf-8') as f:
+    json.dump({'host': 'OTHER-PC', 'at': time.time() - 3600, 'when': '剛剛'}, f)
+check('別台 18 小時內跑過 → 不跑', nightly.ran_elsewhere() is not None)
+rp = os.path.join(paths.DB, 'learn_report.md')
+if os.path.exists(rp):
+    os.remove(rp)
+nightly.main(['--holdout', '1'])
+check('別台跑過時不寫報告', not os.path.exists(rp))
+check('超過 18 小時就照跑', nightly.ran_elsewhere(now=time.time() + 18 * 3600) is None)
+nightly.main(['--holdout', '1', '--force'])
+last = nightly.last_run()
+check('--force 照跑，跑完記下是哪台', os.path.exists(rp) and last.get('host') == nightly._host(), str(last))
+
 shutil.rmtree(TMP, ignore_errors=True)
 print('\n' + ('全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)))
 sys.exit(1 if fails else 0)

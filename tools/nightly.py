@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """每晚自我學習（v2.0.45，給 Antigravity 排程；不要跟打球同時跑）。
 
-    python tools/nightly.py [--holdout 2] [--dry-run]
+    python tools/nightly.py [--holdout 2] [--dry-run] [--force] [--export-only]
 
 1. 出手判斷重新學：所有有整條藍圈路線（tracks_full.jsonl）的場次——比賽當下 data\\captures\\bbo_*（2.0.43 以後）
    ＋自己的直播 data\\video\\captures\\bbo_*——重新做 kNN 資料。
@@ -10,34 +10,73 @@
    沒有新的場次就不重學。每次結果記在 learned\\model_history.json。
    只換學出來的資料，程式本身不改（AGENTS.md：程式不自己改自己的程式碼）。
 2. 學習報告：engine\\learn.py 的報告（結果、打到的機率、模擬器、你按鍵的時機、預測考試）寫到資料庫資料夾的 learn_report.md（兩台共用）。
+
+哪一台跑都可以（v2.0.49；使用者 12/11：之後排程要改到筆電）：
+- 重學用的場次＝這台的＋雲端 learned\\train\\ 的副本（engine/trainset.py；收集器收尾、讀完直播都會放一份，
+  這裡開始前也會把這台的全部放一份）→ 筆電跑也看得到桌機的比賽當下和直播。
+- 同一天只跑一台：learned\\nightly_last.json 記哪台、什麼時候跑的；別台 18 小時內跑過就不跑（--force 照跑）。
+- 先設 OPENBLAS_NUM_THREADS=1（12/11 桌機記憶體不夠失敗過一次；筆電記憶體更少）。
+- --export-only：只把這台的場次放雲端（排程搬到筆電前，在桌機跑一次）。
 """
-import argparse
-import datetime
-import glob
-import json
 import os
-import shutil
-import sys
+
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')    # 一定要在 import numpy 之前
+
+import argparse  # noqa: E402
+import datetime  # noqa: E402
+import json  # noqa: E402
+import shutil  # noqa: E402
+import sys  # noqa: E402
+import time  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'engine'))
 sys.path.insert(0, os.path.join(ROOT, 'tools', 'dev'))
 import paths  # noqa: E402
 import movement  # noqa: E402
+import trainset  # noqa: E402
 import build_release_model as brm  # noqa: E402
 
 MIN_GAIN = -0.005      # 新的猜對率至少不比現在的低 0.5 個百分點
+ONE_PER_HOURS = 18     # 別台電腦這麼久之內跑過就不跑（兩台都設了排程也只跑一次）
 
 
 def game_dirs():
-    out = []
-    for base in (paths.CAPTURES, os.path.join(paths.DATA, 'video', 'captures')):
-        for g in sorted(glob.glob(os.path.join(base, 'bbo_*'))):
-            if g.endswith('_2.0.18') or not os.path.isdir(g):
-                continue
-            if os.path.exists(os.path.join(g, 'tracks_full.jsonl')) and os.path.exists(os.path.join(g, 'pitches.csv')):
-                out.append(g)
-    return out
+    """重學用的場次：這台的＋雲端副本（trainset）"""
+    return trainset.dirs()
+
+
+def _host():
+    import store
+    return store.computer()
+
+
+def last_run():
+    p = os.path.join(paths.LEARNED, 'nightly_last.json')
+    try:
+        with open(p, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def ran_elsewhere(now=None):
+    """別台電腦 ONE_PER_HOURS 小時內跑過 → 那筆紀錄；不然 None"""
+    rec = last_run()
+    now = time.time() if now is None else now
+    if rec and rec.get('host') != _host() and now - float(rec.get('at') or 0) < ONE_PER_HOURS * 3600:
+        return rec
+    return None
+
+
+def mark_run():
+    p = os.path.join(paths.LEARNED, 'nightly_last.json')
+    os.makedirs(paths.LEARNED, exist_ok=True)
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'host': _host(), 'at': time.time(), 'when': datetime.datetime.now().isoformat(timespec='seconds'),
+                   'version': paths.version()}, f, ensure_ascii=False)
+    os.replace(tmp, p)
 
 
 def _stamp(g):
@@ -100,7 +139,18 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description='每晚自我學習：出手判斷重新學（考過比較準才換）＋學習報告')
     ap.add_argument('--holdout', type=int, default=2, help='拿最新的幾個場次當考題（預設 2）')
     ap.add_argument('--dry-run', action='store_true', help='只考試、不換、不寫報告')
+    ap.add_argument('--force', action='store_true', help=f'別台電腦 {ONE_PER_HOURS} 小時內跑過也照跑')
+    ap.add_argument('--export-only', action='store_true', help='只把這台的場次放到雲端 learned\\train（給別台重學用）')
     a = ap.parse_args(argv)
+    if a.export_only:
+        trainset.export_all()
+        return 0
+    other = None if (a.force or a.dry_run) else ran_elsewhere()
+    if other:
+        print(f"[每晚] {other.get('host')} 在 {other.get('when')} 已經跑過（{ONE_PER_HOURS} 小時內），這台不跑；要照跑加 --force")
+        return 0
+    if not a.dry_run:
+        trainset.export_all()
     rec = retrain(a.holdout, a.dry_run)
     line = ''
     if rec and rec.get('n_test'):
@@ -115,11 +165,13 @@ def main(argv=None):
     print(text)
     if not a.dry_run:
         out = os.path.join(paths.DB, 'learn_report.md')
+        os.makedirs(paths.DB, exist_ok=True)
         tmp = out + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
             f.write(f"（{datetime.datetime.now():%Y-%m-%d %H:%M} tools/nightly.py）\n\n" + text)
         os.replace(tmp, out)
         print(f'[每晚] 報告寫到 {out}')
+        mark_run()
     return 0
 
 

@@ -155,6 +155,12 @@ def main(argv=None):
             import store
             ids = store.import_game(g)
             print(f'  放進資料庫：{len(ids)} 場')
+            try:      # 每晚重學用的資料也放一份到雲端（v2.0.49：排程在別台電腦也看得到）
+                import trainset
+                if trainset.export(g):
+                    print('  每晚重學用的資料放雲端了')
+            except Exception as e:
+                print(f'  每晚重學用的資料沒放成：{e}')
     return 0
 
 

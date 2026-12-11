@@ -66,12 +66,17 @@ def rings_in(frame, stride=1):
 
 
 def load_full(game_dir):
-    """場次資料夾的 tracks_full.jsonl → {idx: 那一行}"""
+    """場次資料夾的 tracks_full.jsonl（雲端的訓練副本是 tracks_full.jsonl.gz，v2.0.49）→ {idx: 那一行}"""
     p = os.path.join(game_dir, 'tracks_full.jsonl')
     out = {}
     if not os.path.exists(p):
-        return out
-    with open(p, encoding='utf-8') as f:
+        if not os.path.exists(p + '.gz'):
+            return out
+        import gzip
+        opener = lambda: gzip.open(p + '.gz', 'rt', encoding='utf-8')  # noqa: E731
+    else:
+        opener = lambda: open(p, encoding='utf-8')  # noqa: E731
+    with opener() as f:
         for line in f:
             try:
                 d = json.loads(line)

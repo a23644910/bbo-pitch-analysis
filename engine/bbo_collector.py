@@ -971,6 +971,12 @@ def run(args, source, hotkeys=None):
                     w.writerows(tracker.rows)
             except OSError as e:
                 print(f"[紀錄] pitches.csv 補寫失敗：{e}")
+        try:      # 每晚重學用的資料放一份到雲端 learned\train（v2.0.49：排程換到別台電腦也看得到這場）
+            import trainset
+            if trainset.export(out_dir):
+                print("[紀錄] 每晚重學用的資料放雲端了（learned\\train）")
+        except Exception as e:
+            print(f"[紀錄] 每晚重學用的資料沒放成：{e}")
         try:
             cpus = cpu_players(db.folder)
             added = 0
