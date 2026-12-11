@@ -211,5 +211,20 @@ n, t1, t2, base = res['exam']
 assert n == 40 and t1 >= 36 and t2 == 40, res['exam']                 # 直球／曲球從路線分得出來
 assert sum(res['guess'].values()) == 6 and res['guess']['直球'] == 6, res['guess']
 assert any('停住（可靠） 6' in x for x in out), out
-shutil.rmtree(TMP, ignore_errors=True)
 print('被打出去的球：落點可不可靠、好球帶內 %、路線猜球種測試通過')
+
+# 6. 一次比賽紀錄的自我檢查（tools/dev/session_check.py，只讀）：跑得完、球種表認得幾格、你投球的按鍵／集氣條
+import session_check as SC  # noqa: E402
+with open(os.path.join(cg, 'pitches.csv'), encoding='utf-8-sig') as f:
+    srows = list(csv.DictReader(f))
+srows[0].update(pit_menu='直球:上|?:最上', pitcher_side='me', key_pitch='w', key_hold='0.8', pit_charge='0.9')
+with open(os.path.join(cg, 'pitches.csv'), 'w', newline='', encoding='utf-8-sig') as f:
+    w = csv.DictWriter(f, fieldnames=list(srows[0]))
+    w.writeheader()
+    w.writerows(srows)
+sout = []
+info = SC.check(cg, log=sout.append)
+SC.learned_lines(log=sout.append)
+assert info == {'rows': 50, 'cards': 1} and any('認得 1/2 格' in x for x in sout) and any('記到按鍵 1 球（W 1' in x and '集氣條 1 球' in x for x in sout), sout
+shutil.rmtree(TMP, ignore_errors=True)
+print('一次比賽紀錄的自我檢查測試通過')
