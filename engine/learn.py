@@ -462,6 +462,93 @@ def _charge_opp_lines(rs):
     return out
 
 
+LIGHT, FULL = 0.7, 0.9      # 點放（不到 7 成）、集滿（9 成以上）
+SAME_SPOT = 0.25            # 跟上一球差不到 0.25 個好球帶（約四分之三格）＝同點
+LIGHT_GAME_SHARE, LIGHT_GAME_MIN = 0.3, 10
+
+
+def _uv(r):
+    import report
+    z = report.zone_uv(r) if report.reliable_loc(r) else None
+    return None if z is None else (z[0], z[1])
+
+
+def _light_lines(rows, rs):
+    """點放看用途（使用者 12/11：點放不是為了讓人揮空）：
+    ① 搶好球：猜對方的框不在那裡，點放塞好球帶、對方不揮 → 好球帶內的點放有幾 % 是看著進的好球（跟集滿的比）；
+    ② 同點：猜對方在抓你的配球，投一顆跟上一球同一點、比較壞的點放 → 對方心急揮、揮空 → 同點的點放對手揮幾 %、揮空幾 %；
+    ③ 放棄比賽／講好隨便打的場次會故意點放 → 列出點放特別多的場次，使用者說是的話標成不算（store.py exclude）"""
+    import batbox
+    import report
+    import tabcards
+    mine = {id(r) for r in rs}
+    zone = {'light': Counter(), 'full': Counter()}
+    same = {'light': Counter(), 'full': Counter()}
+
+    def kind(r):
+        c = _f(r.get('pit_charge'))
+        return 'light' if c < LIGHT else 'full' if c >= FULL else None
+
+    def sw(r):
+        return '1' if r.get('result') == 'CONTACT' else batbox.swing_of(r)
+
+    for r in rs:
+        k = kind(r)
+        if k is None or r.get('result') not in ('STRIKE', 'BALL', 'CONTACT'):
+            continue
+        if report.outside(r) is False:
+            z = zone[k]
+            z['n'] += 1
+            s_ = sw(r)
+            if r.get('result') == 'STRIKE' and s_ == '0':
+                z['look'] += 1
+            elif r.get('result') == 'CONTACT':
+                z['con'] += 1
+    for pa in tabcards.pa_groups(rows):
+        for a, b in zip(pa, pa[1:]):
+            if id(b) not in mine:
+                continue
+            k = kind(b)
+            ua, ub = _uv(a), _uv(b)
+            if k is None or ua is None or ub is None or max(abs(ua[0] - ub[0]), abs(ua[1] - ub[1])) > SAME_SPOT:
+                continue
+            c = same[k]
+            c['n'] += 1
+            s_ = sw(b)
+            if s_ == '1':
+                c['sw'] += 1
+                c['miss'] += b.get('result') == 'STRIKE'
+            if report.outside(b):
+                c['out'] += 1
+    out = []
+    zt = []
+    for k, nm in (('light', '點放'), ('full', '集 9 成以上')):
+        z = zone[k]
+        if z['n'] >= 5:
+            zt.append(f"{nm} {z['n']} 球 看著進的好球 {100 * z['look'] / z['n']:.0f}%、被打出去 {100 * z['con'] / z['n']:.0f}%")
+    if zt:
+        out.append('搶好球（好球帶內的球）：' + '｜'.join(zt))
+    st_ = []
+    for k, nm in (('light', '點放'), ('full', '集 9 成以上')):
+        c = same[k]
+        if c['n'] >= 5:
+            t = f"{nm} {c['n']} 球（好球帶外 {100 * c['out'] / c['n']:.0f}%）對手揮 {100 * c['sw'] / c['n']:.0f}%"
+            if c['sw']:
+                t += f"、揮了揮空 {100 * c['miss'] / c['sw']:.0f}%"
+            st_.append(t)
+    if st_:
+        out.append('同點（跟上一球差不到四分之三格）：' + '｜'.join(st_))
+    per = defaultdict(Counter)
+    for r in rs:
+        per[r.get('game') or ''][kind(r) == 'light'] += 1
+    many = [(g, c[True], c[True] + c[False]) for g, c in per.items()
+            if c[True] >= LIGHT_GAME_MIN and c[True] / (c[True] + c[False]) >= LIGHT_GAME_SHARE]
+    if many:
+        out.append('點放特別多的場次（放棄比賽或講好隨便打的話，跟 Claude 說，可以標成不算）：'
+                   + '、'.join(f'{g} {a}/{n} 球' for g, a, n in sorted(many)))
+    return out
+
+
 def charge_lines(rows):
     """你們這隊投球（2.0.46 起；直播用 tools/dev/add_charge.py 補）：畫面上的集氣條集到幾成 →
     同一張卡同一個球種裡比自己：球速、最後轉多少；對手揮了幾 %、揮了揮空幾 %、打出去上壘幾 %（outcome 要先標好）"""
@@ -485,6 +572,7 @@ def charge_lines(rows):
         if t:
             out.append('  ' + t)
         out += ['  ' + x for x in _charge_opp_lines(rs)]
+        out += ['  ' + x for x in _light_lines(rows, rs)]
     return out
 
 

@@ -136,6 +136,21 @@ nums = re.findall(r'對手揮 (\d+)%、揮了揮空 (\d+)%', adj[0]) if adj else
 check('報告：照球數調過（兩好球時本來就常揮空，不算成集氣的）', alls and '9 成以上 60 球 對手揮 63%、揮了揮空 53%' in alls[0]
       and '不到 7 成 60 球 對手揮 52%、揮了揮空 42%' in alls[0] and len(nums) == 2 and nums[0] == nums[1]
       and any(x.strip().startswith('兩好球前：') for x in cl3) and any(x.strip().startswith('兩好球：') for x in cl3), str(cl3))
+# 點放看用途（使用者 12/11）：① 搶好球（好球帶內、對方不揮）② 同點（跟上一球同一點、比較壞，對方心急揮空）③ 點放特別多的場次
+def pt(u, v, ch, res, sw, b, s, inn):
+    return {'pitcher_side': 'me', 'pit_charge': str(ch), 'pitch': 'X', 'source': 'video_own', 'game': 'g1', 'inning': str(inn),
+            'half': 'top', 'balls': str(b), 'strikes': str(s), 'result': res, 'swing': sw, 'zone_hand': 'R', 'zone_u': '0.5',
+            'loc_source': 'mark', 'loc_x': str(867 + u * 166.7), 'loc_y': str(749 + v * 160)}
+lr = []
+for i in range(6):
+    lr += [pt(0.8, 0.2, 0.95, 'STRIKE', '0', 0, 0, i), pt(1.04, 0.2, 0.4, 'STRIKE', '1', 0, 1, i)]   # 集滿塞右上 → 同一點偏外的點放、揮空
+for i in range(6):
+    lr += [pt(0.5, 0.5, 0.5, 'STRIKE', '0', 0, 0, 10 + i)]                                           # 點放塞好球帶、看著進
+ll = learn._light_lines(lr, lr)
+check('點放看用途：搶好球看著進、同點揮空、點放多的場次列出來',
+      any('搶好球' in x and '點放 6 球 看著進的好球 100%' in x and '集 9 成以上 6 球 看著進的好球 100%' in x for x in ll)
+      and any('同點' in x and '點放 6 球（好球帶外 100%）對手揮 100%、揮了揮空 100%' in x for x in ll)
+      and any('點放特別多的場次' in x and 'g1 12/18 球' in x for x in ll), str(ll))
 shutil.rmtree(TMP, ignore_errors=True)
 print('\n' + ('全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)))
 sys.exit(1 if fails else 0)
