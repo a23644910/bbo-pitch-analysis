@@ -34,7 +34,7 @@ LATE = 0.25          # 最後幾秒的變化
 JUMP = 140           # 往回追同一個圈：相鄰兩格最多跳幾像素
 STOP = 3             # 離落點幾像素內算停住了
 MIN_PTS = 6
-FIELDS = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis', 'rel_p', 'rel_left', 'rel_votes')
+FIELDS = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis', 'mv_ta', 'rel_p', 'rel_left', 'rel_votes')
 BREAK_FROM = 0.35    # 轉彎：到達前 0.35→0.25 秒的方向直直走到到達那一刻，跟最後落點差多少（mv_bu、mv_bv）
 BIG = 2 / 3          # 轉 2 格以上（好球帶單位 0.67）算「位移大」
 REL_DT = 0.2         # 藍圈第一次看到後幾秒判斷
@@ -154,7 +154,8 @@ def late(row, d, dl=LATE):
     q = pos(mv, ta - dl)
     if q is None:
         return {}
-    out = {'mv_du': f'{(fin[0] - q[0]) / ZW:.2f}', 'mv_dv': f'{(fin[1] - q[1]) / ZH:.2f}', 'mv_vis': f'{ta - mv[0][0]:.2f}'}
+    out = {'mv_du': f'{(fin[0] - q[0]) / ZW:.2f}', 'mv_dv': f'{(fin[1] - q[1]) / ZH:.2f}', 'mv_vis': f'{ta - mv[0][0]:.2f}',
+           'mv_ta': f'{ta:.3f}'}     # 到達落點的時間（距 ◎ 出現幾秒；你按鍵的時機跟它比）
     a = pos(mv, ta - BREAK_FROM)
     if a is not None:
         k = dl / (BREAK_FROM - dl)
@@ -222,10 +223,23 @@ class ReleaseModel:
 _MODEL = None
 
 
+def learned_model_path():
+    """每晚重新學過、考試比較準才換上的（tools/nightly.py，放在 learned 資料夾，更新程式不會蓋掉）；沒有就用內建的"""
+    try:
+        import paths
+        p = os.path.join(paths.LEARNED, 'release_model.npz')
+        if os.path.exists(p):
+            return p
+    except Exception:
+        pass
+    return MODEL
+
+
 def model():
     global _MODEL
     if _MODEL is None:
-        _MODEL = ReleaseModel() if os.path.exists(MODEL) else False
+        p = learned_model_path()
+        _MODEL = ReleaseModel(p) if os.path.exists(p) else False
     return _MODEL or None
 
 
@@ -539,7 +553,9 @@ def main(argv=None):
             w = [_brk(r) for r in by.get((p, t), ())]
             if len(w) >= 5:
                 du, dv = st.median(x[0] for x in w), st.median(x[1] for x in w)
-                parts.append(f"{name} 往{direction(du, dv) or '各方向'} {st.median(math.hypot(*x) * 3 for x in w):.1f} 格（{len(w)}）")
+                mg, d = st.median(math.hypot(*x) * 3 for x in w), direction(du, dv)
+                t = '幾乎不轉' if mg < 0.5 else (f'往{d}轉 {mg:.1f} 格' if d else f'轉 {mg:.1f} 格（方向不固定）')
+                parts.append(f"{name} {t}（{len(w)}）")
         print(f"  {p}：{'｜'.join(parts)}")
     print('\n每張卡')
     for k, p, n, t in tab[:60]:

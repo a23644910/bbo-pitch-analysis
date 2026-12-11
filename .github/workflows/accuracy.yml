@@ -43,3 +43,5 @@ jobs:
         run: python tests/test_tabcards.py
       - name: 藍圈整條路線（量球移動的幅度）
         run: python tests/test_tracks.py
+      - name: 自我學習（結果、按鍵、打到的機率、模擬器、每晚重學）
+        run: python tests/test_learn.py

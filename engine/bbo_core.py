@@ -439,8 +439,13 @@ class MarkDetector:
 # ---------------------------------------------------------------
 # 熱鍵
 # ---------------------------------------------------------------
+GAME_KEYS = set('wasdzc')     # 遊戲用的鍵：打擊 A／S／D 三種揮棒、投球 W／A／S／D／Z／C 選球種（v2.0.45 只記這幾個＋方向鍵）
+
+
 class Hotkeys:
     def __init__(self, tab_delay=0.35, tab_gap=3.0):
+        import collections
+        self.game_keys = collections.deque(maxlen=400)   # (時間, 鍵)：遊戲在前面時按的遊戲鍵（記你什麼時候按、按哪一種揮；只記這幾個鍵）
         self.tab_at = None
         self.manual = False
         self.stop = False
@@ -467,6 +472,14 @@ class Hotkeys:
     def _on_press(self, key):
         kb = self._kb
         now = time.time()
+        try:
+            ch = getattr(key, 'char', None)
+            name = ch.lower() if ch and ch.lower() in GAME_KEYS else \
+                {kb.Key.up: 'up', kb.Key.down: 'down', kb.Key.left: 'left', kb.Key.right: 'right'}.get(key)
+            if name and (self.source is None or self.source.is_foreground()):
+                self.game_keys.append((now, name))
+        except Exception:
+            pass
         if self._is_alt(key):
             self.alt_down = True
         elif key == kb.Key.tab:

@@ -86,8 +86,26 @@ def build(groups, out_path, seed=1):
     X = np.array([s[0] for s in allx], np.float32)
     out = np.array([s[1] for s in allx], np.int8)
     pitch = np.array([idx.get(s[2], -1) for s in allx], np.int16)
-    np.savez_compressed(out_path, X=X, out=out, pitch=pitch, names=np.array(names))
+    np.savez_compressed(out_path, X=X, out=out, pitch=pitch, names=np.array(names),
+                        games=np.array([g for g, _, _ in groups]))      # 用哪些場次學的（每晚重學時，考試要用沒學過的場次）
     return sum(1 for s in allx if s[3] == 0), len(names)
+
+
+def evaluate(model, groups, seed=2):
+    """拿 groups（沒學過的場次）考 model：比賽當下那兩種取樣 → (球數, 好球帶內外猜對率, ≥80% 說壞球的準度)"""
+    rng = random.Random(seed)
+    n = ok = sure = sure_ok = 0
+    for _, rows, tracks in groups:
+        for f, o, _, mi in samples(rows, tracks, rng):
+            if mi == 0:
+                continue
+            pr, _ = model.predict(f)
+            n += 1
+            ok += (pr >= 0.5) == bool(o)
+            if pr >= movement.REL_SURE:
+                sure += 1
+                sure_ok += o
+    return n, (ok / n if n else 0.0), (sure_ok / sure if sure else 0.0)
 
 
 def cv(groups, seed=1):

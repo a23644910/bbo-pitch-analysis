@@ -1,0 +1,360 @@
+# -*- coding: utf-8 -*-
+"""自我學習（v2.0.45）：打擊模擬器第一版＋你按鍵的時機＋每晚的學習報告。
+
+1. 打到的機率（`ContactModel`）：你出手前看得到框、有揮的球 → 球離框中心多遠（左右、上下各除以半個框）、
+   最後轉多少、球速比這張卡這個球種平常快多少 → 打到（CONTACT）的機率（羅吉斯迴歸，numpy 自己算，照時間學、照時間考）。
+2. 模擬器（`simulate_box`）：對手這張卡（＋同選手的卡）在這個球數以前投過的球，每一球都假設「框放這一格、好球帶內的球都揮」，
+   用打到的機率模型算九格各能打到多少 → 最好的那一格。跟現在的建議框（最常來的那一格）比，照時間一球一球考
+   （只用之前的球；模型也只用之前的資料學）。這是模型估的，不是真的打出來的——要拿比賽當下的結果驗證才算數。
+3. 你按鍵的時機（`key_lines`）：收集器 2.0.45 起記你打擊時按的 A／S／D（哪一種揮、什麼時候按），
+   跟藍圈到達落點的時間比 → 每個球種、快慢你平均早／晚幾秒、打到幾 %。也拿來核對揮棒偵測（有按鍵＝有揮）。
+4. 每晚報告（`report`）：tools/nightly.py 叫它，寫進資料庫資料夾的 learn_report.md。
+
+    python engine/learn.py          # 印報告
+"""
+import math
+import os
+import statistics as st
+import sys
+from collections import Counter, defaultdict
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FEATS = ('|左右|', '|上下|', '框外多遠', '轉幾格', '比平常快')
+
+
+def _f(v):
+    try:
+        return float(v) if v not in ('', None) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _mag(r):
+    bu, bv = _f(r.get('mv_bu')), _f(r.get('mv_bv'))
+    return None if bu is None or bv is None else math.hypot(bu, bv) * 3
+
+
+def swing_rows(rows):
+    """你出手前看得到框、有揮的球（打出去一定是揮）→ [(row, 特徵, 打到 0/1)]"""
+    import batbox
+    import guess
+    spd = defaultdict(list)
+    for r in rows:
+        s = _f(r.get('speed'))
+        if s and s >= 100 and r.get('pitch'):
+            spd[r['pitch']].append(s)
+    med = {p: st.median(v) for p, v in spd.items() if len(v) >= 5}
+    out = []
+    for r in rows:
+        m = guess.mybox(r)
+        if not m or m[1] != 'pre' or r.get('pitcher_side') not in ('opp', ''):
+            continue
+        sw = batbox.swing_of(r)
+        if sw != '1':
+            continue
+        f = feat(r, m[0], med)
+        if f is None:
+            continue
+        out.append((r, f, 1 if r.get('result') == 'CONTACT' else 0))
+    return out
+
+
+def feat(r, box, speed_med=None, mag=None):
+    """球（落點）相對框 box（畫面上的框中心 u, v）→ 特徵；沒有落點回傳 None"""
+    import guess
+    p = guess._uv(r)
+    if p is None:
+        return None
+    w, h = _f(r.get('mybox_w')) or guess.BOX_W, _f(r.get('mybox_h')) or guess.BOX_H
+    du, dv = abs(p[0] - box[0]) / (w / 2), abs(p[1] - box[1]) / (h / 2)
+    mg = _mag(r) if mag is None else mag
+    s = _f(r.get('speed'))
+    fast = (s - speed_med.get(r.get('pitch'), s)) if (s and speed_med) else 0.0
+    return [min(du, 3.0), min(dv, 3.0), max(0.0, max(du, dv) - 1.0), mg if mg is not None else 0.0, fast]
+
+
+class ContactModel:
+    """羅吉斯迴歸（打到的機率）。特徵加平方項讓「離框中心越遠掉越快」學得到"""
+
+    def __init__(self, l2=1.0):
+        self.w = None
+        self.l2 = l2
+
+    @staticmethod
+    def _x(F):
+        F = np.asarray(F, float)
+        return np.hstack([np.ones((len(F), 1)), F, F[:, :2] ** 2])
+
+    def fit(self, F, y, iters=300):
+        X, y = self._x(F), np.asarray(y, float)
+        w = np.zeros(X.shape[1])
+        for _ in range(iters):        # 牛頓法（IRLS）
+            p = 1 / (1 + np.exp(-X @ w))
+            g = X.T @ (p - y) + self.l2 * np.r_[0, w[1:]]
+            H = (X * (p * (1 - p))[:, None]).T @ X + self.l2 * np.diag(np.r_[0, np.ones(len(w) - 1)])
+            step = np.linalg.solve(H, g)
+            w -= step
+            if np.abs(step).max() < 1e-6:
+                break
+        self.w = w
+        return self
+
+    def p(self, F):
+        return 1 / (1 + np.exp(-self._x(F) @ self.w))
+
+
+def contact_exam(rows, min_train=150):
+    """照時間：前面的球學、後面的球考（每 100 球重學一次）→ {'n', 'brier', 'base_brier', 'auc'}"""
+    data = swing_rows(rows)
+    if len(data) < min_train + 50:
+        return {'n': 0}
+    ps, ys = [], []
+    for i in range(min_train, len(data), 100):
+        tr, te = data[:i], data[i:i + 100]
+        m = ContactModel().fit([f for _, f, _ in tr], [y for _, _, y in tr])
+        ps += list(m.p([f for _, f, _ in te]))
+        ys += [y for _, _, y in te]
+    ps, ys = np.array(ps), np.array(ys)
+    base = np.mean([y for _, _, y in data[:min_train]])
+    pos, neg = ps[ys == 1], ps[ys == 0]
+    auc = float(np.mean([(a > b) + 0.5 * (a == b) for a in pos[:400] for b in neg[:400]])) if len(pos) and len(neg) else float('nan')
+    return {'n': len(ys), 'brier': float(np.mean((ps - ys) ** 2)), 'base_brier': float(np.mean((base - ys) ** 2)), 'auc': auc}
+
+
+def curve(model, mags=(0.5, 2.0, 3.5), dists=(0.3, 0.6, 0.9, 1.2, 1.6)):
+    """模型學到的：球離框中心多遠（取大的那邊）×轉幾格 → 打到的機率表"""
+    out = {}
+    for mg in mags:
+        out[mg] = [float(model.p([[d, 0.0, max(0.0, d - 1.0), mg, 0.0]])[0]) for d in dists]
+    return dists, out
+
+
+def cell_class(col, row):
+    """九格的種類：正中／中間那一行或列（邊）／四個角"""
+    return 'center' if (col, row) == (1, 1) else ('edge' if 1 in (col, row) else 'corner')
+
+
+def safe_rates(rows, k=5):
+    """打出去（界內）之後上壘的機率，照框放在哪一種格子（四個角／邊／正中）；兩隊都算、看下一球推的結果（outcome）。
+    使用者 12/10：框放正中打不好——打到不等於打得好，模擬器要乘這個"""
+    import guess
+    c = defaultdict(lambda: [0, 0])
+    for r in rows:
+        if r.get('result') != 'CONTACT' or r.get('outcome') not in ('safe', 'out'):
+            continue
+        m = guess.mybox(r)
+        if not m:
+            continue
+        col, row = guess.GRID.index(m[0][0]) if m[0][0] in guess.GRID else 1, guess.GRID.index(m[0][1]) if m[0][1] in guess.GRID else 1
+        cls = cell_class(col, row)
+        c[cls][0] += 1
+        c[cls][1] += r['outcome'] == 'safe'
+    tot = sum(v[0] for v in c.values())
+    base = sum(v[1] for v in c.values()) / tot if tot else 0.45
+    return {cls: (c[cls][1] + k * base) / (c[cls][0] + k) for cls in ('corner', 'edge', 'center')}, {k2: v[0] for k2, v in c.items()}
+
+
+def simulate_box(rows, family=None, min_hist=8):
+    """模擬器：照時間一球一球，用之前的資料學打到的機率、用這張卡（＋同選手的卡）在這個球數群以前的好球帶內的球，
+    算九格各能打到多少 → 最好的一格；跟現在的建議框、你實際放的格子比（都用模型估：這一球如果框在那、揮了，打到的機率）。
+    回傳 {'n', 'sim', 'prog', 'you', 'same_as_prog'}"""
+    import guess
+    import predict
+    import report
+    family = family or {}
+    sr, _ = safe_rates(rows)
+    val = lambda box: sr[cell_class(guess.GRID.index(min(guess.GRID, key=lambda g: abs(g - box[0]))),
+                                    guess.GRID.index(min(guess.GRID, key=lambda g: abs(g - box[1]))))]
+    sug = guess.Suggester()
+    hist = defaultdict(list)          # (卡, 球數群) → [(u, v)]（左打翻成右打）
+    data = []
+    model = None
+    seen = 0
+    res = Counter()
+    for r in rows:
+        k = predict._card(r)
+        g = predict.group(r.get('balls'), r.get('strikes'))
+        p = guess._uv(r)
+        hand = guess._hand(r)
+        m = guess.mybox(r)
+        mine = m and m[1] == 'pre' and r.get('pitcher_side') in ('opp', '')
+        if mine and p is not None and report.outside(r) is False and k and model is not None:
+            cards = [k] + list(family.get(k, ()))
+            past = [x for c in cards for x in hist.get((c, g), ())]
+            if len(past) >= min_hist:
+                fl = (lambda u: 1 - u) if hand == 'L' else (lambda u: u)
+                pts = [(fl(u), v) for u, v in past]
+                best, best_v = None, -1
+                vals = {}
+                for bu in guess.GRID:
+                    for bv in guess.GRID:
+                        F = [[abs(u - bu) / (guess.BOX_W / 2), abs(v - bv) / (guess.BOX_H / 2), 0, 0, 0] for u, v in pts]
+                        for f in F:
+                            f[2] = max(0.0, max(f[0], f[1]) - 1.0)
+                        vals[(bu, bv)] = float(np.mean(model.p(F))) * val((bu, bv))   # 打到 × 打到之後上壘
+                        if vals[(bu, bv)] > best_v:
+                            best, best_v = (bu, bv), vals[(bu, bv)]
+                s = sug.suggest(cards, r.get('balls'), r.get('strikes'), hand)
+                prog = (s['u'], s['v']) if s else None
+                sim_box = (fl(best[0]), best[1])
+                f_this = lambda box: feat(r, box, mag=0.0)
+                for name, box in (('sim', sim_box), ('prog', prog), ('you', m[0])):
+                    if box is not None:
+                        x = f_this(box)
+                        if x is not None:
+                            res[name] += float(model.p([x])[0]) * val(box)
+                res['pick_' + cell_class(guess.GRID.index(sim_box[0]), guess.GRID.index(sim_box[1]))] += 1
+                res['n'] += 1
+                res['same_as_prog'] += prog is not None and abs(prog[0] - sim_box[0]) < 1e-6 and abs(prog[1] - sim_box[1]) < 1e-6
+        # 學：這一球之後才加進去
+        if k and p is not None and report.outside(r) is False:
+            u = 1 - p[0] if hand == 'L' else p[0]
+            hist[(k, g)].append((u, p[1]))
+        sug.add(r)
+        if mine:
+            sw = None
+            try:
+                import batbox
+                sw = batbox.swing_of(r)
+            except Exception:
+                pass
+            if sw == '1':
+                x = feat(r, m[0])
+                if x is not None:
+                    data.append((x, 1 if r.get('result') == 'CONTACT' else 0))
+                    seen += 1
+                    if len(data) >= 150 and (model is None or seen >= 50):
+                        model = ContactModel().fit([d[0] for d in data], [d[1] for d in data])
+                        seen = 0
+    return res
+
+
+def key_lines(rows):
+    """你按的揮棒鍵（2.0.45 起）：每個球種、快慢早／晚幾秒、打到幾 %；揮棒偵測對不對（有按鍵＝有揮）"""
+    import batbox
+    ks = [r for r in rows if r.get('key_swing')]
+    if not ks:
+        return ['你按的鍵：還沒有紀錄（收集器 2.0.45 起，你打擊時按的 A／S／D 才會記）']
+    out = []
+    dts = [(r, _f(r.get('key_dt'))) for r in ks]
+    dts = [(r, d) for r, d in dts if d is not None]
+    if dts:
+        by = defaultdict(list)
+        for r, d in dts:
+            by[r.get('pitch') or '打出去的（沒有球種）'].append((d, r.get('result') == 'CONTACT'))
+        parts = []
+        for p, v in sorted(by.items(), key=lambda x: -len(x[1]))[:8]:
+            if len(v) >= 3:
+                md = st.median(x[0] for x in v)
+                parts.append(f"{p} {'早' if md < 0 else '晚'} {abs(md):.2f} 秒（{len(v)} 次）")
+        hit = [d for r, d in dts if r.get('result') == 'CONTACT']
+        miss = [d for r, d in dts if r.get('result') != 'CONTACT']
+        out.append(f"你按揮棒鍵的時機（跟藍圈到達落點比，中位數）：打到的 {st.median(hit):+.2f} 秒（{len(hit)} 次）、沒打到的 "
+                   f"{st.median(miss):+.2f} 秒（{len(miss)} 次）" if hit and miss else f"你按揮棒鍵的時機：{len(dts)} 次")
+        if parts:
+            out.append('每個球種：' + '、'.join(parts))
+    c = Counter(r['key_swing'] for r in ks)
+    out.append('揮哪一種：' + '、'.join(f'{k} {v} 次' for k, v in sorted(c.items())))
+    agree = Counter()
+    for r in rows:
+        if r.get('result') not in ('STRIKE', 'BALL') or r.get('mybox_col') in (None, ''):
+            continue
+        sw = batbox.swing_of(r)
+        if sw in ('1', '0') and 'key_n' in r:
+            agree[(sw, bool(r.get('key_swing')))] += 1
+    if agree:
+        ok = agree[('1', True)] + agree[('0', False)]
+        out.append(f"揮棒偵測 vs 你的按鍵：{ok}/{sum(agree.values())} 一樣（偵測說有揮、你沒按 {agree[('1', False)]}；"
+                   f"偵測說沒揮、你有按 {agree[('0', True)]}）")
+    return out
+
+
+def report(rows, family=None, model_line=''):
+    """每晚的學習報告（markdown 的每一行）"""
+    import outcome
+    import predict
+    rows = predict.sort_rows(rows)
+    by_game = defaultdict(list)
+    for r in rows:
+        by_game[r.get('game')].append(r)
+    for rs in by_game.values():
+        rs.sort(key=lambda r: int(_f(r.get('idx')) or 0))
+        outcome.label(rs)
+    lines = ['# BBO 每晚學習報告', '']
+    lines.append(f"資料：{len(by_game)} 場、{len(rows)} 球；有整條藍圈路線 {sum(1 for r in rows if r.get('mv_bu'))} 球；"
+                 f"有你的按鍵 {sum(1 for r in rows if r.get('key_swing'))} 球")
+    if model_line:
+        lines.append(model_line)
+    lines.append('')
+    lines.append('## 1. 結果（從下一球推的）')
+    import guess
+    mine = lambda r: (guess.mybox(r) or (None, ''))[1] in ('pre', 'contact') and r.get('pitcher_side') in ('opp', '')
+    lines.append('- 你打擊：' + (outcome.summary(rows, mine) or '還沒有'))
+    lines.append('- 全部：' + (outcome.summary(rows) or '還沒有'))
+    lines.append('')
+    lines.append('## 2. 打到的機率（模擬器用的模型）')
+    ex = contact_exam(rows)
+    if ex.get('n'):
+        lines.append(f"- 照時間考 {ex['n']} 次揮棒：模型的誤差（Brier）{ex['brier']:.3f}，只用平均打到率 {ex['base_brier']:.3f}"
+                     f"（越小越準）；分得出打到／沒打到的程度 AUC {ex['auc']:.2f}（0.5＝亂猜）")
+        data = swing_rows(rows)
+        m = ContactModel().fit([f for _, f, _ in data], [y for _, _, y in data])
+        dists, tab = curve(m)
+        lines.append('- 學到的：球離框中心（取左右、上下大的那邊，框邊＝1）' + '／'.join(f'{d}' for d in dists) + ' → 打到的機率')
+        for mg, v in tab.items():
+            lines.append(f"  - 最後轉 {mg} 格：" + '／'.join(f'{100 * x:.0f}%' for x in v))
+    else:
+        lines.append('- 你出手前看得到框、有揮的球還不夠（要 200 次以上）')
+    lines.append('')
+    lines.append('## 3. 模擬器：框放哪一格（好球帶內的球；模型估的「揮一次會上壘」機率＝打到 × 打到後上壘）')
+    sr, cnt = safe_rates(rows)
+    lines.append('- 打到之後上壘（框放在）：' + '、'.join(f"{name} {100 * sr[k]:.0f}%（{cnt.get(k, 0)} 球）" for k, name in
+                                               (('corner', '四個角'), ('edge', '中間那一行／列'), ('center', '正中'))))
+    sim = simulate_box(rows, family)
+    if sim.get('n'):
+        n = sim['n']
+        lines.append(f"- 照時間考 {n} 球（你打擊、好球帶內、這張卡這個球數以前 ≥8 球）：模擬器挑的格子 {100 * sim['sim'] / n:.0f}%、"
+                     f"現在的建議框 {100 * sim['prog'] / n:.0f}%、你實際放的 {100 * sim['you'] / n:.0f}%；"
+                     f"跟現在的建議框同一格 {100 * sim['same_as_prog'] / n:.0f}%；模擬器挑四個角 {sim['pick_corner']}、"
+                     f"邊 {sim['pick_edge']}、正中 {sim['pick_center']} 次")
+        lines.append('- 注意：這是模型估的，不是真的打出來的；要在比賽當下換上去、看實際打到幾 % 才算數')
+    else:
+        lines.append('- 資料還不夠')
+    lines.append('')
+    lines.append('## 4. 你按鍵的時機')
+    lines += ['- ' + x for x in key_lines(rows)]
+    lines.append('')
+    lines.append('## 5. 預測考試（每一球只用之前的資料）')
+    try:
+        exm = predict.exam(rows, family=family)
+        lines.append('- 全部紀錄：' + predict.summary(exm))
+    except Exception as e:
+        lines.append(f'- 沒算成：{e}')
+    try:
+        import movement
+        lines.append('- 出手判斷（只記錄）：' + (movement.exam_line(movement.exam(rows)) or '還沒有'))
+        lines += ['- ' + x for x in movement.swing_lines(rows)]
+    except Exception as e:
+        lines.append(f'- 出手判斷沒算成：{e}')
+    return lines
+
+
+def main(argv=None):
+    import store
+    rows = store.load()
+    try:
+        import cardfamily
+        import paths
+        family = cardfamily.load(paths.DB)
+    except Exception:
+        family = {}
+    print('\n'.join(report(rows, family)))
+    return 0
+
+
+if __name__ == '__main__':
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
+    sys.exit(main())

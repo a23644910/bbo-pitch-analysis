@@ -1,0 +1,166 @@
+# -*- coding: utf-8 -*-
+"""自我學習（v2.0.45）：每一球的結果、你按的鍵、打到的機率模型、模擬器、每晚重學（考過才換）。
+  python tests/test_learn.py
+"""
+import csv
+import json
+import os
+import random
+import shutil
+import sys
+import tempfile
+
+TMP = tempfile.mkdtemp(prefix='bbo_learn_')
+os.environ['BBO_DATA'] = TMP
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'engine'))
+sys.path.insert(0, os.path.join(ROOT, 'tools'))
+sys.path.insert(0, os.path.join(ROOT, 'tools', 'dev'))
+import outcome  # noqa: E402
+import learn  # noqa: E402
+import movement  # noqa: E402
+
+fails = []
+
+
+def check(name, ok, info=''):
+    print(('  OK  ' if ok else '  NG  ') + name + (f'（{info}）' if info and not ok else ''))
+    if not ok:
+        fails.append(name)
+
+
+# ---- 1. 結果：看下一球推
+def P(idx, res, b, s, o, inn='3', half='上', sa=0, sh=0, bat='U1', game='g1'):
+    return {'game': game, 'idx': idx, 'result': res, 'balls': b, 'strikes': s, 'outs': o, 'inning': inn, 'half': half,
+            'score_away': sa, 'score_home': sh, 'batter_player': bat}
+
+
+rows = [P(1, 'CONTACT', 0, 1, 0), P(2, 'CONTACT', 0, 2, 0),            # 界外（好球 +1）→ 打出去：下一球新打席、出局數 +1 → out
+        P(3, 'STRIKE', 0, 0, 1, bat='U2'), P(4, 'CONTACT', 0, 1, 1, bat='U2'),   # 好球 → strike；打出去 → 下一球新打席、出局一樣 → safe
+        P(5, 'STRIKE', 1, 2, 1, bat='U3', sa=0), P(6, 'BALL', 3, 0, 2, bat='U4'),   # 三振 → 出局 +1；四壞 → 新打席
+        P(7, 'CONTACT', 0, 0, 2, bat='U5', sa=1), P(8, 'BALL', 0, 0, 0, inn='3', half='下', sa=2)]   # 換半局 → out（比分 +1 → runs 1）
+n = outcome.label(rows)
+got = [r['outcome'] for r in rows]
+check('結果：界外／出局／好球／上壘／三振／四壞／換半局', got == ['foul', 'out', 'strike', 'safe', 'strikeout', 'walk', 'out', ''], str(got))
+check('得分：比分變了寫 runs', rows[6]['runs'] == 1 and rows[0]['runs'] == 0, str([r['runs'] for r in rows]))
+gap = [P(1, 'CONTACT', 0, 1, 0), P(3, 'BALL', 0, 0, 1)]
+outcome.label(gap)
+check('中間少了球不亂推', gap[0]['outcome'] == '', str(gap))
+check('摘要', outcome.summary(rows).startswith('打出去 4 球：界外 1、出局 2、上壘 1'), outcome.summary(rows))
+
+# ---- 2. 你按的鍵 → 這一球哪一種揮、早晚（收集器 PitchTracker）
+import numpy as np  # noqa: E402
+import bbo_collector as bcol  # noqa: E402
+
+
+class _NoWriter:
+    def put(self, *a, **k):
+        pass
+
+
+class _Keys:
+    def __init__(self, presses):
+        self.game_keys = list(presses)
+
+
+def _card(z, ui_scale=1.0, lossy=False, allow_new=True):
+    return {'result': 'STRIKE', 'header_score': 0.9, 'pitch': '測試球', 'name_score': 0.95, 'speed': 150.0,
+            'header_xy': (0, 0), 'mark_xy': (1000 - 580, 860 - 520), 'mark_found': True, 'card_box': (0, 0, 20, 20)}
+
+
+orig = bcol.read_card
+bcol.read_card = _card
+tk = bcol.PitchTracker(os.path.join(TMP, 'keys'), _NoWriter(), None, save_images=False)
+tk.keys = _Keys([(9.0, 'a'), (10.30, 'w'), (10.42, 's'), (10.5, 'd'), (13.0, 'a')])   # 9.0、13.0 太早／太晚不算；w 不是揮棒
+blank = np.zeros((1080, 1920, 3), np.uint8)
+ring = lambda t: [[round(940 + 60 * min(1, (t + 0.3) / 0.6), 1), round(520 + 340 * min(1, (t + 0.3) / 0.6), 1), 40.0]]
+tk.start(10.0, {'visible': True, 'batting': 'away', 'me_row': 'away'}, None, False)
+for k in range(30):
+    t = k / 30
+    tk.update(10.0 + t, blank, {'zone': (580, 520, 1320, 1080)}, tuple(ring(t)[0]), trk=ring(t))
+tk.close()
+bcol.read_card = orig
+r = tk.rows[-1]
+check('你按的鍵：第一個 A／S／D、什麼時候按、跟到達比早晚',
+      r.get('key_swing') == 'S' and abs(float(r['key_t']) - 0.42) < 1e-6 and r.get('key_n') == 2
+      and abs(float(r['key_dt']) - (0.42 - float(r['mv_ta']))) < 1e-3, str({k: r.get(k) for k in bcol.KEY_FIELDS + ('mv_ta',)}))
+
+# ---- 3. 打到的機率模型、模擬器、按鍵報告
+rng = random.Random(1)
+
+
+def swing(i, d, mag, hit=None):
+    """你打擊、框在左上、球離框中心 d（半框）、最後轉 mag 格"""
+    u = 0.25 + d * 0.46 * rng.choice((-1, 1))
+    p_hit = max(0.05, 0.9 - 0.45 * d - 0.1 * mag)
+    hit = rng.random() < p_hit if hit is None else hit
+    return {'game': 'g2', 'idx': i, 'pitcher_side': 'opp', 'mybox_col': 0, 'mybox_row': 0, 'zone_hand': 'R',
+            'loc_x': str(867 + u * 166.7), 'loc_y': str(749 + 0.25 * 160), 'loc_source': 'mark', 'zone_u': '0.5', 'zone_v': '0.5',
+            'result': 'CONTACT' if hit else 'STRIKE', 'swing': '1', 'source': 'video_own',
+            'mv_bu': '0', 'mv_bv': str(mag / 3), 'speed': '150', 'pitch': '測試球', 'card': 'P1', 'balls': 0, 'strikes': 0}
+
+
+data = [swing(i, rng.uniform(0, 1.8), rng.choice((0.3, 3.5))) for i in range(600)]
+ex = learn.contact_exam(data)
+check('打到的機率：照時間考，比只用平均準', ex['n'] > 300 and ex['brier'] < ex['base_brier'] and ex['auc'] > 0.7, str(ex))
+m = learn.ContactModel().fit([f for _, f, _ in learn.swing_rows(data)], [y for _, _, y in learn.swing_rows(data)])
+d, tab = learn.curve(m)
+check('學到的：離框越遠、轉越多越打不到', tab[0.5][0] > tab[0.5][-1] and tab[0.5][0] > tab[3.5][0], str(tab))
+check('框放哪一種格子：四個角／邊／正中', learn.cell_class(0, 0) == 'corner' and learn.cell_class(1, 0) == 'edge' and learn.cell_class(1, 1) == 'center')
+kr = [dict(data[0], key_swing='A', key_dt='-0.05', key_n=1), dict(data[1], key_swing='S', key_dt='0.02', key_n=1)]
+kl = learn.key_lines(kr + [dict(data[2], key_n=0, result='STRIKE', swing='0')])
+check('按鍵報告：揮哪一種、早晚', any('揮哪一種：A 1 次、S 1 次' == x for x in kl), str(kl))
+rep = learn.report(data)
+check('學習報告有五段', sum(1 for x in rep if x.startswith('## ')) == 5, str([x for x in rep if x.startswith('## ')]))
+
+# ---- 4. 每晚重學：新的場次當考題，比較準才換上；沒有新的場次不重學
+import nightly  # noqa: E402
+import build_release_model as brm  # noqa: E402
+import paths  # noqa: E402
+
+
+def fake_game(name, n, seed):
+    g = os.path.join(TMP, 'video', 'captures', name)
+    os.makedirs(g, exist_ok=True)
+    rr = random.Random(seed)
+    with open(os.path.join(g, 'pitches.csv'), 'w', newline='', encoding='utf-8-sig') as f, \
+            open(os.path.join(g, 'tracks_full.jsonl'), 'w', encoding='utf-8') as ft:
+        w = csv.DictWriter(f, fieldnames=['idx', 'result', 'loc_x', 'loc_y', 'zone_hand', 'loc_source', 'zone_u', 'zone_v', 'pitch'])
+        w.writeheader()
+        for i in range(1, n + 1):
+            out = rr.random() < 0.5
+            fx = 950 + (rr.choice((-1, 1)) * rr.uniform(100, 160) if out else rr.uniform(-60, 60))
+            fy = 830 + rr.uniform(-60, 60)
+            sx, sy = 950 + (fx - 950) * 0.3, 560               # 一開始的方向就看得出來（假的）
+            pts = []
+            for k in range(-30, 40):
+                t = k / 60
+                a = min(1.0, max(0.0, (t + 0.5) / 0.8))
+                pts.append([round(t, 3), [[sx + (fx - sx) * a, sy + (fy - sy) * a, 40.0]]])
+            ft.write(json.dumps({'idx': i, 't0': 0, 'fps': 60, 'pts': pts}) + '\n')
+            w.writerow({'idx': i, 'result': 'BALL' if out else 'STRIKE', 'loc_x': fx, 'loc_y': fy, 'zone_hand': 'R',
+                        'loc_source': 'mark', 'zone_u': '0.5', 'zone_v': '0.5', 'pitch': '測試球'})
+    return g
+
+
+old = [fake_game('bbo_20261201_200000', 60, 1), fake_game('bbo_20261202_200000', 60, 2)]
+os.makedirs(paths.LEARNED, exist_ok=True)
+brm.build([(os.path.basename(g),) + brm.load_game(g) for g in old], os.path.join(paths.LEARNED, 'release_model.npz'))
+movement._MODEL = None
+rec = nightly.retrain(holdout=1, log=lambda *a: None)
+check('沒有新的場次 → 不重學', rec == {'promoted': False, 'reason': 'no new games'}, str(rec))
+fake_game('bbo_20261212_200000', 60, 3)
+rec = nightly.retrain(holdout=1, log=lambda *a: None)
+hist = json.load(open(os.path.join(paths.LEARNED, 'model_history.json'), encoding='utf-8'))
+check('新的場次當考題、比較準（或一樣）才換上、記在 history',
+      rec['test'] == ['bbo_20261212_200000'] and rec['n_test'] > 0 and rec['promoted'] == (rec['acc_new'] - rec['acc_current'] >= nightly.MIN_GAIN)
+      and hist[-1] == rec, str(rec))
+if rec['promoted']:
+    import numpy as np  # noqa: F811
+    z = np.load(os.path.join(paths.LEARNED, 'release_model.npz'))
+    check('換上的是用全部場次學的、舊的留一份', len(z['games']) == 3 and os.path.exists(os.path.join(paths.LEARNED, 'release_model.prev.npz')))
+check('出手判斷優先用 learned 裡的', movement.learned_model_path() == os.path.join(paths.LEARNED, 'release_model.npz'))
+
+shutil.rmtree(TMP, ignore_errors=True)
+print('\n' + ('全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)))
+sys.exit(1 if fails else 0)

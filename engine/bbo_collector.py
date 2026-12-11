@@ -49,6 +49,7 @@ from sbnames import NameTracker
 from stance import batter_hand
 import batbox
 import movement
+import outcome
 import tabcards
 from dbreport import make_db_report
 
@@ -68,6 +69,8 @@ BOX_FROM, BOX_TO, BOX_STEP = 0.2, 1.0, 0.09   # 打擊框：◎ 出現後這段�
 BURST_FPS = 30
 # 藍圈整條路線（v2.0.43，P5-0）：藍圈在好球帶附近（marker 區）之前就會出現 → 每一圈也在投手丘到本壘那一大塊（movement.TRACK_ROI，
 # 跳像素找，約 1 ms）找藍圈；看到了（◎ 還沒出現）就先讀快一點，那段也記進 tracks_full.jsonl
+KEY_BEFORE, KEY_AFTER = 0.6, 1.0   # 你按的揮棒鍵（A／S／D）：◎ 出現前後這段時間的第一個算這一球的（v2.0.45）
+KEY_FIELDS = ('key_swing', 'key_t', 'key_dt', 'key_n')
 EARLY_SEC = 0.8         # 最後一次在大範圍看到藍圈後，這麼久還沒有 ◎ 就不再讀快
 EARLY_KEEP = 1.0        # ◎ 出現時，往前留幾秒的藍圈位置
 EARLY_STATIC = 2.0      # 一直都看得到（不是球）超過這麼久就不理它（不讓收集器一直讀快）
@@ -206,7 +209,7 @@ class PitchTracker:
               'batter_hand', 'track_n', 'game_no',
               'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
               'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws'] + list(tabcards.BAT_FIELDS) + \
-        list(movement.FIELDS) + list(tabcards.PIT_FIELDS)
+        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS)
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -235,6 +238,7 @@ class PitchTracker:
         self.tf = open(os.path.join(out_dir, 'tracks.jsonl'), 'a', encoding='utf-8')   # 每球藍圈的移動路線
         self.tff = open(os.path.join(out_dir, 'tracks_full.jsonl'), 'a', encoding='utf-8')   # 藍圈整條路線（跟 add_tracks 同一種格式）
         self.burst_fps = BURST_FPS
+        self.keys = None        # bbo_core.Hotkeys（有 game_keys）：你按的遊戲鍵
         self.prev_card = None   # (時間, 結果, 球種, 球速)：同一張字卡換鏡頭後又出現，不重複記
         self.duplicates = 0
         self.ui_scale = 1.0     # UI 放大倍率（即時遊戲＝1；影片由來源決定）
@@ -469,6 +473,22 @@ class PitchTracker:
             movement.fill(row, {'pts': a['full']})
         except Exception:
             pass
+        # 你按的鍵（v2.0.45，自我學習）：你打擊的球（看得到你的框、或 1v1 對手投），◎ 前 0.6 秒到後 1.0 秒第一個 A／S／D
+        # ＝哪一種揮、什麼時候按；跟球到達落點的時間（mv_ta）比＝早／晚幾秒（key_dt，負的＝早）。只記這幾個鍵，只存在這台電腦的紀錄
+        if self.keys is not None and (row.get('mybox_col') not in (None, '') or
+                                      (row.get('pitcher_side') == 'opp' and row.get('mode') != 'multi')):
+            try:
+                t0 = a['t0']
+                ks = [(t - t0, k) for t, k in list(self.keys.game_keys)
+                      if t0 - KEY_BEFORE <= t <= t0 + KEY_AFTER and k in ('a', 's', 'd')]
+                if ks:
+                    kt, kk = ks[0]
+                    row.update(key_swing=kk.upper(), key_t=f'{kt:.3f}', key_n=len(ks))
+                    ta = movement._fl(row.get('mv_ta'))
+                    if ta is not None:
+                        row['key_dt'] = f'{kt - ta:.3f}'
+            except Exception:
+                pass
         try:
             self.tff.write(json.dumps({'idx': self.idx, 't0': round(a['t0'], 3), 'fps': self.burst_fps, 'live': True,
                                        'pts': a['full']}, ensure_ascii=False) + '\n')
@@ -546,6 +566,8 @@ def run(args, source, hotkeys=None):
     if video:
         db.set_lossy(True)      # 影片：投手名字用亮度分、門檻 0.92（壓縮過的金色名字條原本會被拆成好幾張卡）
     tracker = PitchTracker(out_dir, writer, db, save_images=not args.lite)
+    if hotkeys is not None and hasattr(hotkeys, 'game_keys'):
+        tracker.keys = hotkeys
     tracker.lossy = video
     ptrack = PitcherTracker(db)
     tracker.ptrack = ptrack
@@ -892,6 +914,7 @@ def run(args, source, hotkeys=None):
         games = split_games(tracker.rows, game_id) if tracker.rows else []
         for _, rs in games:
             fill_multi(rs)          # 2v2：沒看到面板的那幾球，用同一張卡、同一隊補上
+        n_out = sum(outcome.label(rs) for _, rs in games)   # 每一球的結果（界外／出局／上壘…，看下一球推的；v2.0.45）
         filled = tabcards.fill_throws(tracker.rows, tracker.throws) if tracker.throws else 0
         if tracker.throws:          # 投手左右投（TAB 讀到的）：第一次按 TAB 之前的球也補上
             hands = {k: tabcards.vote(v) for k, v in tracker.throws.items()}
@@ -903,7 +926,7 @@ def run(args, source, hotkeys=None):
         n_bat = tabcards.fill_batters(tracker.rows, tracker.bat_reads) if tracker.bat_reads else 0
         if tracker.bat_reads:       # 打者卡（TAB 讀到的）→ 那個打席的每一球
             print(f"[紀錄] 打者卡：TAB 讀到 {len(tracker.bat_reads)} 次、寫了 {n_bat} 球")
-        if filled or n_bat or n_pit or any(r.get('mode') == 'multi' for r in tracker.rows):
+        if filled or n_bat or n_pit or n_out or any(r.get('mode') == 'multi' for r in tracker.rows):
             try:
                 with open(os.path.join(out_dir, "pitches.csv"), "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.DictWriter(f, fieldnames=PitchTracker.FIELDS, extrasaction="ignore")
