@@ -352,6 +352,32 @@ class Profile:
         return out
 
 
+def weather_line(rows, min_n=10):
+    """投手卡的天氣（pit_wx，TAB 讀的）跟這局的天氣：對到／無關／被剋時，轉彎是這張卡這個球種平常（中位數）的幾倍（v2.0.44）"""
+    try:
+        import tabcards
+    except Exception:
+        return ''
+    g = defaultdict(list)
+    for r in rows:
+        b = _brk(r)
+        if r.get('result') in ('STRIKE', 'BALL') and b is not None and _card(r) and r.get('pitch'):
+            g[(_card(r), r['pitch'])].append((math.hypot(*b), tabcards.wx_match(r.get('pit_wx'), r.get('weather'))))
+    ratio = defaultdict(list)
+    for v in g.values():
+        if len(v) < 5:
+            continue
+        m = st.median(x[0] for x in v)
+        if m * 3 < 0.5:
+            continue                    # 本來就不太轉的不算
+        for mag, w in v:
+            if w:
+                ratio[w].append(mag / m)
+    parts = [f"{name} {st.median(ratio[k]):.2f} 倍（{len(ratio[k])} 球）" for k, name in
+             (('same', '天氣對到'), ('neutral', '無關'), ('against', '被剋')) if len(ratio[k]) >= min_n]
+    return ('投手卡的天氣 vs 這局：轉彎是平常的 ' + '｜'.join(parts)) if parts else ''
+
+
 def swing_lines(rows):
     """你打擊（出手前看得到你的框）、揮棒判得出來的球：照轉多少分，你揮了幾 %、揮了打到幾 %（看位移大的球要不要放掉）"""
     try:
@@ -520,6 +546,8 @@ def main(argv=None):
         print(f"  {k} {p}：{t}（{n} 球）")
     for x in swing_lines(rows):
         print('\n' + x)
+    w = weather_line(rows)
+    print('\n' + (w or '投手卡的天氣還不夠多（2.0.44 起按 TAB 讀；以前的場次用 tools/dev/add_throws.py 補）'))
     return 0
 
 

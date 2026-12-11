@@ -371,6 +371,10 @@ class HudServer:
                     cards = [pid] + self.alias.get(pid, [])
                     pr['move'] = self.mvp.text(cards, pr['mix'][0][0], short=True) or \
                         self.mvp.text(cards + [d for c in cards for d in self.pred.family.get(c, ())], pr['mix'][0][0], short=True) or ''
+                if pr is not None:   # 這個人用這張卡這場投到第幾球（體力：31 球以後轉得少一點，v2.0.44）
+                    gno = str(self.game_no)
+                    pr['pn'] = 1 + sum(1 for r in rows if str(r.get('game_no') or '1') == gno and r.get('pitcher_id') == pid
+                                       and (not player or (r.get('pitcher_player') or player) == player))
         except Exception as e:
             print(f'[手機] 預測下一球失敗：{e}')
         try:   # 建議放框：這張卡（＋同選手的卡）在這個球數群最常來的那一格

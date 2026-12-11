@@ -162,6 +162,34 @@ nb = len(blabels)
 check(f'打者卡 {nb} 張（12/10 那場 10 張卡）：等級＋卡的天氣，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認、其他都對',
       all(v == nb for v in ok.values()) and len(ok) == 4, f'{dict(ok)} {bad[:3]}')
 check('沒有 TAB 的畫面 → 沒有打者卡', T.batter(blank) is None)
+
+# ---- 投手卡（v2.0.44）：跟打者卡同一種排版、往上 164 像素：體力、控球等級＋卡的天氣
+with open(os.path.join(D, 'pitchers.csv'), encoding='utf-8') as f:
+    plabels = list(csv.DictReader(f))
+ok = Counter()
+bad = []
+for r in plabels:
+    want = {'sta': r['sta'], 'ctl': r['ctl'], 'wx': r['wx']}
+    f = np.full((1080, 1920, 3), 40, np.uint8)
+    crop = cv2.imread(os.path.join(D, r['file']))
+    f[T.PANEL_Y + T.PIT_DY:T.PANEL_Y + T.PIT_DY + crop.shape[0], T.PANEL_X:T.PANEL_X + crop.shape[1]] = crop
+    for name, im, s, lossy in (('1920', f, 1.0, False), ('3360', cv2.resize(f, (3360, 1890), interpolation=cv2.INTER_CUBIC), 1.75, False),
+                               ('1360', f[1080 - 768:, 1920 - 1360:], 1.0, False),
+                               ('jpg', cv2.imdecode(cv2.imencode('.jpg', f, [cv2.IMWRITE_JPEG_QUALITY, 80])[1], 1), 1.0, True)):
+        got = T.pitcher(im, s, lossy)
+        w2 = dict(want, wx=want['wx'] if not lossy or want['wx'] in ('晴', '陰') else '')
+        ok[name] += got == w2
+        if got != w2:
+            bad.append((r['file'], name, got))
+npc = len(plabels)
+check(f'投手卡 {npc} 張（12/10 那場 5 張卡）：體力、控球等級＋卡的天氣，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認',
+      all(v == npc for v in ok.values()) and len(ok) == 4, f'{dict(ok)} {bad[:3]}')
+check('沒有 TAB 的畫面 → 沒有投手卡', T.pitcher(blank) is None)
+rows_p = [{'pitcher_id': 'P1'}, {'pitcher_id': 'P1', 'pit_wx': '晴'}, {'pitcher_id': 'P2'}]
+votes_p = {'P1': Counter({('最上', '最上', '陰'): 3, ('最上', '最上', ''): 1}), 'P2': Counter({('', '上', '晴'): 1, ('', '上', '陰'): 1})}
+np_ = T.fill_pitchers(rows_p, votes_p)
+check('投手卡多數決寫進每一球（讀不一致的卡不寫）', np_ == 2 and rows_p[0]['pit_wx'] == '陰' and rows_p[1]['pit_sta'] == '最上'
+      and 'pit_wx' not in rows_p[2], str(rows_p))
 check('卡的天氣跟這局的天氣：一樣／被剋／無關',
       (T.wx_match('雨', '雨'), T.wx_match('雨', '雪'), T.wx_match('晴', '陰'), T.wx_match('晴', '雨'), T.wx_match('', '晴'))
       == ('same', 'against', 'against', 'neutral', ''))

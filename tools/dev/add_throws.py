@@ -39,8 +39,9 @@ def _imread(p):
         return None
 
 
-def tab_votes(game_dir, rows, log=print, bat=None):
-    """場次資料夾的 TAB 畫面 → {投手卡: Counter(R／L)}；bat 給一個 list 就順便放打者卡 [(時間, bat_fields)]"""
+def tab_votes(game_dir, rows, log=print, bat=None, pit=None):
+    """場次資料夾的 TAB 畫面 → {投手卡: Counter(R／L)}；bat 給一個 list 就順便放打者卡 [(時間, bat_fields)]；
+    pit 給一個 dict 就順便放投手卡的（體力, 控球, 天氣）{投手卡: Counter}（v2.0.44）"""
     ev = os.path.join(game_dir, 'events.csv')
     if not os.path.exists(ev):
         return {}
@@ -68,6 +69,10 @@ def tab_votes(game_dir, rows, log=print, bat=None):
         if card:
             votes[card][hd] += 1
             n_read += 1
+            if pit is not None:
+                p = tabcards.pitcher(img, 1.0, lossy=fs[0].lower().endswith(('.jpg', '.jpeg')))
+                if p and any(p.values()):
+                    pit.setdefault(card, Counter())[tabcards.pit_key(p)] += 1
     log(f'  TAB 畫面 {n_img} 張，讀到左右投 {n_read} 張、{len(votes)} 張投手卡' + (f'；打者卡 {len(bat)} 張' if bat is not None else ''))
     return votes
 
@@ -79,22 +84,23 @@ def add_throws(game_dir, log=print):
         rd = csv.DictReader(f)
         head = list(rd.fieldnames or [])
         rows = list(rd)
-    bat = []
-    votes = tab_votes(game_dir, rows, log, bat)
+    bat, pit = [], {}
+    votes = tab_votes(game_dir, rows, log, bat, pit)
     hands = {k: tabcards.vote(v) for k, v in votes.items()}
     n = tabcards.fill_throws(rows, votes)
     nb = tabcards.fill_batters(rows, bat) if bat else 0
-    if n or nb:
+    npc = tabcards.fill_pitchers(rows, pit) if pit else 0
+    if n or nb or npc:
         bak = os.path.join(game_dir, 'pitches.pre_throws.csv')
         if not os.path.exists(bak):
             shutil.copy2(src, bak)
-        head += [k for k in ('throws',) + tabcards.BAT_FIELDS if k not in head]
+        head += [k for k in ('throws',) + tabcards.BAT_FIELDS + tabcards.PIT_FIELDS if k not in head]
         with open(src, 'w', newline='', encoding='utf-8-sig') as f:
             w = csv.DictWriter(f, fieldnames=head, extrasaction='ignore')
             w.writeheader()
             w.writerows(rows)
     log(f"  右投 {sum(1 for v in hands.values() if v == 'R')} 張、左投 {sum(1 for v in hands.values() if v == 'L')} 張、"
-        f"分不出來 {sum(1 for v in hands.values() if not v)} 張；寫了 {n} 球；打者卡寫了 {nb} 球")
+        f"分不出來 {sum(1 for v in hands.values() if not v)} 張；寫了 {n} 球；打者卡寫了 {nb} 球；投手卡的天氣、等級寫了 {npc} 球")
     return {k: v for k, v in hands.items() if v}, rows
 
 
@@ -106,7 +112,7 @@ def update_all_pitches(db_folder, game_id, rows, log=print):
         return 0
     pitcherdb.repair_all_pitches(db_folder)
     head, allr, _ = pitcherdb.read_all_pitches(path)
-    keys = ('throws',) + tabcards.BAT_FIELDS
+    keys = ('throws',) + tabcards.BAT_FIELDS + tabcards.PIT_FIELDS
     by = {str(r.get('idx')): {k: r[k] for k in keys if r.get(k)} for r in rows}
     n = 0
     for r in allr:

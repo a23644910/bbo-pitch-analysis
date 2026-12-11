@@ -142,6 +142,10 @@ sw = [dict(me, result='STRIKE', pitch='大滑球', mv_bu='-1.2', mv_bv='0.2', sw
 sl = movement.swing_lines(sw)
 assert '轉不到 1 格 8 球 揮 50%、打到 100%' in sl[0] and '3 格以上 3 球 揮 100%、打到 0%' in sl[0], sl
 assert sl[1] == '轉 2 格以上你揮空的球種：大滑球 3 次', sl
+wr = [{'card': 'P1', 'pitch': 'X', 'result': 'STRIKE', 'mv_bu': '0', 'pit_wx': '晴', 'weather': w,
+       'mv_bv': str({'晴': 0.9, '陰': 0.6, '雨': 0.75}[w])} for w in ('晴', '陰', '雨') * 10]
+assert movement.weather_line(wr) == '投手卡的天氣 vs 這局：轉彎是平常的 天氣對到 1.20 倍（10 球）｜無關 1.00 倍（10 球）｜被剋 0.80 倍（10 球）', movement.weather_line(wr)
+assert movement.weather_line(wr[:9]) == ''          # 每一種不到 10 球不說
 ex = [{'card': 'P1', 'pitch': '指叉', 'result': 'BALL', 'rel_p': '0.9', 'rel_left': '0.3', 'rel_votes': '指叉:0.6|速球:0.4',
        'loc_x': '1200', 'loc_y': '830', 'zone_hand': 'R', 'loc_source': 'mark', 'zone_u': '2', 'zone_v': '0.5'},
       {'card': 'P1', 'pitch': '速球', 'result': 'STRIKE', 'rel_p': '0.2', 'rel_left': '0.25', 'rel_votes': '速球:1.0',

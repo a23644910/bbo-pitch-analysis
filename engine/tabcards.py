@@ -225,6 +225,10 @@ def card_weather(icon, lossy=False):
         return '雨' if fill >= WX_FILL_RAIN else '雪' if fill <= WX_FILL_SNOW else ''
     if gray >= 50 and red <= 6 and nb <= 10:
         return '陰'
+    if lossy and red <= 6 and nb <= 10:
+        # jpg：灰色的雲邊緣被顏色抹開（飽和度 40～60），傳說卡（深色圓框）的雲 12/10 PNG 剛好 50 點、jpg 剩 26～43（v2.0.44）
+        if int(((ss < 60) & (vv > 110) & (vv < 215)).sum()) >= 45:
+            return '陰'
     return ''
 
 
@@ -236,6 +240,45 @@ def batter(frame, ui_scale=1.0, lossy=False):
     out = {k: grade_of(_crop_br(frame, b, ui_scale)) for k, b in GRADE_CELLS.items()}
     out['wx'] = card_weather(_crop_br(frame, WX_BOX, ui_scale), lossy)
     return out
+
+
+# 投手卡（v2.0.44）：Pitcher 卡跟 Batter 卡同一種排版，整個往上 164 像素（標題列「投」字 y 749 vs 913）。
+# 卡圖右上一樣是卡的天氣；第一行是體力、控球的等級（看顏色；白／灰字＝上以下，讀成 ''）。
+# 下面三行是這張卡的球種和等級（名字也是同一個顏色），哪一格是哪個球種要認字，還沒做。
+# 使用者 12/11：位移跟集氣、體力、天氣相剋、卡片等級有關 → 每一球記這張卡的天氣，配這局的天氣看轉多少。
+PIT_DY = -164
+PIT_FIELDS = ('pit_sta', 'pit_ctl', 'pit_wx')
+
+
+def _up(b):
+    return (b[0], b[1] + PIT_DY, b[2], b[3] + PIT_DY)
+
+
+def pitcher(frame, ui_scale=1.0, lossy=False):
+    """TAB 畫面右下的投手卡：{'sta'：體力等級, 'ctl'：控球等級, 'wx'：卡的天氣}；讀不到 Pitcher 標題列回傳 None。
+    12/10 那場 30 張 TAB：謝長亨（傳說）陰 最上／最上 20 張、17 史博威 雪 最上／最上、另外兩張卡 晴、陰。lossy（jpg）藍色的不認"""
+    if hand(frame, 'pitcher', ui_scale) is None:
+        return None
+    return {'sta': grade_of(_crop_br(frame, _up(GRADE_CELLS['power']), ui_scale)),
+            'ctl': grade_of(_crop_br(frame, _up(GRADE_CELLS['hit']), ui_scale)),
+            'wx': card_weather(_crop_br(frame, _up(WX_BOX), ui_scale), lossy)}
+
+
+def pit_key(p):
+    return (p.get('sta') or '', p.get('ctl') or '', p.get('wx') or '')
+
+
+def fill_pitchers(rows, votes):
+    """收尾／補舊資料：每張投手卡讀到的（體力, 控球, 天氣）多數決 → 這張卡的每一球寫 pit_sta、pit_ctl、pit_wx。回傳寫了幾球"""
+    n = 0
+    for r in rows:
+        v = vote(votes.get(r.get('pitcher_id') or '', Counter()))
+        if v:
+            new = dict(zip(PIT_FIELDS, v))
+            if any((r.get(k) or '') != x for k, x in new.items()):
+                r.update(new)
+                n += 1
+    return n
 
 
 def wx_match(card_wx, inning_wx):

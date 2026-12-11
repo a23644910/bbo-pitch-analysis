@@ -249,7 +249,7 @@ function renderLoc(){
   $('loc-h').textContent=`${st.balls}-${st.strikes} ${g}${fb?'（樣本少，顯示全部）':''}`;
   // 預測下一球（P4）：球種＝這張卡這個球數群的比例（樣本少往這張卡全部的比例靠）；好球帶內＝所有對手這個球數群，再往這張卡調
   const pr=st.d&&st.d.pred;
-  if(pr&&pr.mix&&pr.mix.length) $('loc-top').innerHTML=`下一球 ${esc(pr.mix[0][0])} <span class="num">${pr.mix[0][1]}%</span>${pr.move?`<span class="muted">・最後${esc(pr.move)}</span>`:''}`;
+  if(pr&&pr.mix&&pr.mix.length) $('loc-top').innerHTML=`下一球 ${esc(pr.mix[0][0])} <span class="num">${pr.mix[0][1]}%</span>${pr.pn>=31?`<span class="muted">・第${pr.pn}球</span>`:''}${pr.move?`<span class="muted">・最後${esc(pr.move)}</span>`:''}`;
   else $('loc-top').innerHTML=m.top.length?`最常丟 ${esc(m.top[0][0])} <span class="num">${pct(m.top[0][1],m.n)}%</span>`:'還沒有資料';
   const zi=$('loc-zin');
   if(pr&&pr.zone_in!=null){ const z=pr.zone_in; zi.hidden=false; zi.className='zin'+(z<=35?' low':z>=65?' high':'');
