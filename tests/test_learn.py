@@ -202,8 +202,25 @@ check('先設 OPENBLAS_NUM_THREADS（記憶體不夠時不會失敗）', bool(os
 other = fake_game('bbo_20261213_200000', 20, 4)
 with open(os.path.join(other, 'meta.json'), 'w', encoding='utf-8') as f:
     json.dump({'video': {'kind': 'other'}}, f)                     # 別人的影片：不拿來學
+cpu = fake_game('bbo_20261214_200000', 20, 5)                       # 電腦場（v2.0.53）：不拿來學
+with open(os.path.join(cpu, 'pitches.csv'), encoding='utf-8-sig') as f:
+    crows = list(csv.DictReader(f))
+with open(os.path.join(cpu, 'pitches.csv'), 'w', newline='', encoding='utf-8-sig') as f:
+    w = csv.DictWriter(f, fieldnames=list(crows[0]) + ['pitcher_side', 'pitcher_player', 'batter_player'])
+    w.writeheader()
+    w.writerows([dict(r, pitcher_side='opp', pitcher_player='S0007') for r in crows])
+os.makedirs(os.path.join(paths.DB, 'players1v1'), exist_ok=True)
+with open(os.path.join(paths.DB, 'players1v1', 'pitchers.json'), 'w', encoding='utf-8') as f:
+    json.dump({'S0007': {'cpu': True}, 'S0002': {}}, f)
+trainset._CPUS = None
+check('電腦場：對手是標成電腦的玩家 → 認得出來', trainset.is_cpu_dir(cpu) and not trainset.is_cpu_dir(old[0]))
 n_new, n_upd, n_tot = trainset.export_all(log=lambda *a: None)
 cl = [os.path.basename(g) for g in trainset.cloud_dirs()]
+check('電腦場不放雲端、這台重學也不用', 'bbo_20261214_200000' not in cl and cpu not in trainset.local_dirs()
+      and not os.path.exists(os.path.join(trainset.root(), 'bbo_20261214_200000')))
+shutil.copytree(cpu, os.path.join(trainset.root(), 'bbo_20261214_200000'))      # 2.0.52 以前放上去的電腦場
+check('雲端已經有的電腦場也不拿來學', 'bbo_20261214_200000' not in [os.path.basename(g) for g in trainset.cloud_dirs()])
+shutil.rmtree(cpu)
 check('這台的場次放一份到雲端（tracks 壓成 .gz）、別人的影片不放', n_new == 3 and n_tot == 3 and 'bbo_20261213_200000' not in cl
       and os.path.exists(os.path.join(trainset.root(), 'bbo_20261212_200000', 'tracks_full.jsonl.gz')), str((n_new, n_upd, n_tot, cl)))
 check('來源沒變就不再寫', trainset.export(os.path.join(TMP, 'video', 'captures', 'bbo_20261212_200000')) is False)

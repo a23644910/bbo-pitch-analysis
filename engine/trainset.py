@@ -6,11 +6,14 @@ captures（不在雲端）：桌機有比賽當下＋9 部直播（data\\video\\
 重學會少掉大半資料。所以每一場打完（收集器收尾、讀完直播）就把這兩個檔複製一份到雲端的 learned\\train\\<場次>\\
 （pitches.csv 原樣、tracks_full.jsonl 壓成 .gz，一場約 0.1～0.5 MB）；每晚重學時用「這台的場次＋雲端的副本」（同名的用這台的）。
 整個檔寫到暫存檔再換掉（雲端硬碟不要用附加寫）；來源沒變就不再寫。別人的影片（kind other，視野可能不同）不放。
+電腦場（對手是資料庫裡標成 cpu 的玩家，跟收集器「不放進資料庫」同一個判斷）不放、雲端已經有的也不拿來學（v2.0.53：
+電腦配球很規律，分析和 AI 訓練都排除電腦場——遊戲知識庫）。
 
     trainset.export(場次資料夾) → True（有寫）／False
     trainset.export_all() → (新放幾個, 更新幾個, 共幾個)
     trainset.dirs() → 重學用的場次資料夾（這台的＋雲端副本）
 """
+import csv
 import glob
 import gzip
 import json
@@ -26,6 +29,35 @@ def root():
     return os.path.join(paths.LEARNED, 'train')
 
 
+_CPUS = None
+
+
+def _cpus():
+    """資料庫裡標成電腦的玩家（一次讀好）"""
+    global _CPUS
+    if _CPUS is None:
+        try:
+            from pitcherdb import cpu_players
+            _CPUS = cpu_players(paths.DB)
+        except Exception:
+            _CPUS = set()
+    return _CPUS
+
+
+def is_cpu_dir(g):
+    """這個場次（資料夾裡的 pitches.csv）的對手是電腦 → True（pitcherdb.is_cpu_game，跟收集器同一個判斷）"""
+    cpus = _cpus()
+    if not cpus:
+        return False
+    try:
+        with open(os.path.join(g, 'pitches.csv'), encoding='utf-8-sig') as f:
+            rows = list(csv.DictReader(f))
+    except (OSError, ValueError):
+        return False
+    from pitcherdb import is_cpu_game
+    return is_cpu_game(rows, cpus)
+
+
 def _ok_local(g):
     if g.rstrip('\\/').endswith('_2.0.18') or not os.path.isdir(g):
         return False
@@ -37,7 +69,7 @@ def _ok_local(g):
                 return False
     except (OSError, ValueError):
         pass
-    return True
+    return not is_cpu_dir(g)
 
 
 def local_dirs():
@@ -52,7 +84,8 @@ def cloud_dirs():
     out = []
     for g in sorted(glob.glob(os.path.join(root(), 'bbo_*'))):
         if os.path.exists(os.path.join(g, 'pitches.csv')) and (
-                os.path.exists(os.path.join(g, 'tracks_full.jsonl.gz')) or os.path.exists(os.path.join(g, 'tracks_full.jsonl'))):
+                os.path.exists(os.path.join(g, 'tracks_full.jsonl.gz')) or os.path.exists(os.path.join(g, 'tracks_full.jsonl'))) \
+                and not is_cpu_dir(g):
             out.append(g)
     return out
 
