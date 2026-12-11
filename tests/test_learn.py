@@ -114,9 +114,10 @@ check('你投球：哪個鍵、按住多久（集氣）、放開距 ◎ 幾秒',
       and abs(float(r['key_hold']) - 0.9) < 1e-6 and abs(float(r['key_rel']) + 1.1) < 1e-6 and not r.get('key_swing'),
       str({k: r.get(k) for k in bcol.KEY_FIELDS}))
 pk = [{'key_pitch': 'A', 'key_hold': str(0.3 + 0.1 * i), 'speed': str(140 + i), 'pitch': '測試球', 'mv_bu': '0', 'mv_bv': str(0.2 + 0.05 * i)}
-      for i in range(8)]
+      for i in range(9)]
 pl = learn.pitch_key_lines(pk)
-check('你投球的報告：按越久越快、轉越多；鍵對球種', '按越久球越快（相關 +1.00' in pl[0] and '轉越多（相關 +1.00' in pl[0] and pl[1] == '鍵對球種（最常的）：A→測試球', str(pl))
+check('你投球的報告：按越久越快、轉越多（同一張卡同一個球種比自己）；鍵對球種', '跟球速相關 +1.00（9 球）' in pl[1] and '跟轉彎相關 +1.00' in pl[1]
+      and '快 +6.0 km/h（1 組）' in pl[1] and pl[2] == '鍵對球種（最常的）：A→測試球', str(pl))
 
 # ---- 3. 打到的機率模型、模擬器、按鍵報告
 rng = random.Random(1)

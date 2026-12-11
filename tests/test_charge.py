@@ -102,9 +102,23 @@ check('讀過的直播補：你投的那球集到 9 成、約 ◎ 前 2 秒放�
       and -2.1 <= float(rows[0]['pit_charge_t']) <= -1.9 and rows[1]['pit_charge'] == '', str(rows))
 
 import learn  # noqa: E402
-cl = learn.charge_lines([{'pitcher_side': 'me', 'pit_charge': str(0.3 + 0.1 * i), 'speed': str(140 + i), 'pitch': 'X',
-                          'mv_bu': '0', 'mv_bv': str(0.1 * i)} for i in range(8)])
-check('報告：集氣跟球速、最後轉多少的相關', '球速（比這個球種平常快多少）相關 +1.00' in cl[0] and '轉多少相關 +1.00' in cl[0], str(cl))
+chs = [0.3, 0.4, 0.5, 0.6, 0.65, 0.75, 0.8, 0.85, 0.92, 0.95, 0.98, 1.0]
+rows_c = [{'pitcher_side': 'me', 'card': 'P1', 'pit_charge': str(c), 'speed': str(140 + i), 'pitch': 'X',
+           'mv_bu': '0', 'mv_bv': str(0.1 + 0.05 * i)} for i, c in enumerate(chs)]
+rows_c += [{'pitcher_side': 'me', 'card': 'P2', 'pit_charge': str(c), 'speed': str(120 + i), 'pitch': 'Y',
+            'mv_bu': '0', 'mv_bv': str(0.5 + 0.05 * i)} for i, c in enumerate(chs)]     # 另一個球種本來就慢、轉多：不能混在一起比
+cl = learn.charge_lines(rows_c)
+check('報告：同一張卡同一個球種比自己：集越多越快、轉越多', '跟球速相關 +1.00（24 球）' in cl[1] and '跟轉彎相關 +0.9' in cl[1]
+      and '集 9 成以上比不到 7 成快 +7.5 km/h（2 組）' in cl[1] and '轉彎 2.' in cl[1], str(cl))
+# 對手打擊：9 成以上 10 球（揮 8：打出去 4（界內 2 上壘 1）、揮空 4）、不到 7 成 10 球（揮 2：都打出去）
+oc = [{'pitcher_side': 'me', 'pit_charge': '0.95', 'pitch': 'X', 'source': 'video_own',
+       'result': 'CONTACT' if i < 4 else 'STRIKE' if i < 8 else 'BALL', 'swing': '1' if i < 8 else '0',
+       'outcome': ['safe', 'out', 'foul', 'foul'][i] if i < 4 else ''} for i in range(10)]
+oc += [{'pitcher_side': 'me', 'pit_charge': '0.5', 'pitch': 'X', 'source': 'video_own',
+        'result': 'CONTACT' if i < 2 else 'STRIKE', 'swing': '1' if i < 2 else '0', 'outcome': ''} for i in range(10)]
+cl2 = learn.charge_lines(oc)
+check('報告：集多少 → 對手揮了幾 %、揮空幾 %', any('9 成以上 10 球 對手揮 80%、揮了揮空 50%' in x and '不到 7 成 10 球 對手揮 20%、揮了揮空 0%' in x
+                                         for x in cl2), str(cl2))
 shutil.rmtree(TMP, ignore_errors=True)
 print('\n' + ('全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)))
 sys.exit(1 if fails else 0)
