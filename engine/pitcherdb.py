@@ -349,6 +349,19 @@ class PitcherDB:
         m['last_seen'] = time.strftime('%Y-%m-%d %H:%M')
 
     def save(self):
+        # 磁碟上有、記憶體裡沒有的名字留著：收集器開著的時候，Gemini 判讀（engine/judge.py，v2.0.57）可能剛幫
+        # 新的投手卡／玩家取了名字（寫進同一個 pitchers.json），不能被這次存檔蓋掉
+        try:
+            with open(self.meta_path, encoding='utf-8') as f:
+                disk = json.load(f)
+            for pid, m in self.meta.items():
+                d = disk.get(pid) if isinstance(disk, dict) else None
+                if isinstance(d, dict) and d.get('name') and not m.get('name'):
+                    for k in ('name', 'name_by', 'name_at'):
+                        if k in d:
+                            m[k] = d[k]
+        except (OSError, ValueError, AttributeError):
+            pass
         tmp = self.meta_path + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(self.meta, f, ensure_ascii=False, indent=1)

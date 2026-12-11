@@ -47,3 +47,5 @@ jobs:
         run: python tests/test_learn.py
       - name: 集氣條（你投球集了幾成）
         run: python tests/test_charge.py
+      - name: Gemini 判讀＋每晚整理成 GitHub issue（假的 Gemini、假的 GitHub）
+        run: python tests/test_judge.py

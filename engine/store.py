@@ -610,6 +610,11 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
         r['card'] = canon('P', sp, r.get('pitcher_id'))
         r['pitcher_u'] = canon('U', sp, r.get('pitcher_player'))
         r['batter_u'] = canon('U', sp, r.get('batter_player'))
+    try:      # 「新球種N」有正名（Gemini 判讀取的，v2.0.57）→ 用正名（原本的在 pitch_raw）
+        import labels
+        labels.apply_rows(rows, db_folder)
+    except Exception as e:
+        print(f'[資料庫] 新球種正名讀不到：{e}')
     return rows
 
 

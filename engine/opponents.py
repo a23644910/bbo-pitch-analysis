@@ -38,6 +38,11 @@ def load(db_folder=None):
                 r.update(source=r.get('source') or 'live', space='main', card=r.get('pitcher_id') or '',
                          pitcher_u=r.get('pitcher_player') or '', batter_u=r.get('batter_player') or '')
                 rows.append(r)
+    try:
+        import labels
+        labels.apply_rows(rows, db_folder)
+    except Exception:
+        pass
     return rows
 
 

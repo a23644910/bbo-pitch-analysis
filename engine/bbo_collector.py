@@ -1149,6 +1149,12 @@ def run(args, source, hotkeys=None):
             print("[紀錄] 打包中…")
             zip_dir(out_dir, out_dir + ".zip")
             print(f"[紀錄] 完成：{out_dir}.zip")
+        try:   # Gemini 判讀（P2-3，v2.0.57）：比賽結束後在背景、低優先跑（不開視窗）；沒有金鑰就不開
+            import judge
+            if judge.spawn_background():
+                print("[紀錄] Gemini 判讀在背景跑（新球種取正名、新投手卡／玩家取名字），結果在這場的 judge.md")
+        except Exception as e:
+            print(f"[紀錄] Gemini 判讀沒開成：{e}")
         if hud is not None:
             hud.stop()
             args.restart = hud.restart_requested

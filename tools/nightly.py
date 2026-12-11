@@ -17,6 +17,12 @@
 - 同一天只跑一台：learned\\nightly_last.json 記哪台、什麼時候跑的；別台 18 小時內跑過就不跑（--force 照跑）。
 - 先設 OPENBLAS_NUM_THREADS=1（12/11 桌機記憶體不夠失敗過一次；筆電記憶體更少）。
 - --export-only：只把這台的場次放雲端（排程搬到筆電前，在桌機跑一次）。
+
+v2.0.57（P2-3／P2-4）：
+0. Gemini 判讀這台還沒判讀的場次（engine/judge.py；有金鑰才做，最多問 JUDGE_MAX_CALLS 次），
+   每一場的問題報告＋判讀結果放雲端 learned\\reports（engine/digest.py export）。
+3. 最後把還沒整理過的場次（兩台的）整理成 GitHub issue（engine/digest.py：同一類一個 issue、之後每晚加留言；
+   不放玩家 ID）；--no-github 只寫草稿 learned\\digest_draft.md。--no-judge 不判讀。
 """
 import os
 
@@ -38,6 +44,7 @@ import trainset  # noqa: E402
 import build_release_model as brm  # noqa: E402
 
 MIN_GAIN = -0.005      # 新的猜對率至少不比現在的低 0.5 個百分點
+JUDGE_MAX_CALLS = 250  # 每晚 Gemini 判讀最多問幾次（免費額度）
 ONE_PER_HOURS = 18     # 別台電腦這麼久之內跑過就不跑（兩台都設了排程也只跑一次）
 
 
@@ -135,12 +142,43 @@ def retrain(holdout=2, dry=False, log=print):
     return rec
 
 
+def judge_step(a, log=print):
+    """Gemini 判讀這台還沒判讀的場次＋每一場的報告放雲端 → ([報告裡的幾行], {digest 另外加的})"""
+    import digest
+    import gemini
+    import judge
+    out, extra = [], {}
+    if a.no_judge or a.dry_run:
+        out.append('Gemini 判讀：這次不跑')
+    else:
+        client = gemini.Client(max_calls=JUDGE_MAX_CALLS)
+        if not client.ok:
+            out.append(f'Gemini 判讀：{client.why}')
+            extra['judge-error'] = [f'{_host()}：{client.why}，這台的場次沒判讀']
+        else:
+            try:
+                n, res = judge.run_pending(client=client, log=log)
+                ap = {k: sum((r.get('applied') or {}).get(k, 0) for r in res) for k in ('alias', 'card', 'player')}
+                out.append(f'Gemini 判讀：{n} 場、問了 {client.calls} 次；新球種自動取正名 {ap["alias"]} 種、'
+                           f'投手卡取名字 {ap["card"]} 張、玩家 {ap["player"]} 位' + (f'（停：{client.dead}）' if client.dead else ''))
+            except Exception as e:
+                out.append(f'Gemini 判讀失敗：{e}')
+    if not a.dry_run:
+        try:
+            digest.export_all(log)
+        except Exception as e:
+            out.append(f'問題報告放雲端失敗：{e}')
+    return out, extra
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='每晚自我學習：出手判斷重新學（考過比較準才換）＋學習報告')
     ap.add_argument('--holdout', type=int, default=2, help='拿最新的幾個場次當考題（預設 2）')
     ap.add_argument('--dry-run', action='store_true', help='只考試、不換、不寫報告')
     ap.add_argument('--force', action='store_true', help=f'別台電腦 {ONE_PER_HOURS} 小時內跑過也照跑')
     ap.add_argument('--export-only', action='store_true', help='只把這台的場次放到雲端 learned\\train（給別台重學用）')
+    ap.add_argument('--no-judge', action='store_true', help='不跑 Gemini 判讀')
+    ap.add_argument('--no-github', action='store_true', help='不發 GitHub issue（只寫草稿 learned\\digest_draft.md）')
     a = ap.parse_args(argv)
     if a.export_only:
         trainset.export_all()
@@ -151,6 +189,7 @@ def main(argv=None):
         return 0
     if not a.dry_run:
         trainset.export_all()
+    judge_lines, extra = judge_step(a)
     rec = retrain(a.holdout, a.dry_run)
     line = ''
     if rec and rec.get('n_test'):
@@ -161,6 +200,12 @@ def main(argv=None):
     import cardfamily
     rows = store.load()
     lines = learn.report(rows, cardfamily.load(paths.DB), line)
+    try:
+        import digest
+        _, dlines = digest.run(dry=a.dry_run or a.no_github, host=_host(), extra=extra)
+    except Exception as e:
+        dlines = [f'每晚整理（GitHub issue）失敗：{e}']
+    lines += [''] + ['## Gemini 判讀、每晚整理', ''] + [f'- {x}' for x in judge_lines + dlines]
     text = '\n'.join(lines) + '\n'
     print(text)
     if not a.dry_run:

@@ -350,6 +350,28 @@ def _read_name_lossy_multi(img, s, allow_new=True):
 
 
 def read_name(img, scale=1.0, soft=False, lossy=False, allow_new=True):
+    """字卡的球種那一行 → (球種, 分數)。暫時命名的「新球種N」有正名（Gemini 判讀取的，labels.py）就回傳正名。
+    參數見 _read_name_raw"""
+    lab, sc = _read_name_raw(img, scale, soft, lossy, allow_new)
+    if lab and str(lab).startswith('新球種'):
+        lab = _alias(lab) or lab
+    return lab, sc
+
+
+def _alias(lab):
+    """「新球種N」的正名（v2.0.57）：這個新球種資料庫（_NEW['path'] 那個資料夾）的 space 的別名；讀不到就 None，不影響讀字卡"""
+    try:
+        if _NEW.get('alias') is None:
+            import labels
+            sp = labels.space_for_folder(os.path.dirname(_NEW['path'])) if _NEW['path'] else None
+            _NEW['alias'] = labels.aliases().get(sp, {}) if sp else {}
+        return _NEW['alias'].get(lab)
+    except Exception:
+        _NEW['alias'] = {}
+        return None
+
+
+def _read_name_raw(img, scale=1.0, soft=False, lossy=False, allow_new=True):
     """soft：字是糊的（Windows 放大過的畫面存下來的字卡圖，重新整理時用）→ 跟放大畫面同一套模糊比對
     lossy：影片（壓縮過）→ 用亮度抓字，再用模糊比對。allow_new=False：對不到樣板就回傳 None，不暫時命名
     （影片一球會讀很多格，最後挑最清楚的那格才命名，免得同一個球種被拆成好幾個「新球種」）"""
@@ -376,12 +398,13 @@ def read_name(img, scale=1.0, soft=False, lossy=False, allow_new=True):
 
 
 # ---- 沒看過的球種暫時命名 ----
-_NEW = {'path': None, 'items': None}
+_NEW = {'path': None, 'items': None, 'alias': None}
 
 
 def set_new_names_path(path):
-    """收集器開始時設定（db\new_pitch_names.npz）；沒設定就不做暫時命名"""
-    _NEW['path'], _NEW['items'] = path, None
+    """收集器開始時設定（db\new_pitch_names.npz）；沒設定就不做暫時命名。新球種的正名（labels.py）也在這時重新讀"""
+    _NEW['path'], _NEW['items'], _NEW['alias'] = path, None, None
+    _alias('')          # 開始時就讀好（比賽中第一次遇到新球種不用再讀雲端硬碟上的檔）
 
 
 def _new_items():

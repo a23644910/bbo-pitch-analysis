@@ -146,9 +146,22 @@ def _game_start(game_id):
         return None
 
 
+def _apply_aliases(gd, rows, db_folder, source):
+    """「新球種N」已經有正名（Gemini 判讀取的，labels.py）→ 當正名算（不再問、算進「有正名」）"""
+    try:
+        import labels
+        sp = labels.space_for_folder(db_folder) if (db_folder and _is_video(gd, source)) else 'main'
+        for r in rows:
+            r['space'] = sp or ''
+        labels.apply_rows(rows)
+    except Exception:
+        pass
+
+
 def collect(game_dir, db_folder=None, source=''):
     gd = game_dir
     rows = _read_csv(os.path.join(gd, 'pitches.csv'))
+    _apply_aliases(gd, rows, db_folder, source)
     events = sorted((float(r['unix_time']), int(r['idx'])) for r in _read_csv(os.path.join(gd, 'events.csv'))
                     if r.get('type') == 'count' and r.get('unix_time'))
     issues = []
