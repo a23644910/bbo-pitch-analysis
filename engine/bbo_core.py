@@ -183,9 +183,9 @@ class GameSource:
             self._warned = False
             self.game_admin = is_elevated(window_pid(self.hwnd))
             self.self_admin = is_elevated()
-            if keys_blocked(self.game_admin, self.self_admin):
-                print("[熱鍵] 遊戲是用系統管理員權限在跑、收集器不是：收不到你在遊戲裡按的鍵（投球的球種鍵、打擊的 A／S／D）。"
-                      "下次開 2_啟動.bat 時 Windows 問的那一次按「是」")
+            line = admin_line(self.game_admin, self.self_admin)
+            if line:
+                print(line)
         else:
             self.hwnd = None
             self.rect = None
@@ -593,6 +593,40 @@ def window_pid(hwnd):
 def keys_blocked(game_elevated, self_elevated):
     """遊戲用系統管理員權限跑、收集器沒有 → 收不到你在遊戲裡按的鍵"""
     return bool(game_elevated) and self_elevated is False
+
+
+def _lvl(e):
+    return '系統管理員' if e else '一般權限'
+
+
+def admin_line(game_elevated, self_elevated):
+    """v2.0.56：找到遊戲視窗時印一行，看得出收集器收不收得到你在遊戲裡按的鍵（以前只有收不到才印，收得到什麼都沒寫）"""
+    if game_elevated is None or self_elevated is None:
+        return None
+    who = f"遊戲：{_lvl(game_elevated)}、收集器：{_lvl(self_elevated)}"
+    if keys_blocked(game_elevated, self_elevated):
+        return (f"[權限] {who} → 收不到你在遊戲裡按的鍵（投球的球種鍵、打擊的 A／S／D）。"
+                "關掉收集器再開 2_啟動.bat，Windows 問的時候按「是」")
+    return f"[權限] {who} → 收得到你在遊戲裡按的鍵"
+
+
+def self_line(self_elevated):
+    """v2.0.56：收集器一開就印自己是不是系統管理員（視窗標題也寫）"""
+    if self_elevated is None:
+        return None
+    if self_elevated:
+        return "[權限] 收集器：系統管理員（遊戲用系統管理員權限在跑也收得到你按的鍵）"
+    return "[權限] 收集器：一般權限（遊戲用系統管理員權限在跑時，收不到你在遊戲裡按的鍵）"
+
+
+def set_console_title(text):
+    """黑色視窗的標題（工作列也看得到）"""
+    if not IS_WIN:
+        return
+    try:
+        ctypes.WinDLL('kernel32').SetConsoleTitleW(str(text))
+    except Exception:
+        pass
 
 
 # v2.0.55：收集器自己要求系統管理員權限（2.0.54 放在 2_啟動.bat：fltmc 沒權限時回傳負數，

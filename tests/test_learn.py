@@ -310,6 +310,16 @@ check('已經是系統管理員、查不到、--no-admin → 不問',
       and not bbo_collector.ensure_admin(_na, [], elevated=False, relaunch=_fake_relaunch(True)) and len(_calls) == n0 + 1)
 if _old_env is not None:
     os.environ['BBO_NO_ADMIN'] = _old_env
+# v2.0.56：收得到也要寫出來（12/11 使用者：打開看不出來是不是系統管理員）
+_al = bbo_core.admin_line
+check('找到遊戲視窗時：收得到、收不到都印一行；查不到不印',
+      '收得到' in _al(True, True) and '收不到' in _al(True, False) and '收得到' in _al(False, False)
+      and '收得到' in _al(False, True) and _al(None, True) is None and _al(True, None) is None
+      and '系統管理員' in _al(True, True) and '一般權限' in _al(True, False), _al(True, False))
+check('收集器一開就寫自己是系統管理員還是一般權限',
+      '系統管理員' in bbo_collector.show_admin(_A(), elevated=True)
+      and '一般權限' in bbo_collector.show_admin(_A(), elevated=False)
+      and (os.name == 'nt' or bbo_collector.show_admin(_A()) is None))
 shutil.rmtree(TMP, ignore_errors=True)
 print('\n' + ('全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)))
 sys.exit(1 if fails else 0)

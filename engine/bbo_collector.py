@@ -1183,6 +1183,7 @@ def main(argv=None):
     print(f"BBO 逐球紀錄 v{VERSION}")
     if ensure_admin(args, argv):
         sys.exit(bbo_core.RELAUNCHED)
+    show_admin(args)
     if args.after_update:
         print("[更新] 已更新到這個版本")
     if args.db is None:
@@ -1227,6 +1228,20 @@ def ensure_admin(args, argv, elevated=None, relaunch=None):
     print("[權限] 沒有切換成系統管理員（按了「否」），照一般權限繼續：收不到你在遊戲裡按的鍵")
     os.environ["BBO_NO_ADMIN"] = "1"    # 更新完自動重開時不再問（新視窗會繼承）
     return False
+
+
+def show_admin(args, elevated=None):
+    """v2.0.56：開頭印一行、視窗標題也寫「系統管理員／一般權限」，一看就知道收不收得到按鍵（12/11 使用者：打開看不出來）"""
+    if elevated is None:
+        if not IS_WIN:
+            return None
+        elevated = bbo_core.is_elevated()
+    line = bbo_core.self_line(elevated)
+    if line:
+        print(line)
+    if elevated is not None:
+        bbo_core.set_console_title(f"BBO 逐球紀錄 v{VERSION}｜{'系統管理員' if elevated else '一般權限'}")
+    return line
 
 
 def check_update_async():
