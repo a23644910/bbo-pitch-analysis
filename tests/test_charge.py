@@ -5,6 +5,7 @@
 import csv
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -111,14 +112,30 @@ cl = learn.charge_lines(rows_c)
 check('報告：同一張卡同一個球種比自己：集越多越快、轉越多', '跟球速相關 +1.00（24 球）' in cl[1] and '跟轉彎相關 +0.9' in cl[1]
       and '集 9 成以上比不到 7 成快 +7.5 km/h（2 組）' in cl[1] and '轉彎 2.' in cl[1], str(cl))
 # 對手打擊：9 成以上 10 球（揮 8：打出去 4（界內 2 上壘 1）、揮空 4）、不到 7 成 10 球（揮 2：都打出去）
-oc = [{'pitcher_side': 'me', 'pit_charge': '0.95', 'pitch': 'X', 'source': 'video_own',
+oc = [{'pitcher_side': 'me', 'pit_charge': '0.95', 'pitch': 'X', 'source': 'video_own', 'strikes': '0', 'balls': '0',
        'result': 'CONTACT' if i < 4 else 'STRIKE' if i < 8 else 'BALL', 'swing': '1' if i < 8 else '0',
        'outcome': ['safe', 'out', 'foul', 'foul'][i] if i < 4 else ''} for i in range(10)]
-oc += [{'pitcher_side': 'me', 'pit_charge': '0.5', 'pitch': 'X', 'source': 'video_own',
+oc += [{'pitcher_side': 'me', 'pit_charge': '0.5', 'pitch': 'X', 'source': 'video_own', 'strikes': '0', 'balls': '0',
         'result': 'CONTACT' if i < 2 else 'STRIKE', 'swing': '1' if i < 2 else '0', 'outcome': ''} for i in range(10)]
 cl2 = learn.charge_lines(oc)
 check('報告：集多少 → 對手揮了幾 %、揮空幾 %', any('9 成以上 10 球 對手揮 80%、揮了揮空 50%' in x and '不到 7 成 10 球 對手揮 20%、揮了揮空 0%' in x
                                          for x in cl2), str(cl2))
+
+# 照球數調過：集滿的球都在兩好球（打者本來就常揮、常揮空）、點放都在兩好球前 → 不調看起來集滿揮空多；
+# 兩種球數裡集滿、點放其實一樣 → 調過之後一樣
+def mk(ch, k, two, sw, miss):
+    return [{'pitcher_side': 'me', 'pit_charge': str(ch), 'pitch': 'X', 'source': 'video_own', 'strikes': '2' if two else '0',
+             'balls': '0', 'result': 'STRIKE' if i < miss else 'CONTACT' if i < sw else 'BALL',
+             'swing': '1' if i < sw else '0', 'outcome': 'out' if miss <= i < sw else ''} for i in range(k)]
+cc = (mk(0.95, 40, True, 30, 18) + mk(0.95, 20, False, 8, 2)        # 集滿：兩好球 40 球（揮 75%、揮空 60%）、兩好球前 20 球（40%、25%）
+      + mk(0.5, 20, True, 15, 9) + mk(0.5, 40, False, 16, 4))         # 點放：兩好球 20 球（揮 75%、揮空 60%）、兩好球前 40 球（40%、25%）
+cl3 = learn.charge_lines(cc)
+alls = [x for x in cl3 if '對手打擊（全部）' in x]
+adj = [x for x in cl3 if '照球數調過' in x]
+nums = re.findall(r'對手揮 (\d+)%、揮了揮空 (\d+)%', adj[0]) if adj else []
+check('報告：照球數調過（兩好球時本來就常揮空，不算成集氣的）', alls and '9 成以上 60 球 對手揮 63%、揮了揮空 53%' in alls[0]
+      and '不到 7 成 60 球 對手揮 52%、揮了揮空 42%' in alls[0] and len(nums) == 2 and nums[0] == nums[1]
+      and any(x.strip().startswith('兩好球前：') for x in cl3) and any(x.strip().startswith('兩好球：') for x in cl3), str(cl3))
 shutil.rmtree(TMP, ignore_errors=True)
 print('\n' + ('全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)))
 sys.exit(1 if fails else 0)

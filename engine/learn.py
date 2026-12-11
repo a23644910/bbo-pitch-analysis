@@ -380,12 +380,91 @@ def pitch_key_lines(rows):
 
 
 CHARGE_BINS = ((0.9, 1.01, '9 成以上'), (0.7, 0.9, '7～9 成'), (0.0, 0.7, '不到 7 成'))
+COUNT_SPLIT = (('two_before', '兩好球前'), ('two', '兩好球'))
+
+
+def _two(r):
+    """球數：兩好球（'two'）／兩好球前（'two_before'）／不知道（None）"""
+    try:
+        return 'two' if int(r.get('strikes')) >= 2 else 'two_before'
+    except (TypeError, ValueError):
+        return None
+
+
+def _opp(b):
+    """對手打擊：這些球裡對手揮了幾球、揮空幾球、打出去幾球、界內幾球、上壘幾球"""
+    import batbox
+    c = Counter(n=len(b))
+    for r in b:
+        res = r.get('result')
+        if ('1' if res == 'CONTACT' else batbox.swing_of(r)) != '1':
+            continue
+        c['sw'] += 1
+        if res == 'CONTACT':
+            c['con'] += 1
+            o = r.get('outcome')
+            if o in ('out', 'safe'):
+                c['fair'] += 1
+                c['safe'] += o == 'safe'
+        elif res == 'STRIKE':
+            c['miss'] += 1
+    return c
+
+
+def _opp_text(nm, c, min_n=10):
+    if c['n'] < min_n:
+        return ''
+    p = f"{nm} {c['n']} 球 對手揮 {100 * c['sw'] / c['n']:.0f}%"
+    if c['miss'] + c['con']:
+        p += f"、揮了揮空 {100 * c['miss'] / (c['miss'] + c['con']):.0f}%"
+    if c['fair'] >= 5:
+        p += f"、打出去界內上壘 {100 * c['safe'] / c['fair']:.0f}%"
+    return p
+
+
+def _charge_opp_lines(rs):
+    """集氣分三段 → 對手怎麼打：全部一行、照球數調過一行（兩好球前、兩好球各佔的比例當成一樣，
+    兩好球時打者本來就比較常揮、揮空，你兩好球時又比較常集滿 → 不調會把球數的影響算成集氣的）、兩好球前／兩好球各一行"""
+    bins = [(nm, [r for r in rs if lo <= _f(r['pit_charge']) < up]) for lo, up, nm in CHARGE_BINS]
+    out = []
+    parts = [t for t in (_opp_text(nm, _opp(b)) for nm, b in bins) if t]
+    if parts:
+        out.append('對手打擊（全部）：' + '｜'.join(parts))
+    # 照球數調過：每一段在兩好球前／兩好球各自的「揮了幾 %」「揮了揮空幾 %」，用全部球（揮了的球）在兩好球前／兩好球的比例加權
+    share_n, share_sw = Counter(), Counter()
+    for r in rs:
+        g = _two(r)
+        if g:
+            share_n[g] += 1
+            c = _opp([r])
+            share_sw[g] += c['miss'] + c['con']
+    adj = []
+    for nm, b in bins:
+        sw_rate = miss_rate = 0.0
+        ok = True
+        for g, _ in COUNT_SPLIT:
+            c = _opp([r for r in b if _two(r) == g])
+            wn = share_n[g] / max(1, sum(share_n.values()))
+            ws = share_sw[g] / max(1, sum(share_sw.values()))
+            if (wn and c['n'] < 5) or (ws and c['miss'] + c['con'] < 3):
+                ok = False
+                break
+            sw_rate += wn * (c['sw'] / c['n'] if c['n'] else 0)
+            miss_rate += ws * (c['miss'] / (c['miss'] + c['con']) if c['miss'] + c['con'] else 0)
+        if ok:
+            adj.append(f"{nm} 對手揮 {100 * sw_rate:.0f}%、揮了揮空 {100 * miss_rate:.0f}%")
+    if adj:
+        out.append('照球數調過（兩好球前、兩好球的比例當成一樣）：' + '｜'.join(adj))
+    for g, gname in COUNT_SPLIT:
+        parts = [t for t in (_opp_text(nm, _opp([r for r in b if _two(r) == g]), 5) for nm, b in bins) if t]
+        if parts:
+            out.append(f'{gname}：' + '｜'.join(parts))
+    return out
 
 
 def charge_lines(rows):
     """你們這隊投球（2.0.46 起；直播用 tools/dev/add_charge.py 補）：畫面上的集氣條集到幾成 →
     同一張卡同一個球種裡比自己：球速、最後轉多少；對手揮了幾 %、揮了揮空幾 %、打出去上壘幾 %（outcome 要先標好）"""
-    import batbox
     cs = [r for r in rows if _f(r.get('pit_charge')) is not None and r.get('pitcher_side') in ('me', 'mate')]
     if not cs:
         return ['集氣條：還沒有紀錄（收集器 2.0.46 起你們這隊投球時讀；以前的直播用 tools/dev/add_charge.py 補）']
@@ -398,38 +477,14 @@ def charge_lines(rows):
         ch = [_f(r['pit_charge']) for r in rs]
         # 直播每格都讀；比賽當下每 0.1～0.2 秒讀一次、條每 0.1 秒長約一成 → 讀到的比放開那一刻少最多一兩成，不說「集滿」
         hi = sum(1 for c_ in ch if c_ >= 0.9)
-        out.append(f"{name}投球的集氣條：{len(rs)} 球，集到的中位數 {100 * st.median(ch):.0f}%、9 成以上 {100 * hi / len(rs):.0f}%")
+        out.append(f"{name}投球的集氣條：{len(rs)} 球，集到的中位數 {100 * st.median(ch):.0f}%、9 成以上 {100 * hi / len(rs):.0f}%"
+                   + ('（你的畫面上多半看不到隊友的條，這些可能是誰投的記錯，先不看）' if side == 'mate' else ''))
+        if side == 'mate':
+            continue
         t = _effect_text(_effect(rs, lambda r: _f(r.get('pit_charge')), groups, 0.9, 0.7), '集 9 成以上', '不到 7 成')
         if t:
             out.append('  ' + t)
-        parts = []
-        for lo, up, nm in CHARGE_BINS:
-            b = [r for r in rs if lo <= _f(r['pit_charge']) < up]
-            sw = miss = con = safe = fair = 0
-            for r in b:
-                res = r.get('result')
-                s_ = '1' if res == 'CONTACT' else batbox.swing_of(r)
-                if s_ != '1':
-                    continue
-                sw += 1
-                if res == 'CONTACT':
-                    con += 1
-                    o = r.get('outcome')
-                    if o in ('out', 'safe'):
-                        fair += 1
-                        safe += o == 'safe'
-                elif res == 'STRIKE':
-                    miss += 1
-            if len(b) < 10:
-                continue
-            p = f"{nm} {len(b)} 球 對手揮 {100 * sw / len(b):.0f}%"
-            if miss + con:
-                p += f"、揮了揮空 {100 * miss / (miss + con):.0f}%"
-            if fair >= 5:
-                p += f"、打出去界內上壘 {100 * safe / fair:.0f}%"
-            parts.append(p)
-        if parts:
-            out.append('  對手打擊（球數、局面不同，先看看就好）：' + '｜'.join(parts))
+        out += ['  ' + x for x in _charge_opp_lines(rs)]
     return out
 
 
