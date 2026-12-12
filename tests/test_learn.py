@@ -144,6 +144,11 @@ check('框放哪一種格子：四個角／邊／正中', learn.cell_class(0, 0)
 kr = [dict(data[0], key_swing='A', key_dt='-0.05', key_n=1), dict(data[1], key_swing='S', key_dt='0.02', key_n=1)]
 kl = learn.key_lines(kr + [dict(data[2], key_n=0, result='STRIKE', swing='0')])
 check('按鍵報告：揮哪一種、早晚', any('揮哪一種：A 1 次、S 1 次' == x for x in kl), str(kl))
+# 揮棒偵測 vs 按鍵：沒有記到按鍵的場次（以前的直播）不能算成「你沒按」
+old = [dict(data[i], game='old', result='STRIKE', swing='1', key_n='') for i in range(10, 30)]
+kl2 = learn.key_lines(kr + [dict(data[2], key_n=0, result='STRIKE', swing='0')] + old)
+cmp_line = [x for x in kl2 if x.startswith('揮棒偵測 vs 你的按鍵')]
+check('揮棒偵測 vs 按鍵：沒記到按鍵的場次不算', cmp_line and '你沒按 0' in cmp_line[0] and '/22 ' not in cmp_line[0], str(cmp_line))
 rep = learn.report(data)
 check('學習報告有五段', sum(1 for x in rep if x.startswith('## ')) == 5, str([x for x in rep if x.startswith('## ')]))
 

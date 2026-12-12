@@ -257,9 +257,12 @@ def key_lines(rows):
             out.append('每個球種：' + '、'.join(parts))
     c = Counter(r['key_swing'] for r in ks)
     out.append('揮哪一種：' + '、'.join(f'{k} {v} 次' for k, v in sorted(c.items())))
+    # 只比有記到按鍵的場次（v2.0.59）：以前的直播、2.0.45 以前、沒有系統管理員權限的場次 key_n 也是空白，
+    # 混進來會變成「偵測說有揮、你沒按」（12/13 每晚報告 372 球裡 99 球，多半是這種）
+    keyed = {r.get('game') for r in rows if r.get('key_swing') or r.get('key_pitch')}
     agree = Counter()
     for r in rows:
-        if r.get('result') not in ('STRIKE', 'BALL') or r.get('mybox_col') in (None, ''):
+        if r.get('result') not in ('STRIKE', 'BALL') or r.get('mybox_col') in (None, '') or r.get('game') not in keyed:
             continue
         sw = batbox.swing_of(r)
         if sw in ('1', '0') and 'key_n' in r:
