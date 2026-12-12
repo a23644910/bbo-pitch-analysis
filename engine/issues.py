@@ -274,7 +274,10 @@ def _new_in_db(gd, rows, db_folder, source):
                 continue
             games = m.get('games') or []
             first = m.get('first_seen') or ''
-            is_new = games == [game_id] if games else (start is not None and first >= start)
+            # 開著連打好幾場時，資料庫記的是分開的 bbo_…_1、bbo_…_2（split_games）：都算這次（v2.0.58；以前只認 [game_id]，
+            # 連打的場次從來不問新投手卡的名字，Gemini 判讀也就不會幫它們取名字）
+            is_new = (all(g == game_id or g.startswith(game_id + '_') for g in games) if games
+                      else (start is not None and first >= start))
             if not is_new:
                 continue
             img = ''

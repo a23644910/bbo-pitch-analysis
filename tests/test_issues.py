@@ -25,7 +25,7 @@ def row(i, t, b, s, o, res, pitch='四縫線', speed='150.1', **kw):
     return r
 
 
-def run(rows, source='test'):
+def run(rows, source='test', db=None):
     d = tempfile.mkdtemp(prefix='bbo_20261207_120000_')
     gd = os.path.join(d, 'bbo_20261207_120000')
     os.makedirs(gd)
@@ -35,7 +35,7 @@ def run(rows, source='test'):
         w.writerows(rows)
     with open(os.path.join(gd, 'events.csv'), 'w', newline='', encoding='utf-8-sig') as f:
         f.write('type,idx,unix_time,time,info\n')
-    issues.write(gd, None, source=source)
+    issues.write(gd, db, source=source)
     with open(os.path.join(gd, 'issues.json'), encoding='utf-8') as f:
         return json.load(f)
 
@@ -78,4 +78,16 @@ res = run(low, source='video_own')
 cp = [i for i in res['issues'] if i['type'] == 'check_pitch']
 assert len(cp) == 1 and cp[0]['guess'] == 'JH滑球' and cp[0]['idx'] == 1 and cp[0]['detail']['pitches'] == 3, cp
 assert 'check_pitch' not in types(run(low)), '即時（非影片）不問'
+# 4. 新投手卡：開著連打好幾場時資料庫記的是 bbo_…_1、bbo_…_2，也要問（12/12 筆電連打兩場，12 張新卡都沒問）
+db = tempfile.mkdtemp(prefix='bbo_db_')
+cards = {'P0001': {'games': ['bbo_20261207_120000_1', 'bbo_20261207_120000_2'], 'first_seen': '2026-12-07 12:01'},
+         'P0002': {'games': ['bbo_20261207_120000'], 'first_seen': '2026-12-07 12:01'},
+         'P0003': {'games': ['bbo_20261206_200000_1', 'bbo_20261207_120000_2'], 'first_seen': '2026-12-06 20:01'},
+         'P0004': {'games': ['bbo_20261207_120000_1'], 'first_seen': '2026-12-07 12:01', 'name': '17 史博威'},
+         'P0005': {'games': ['bbo_20261207_1200001'], 'first_seen': '2026-12-07 12:01'}}
+with open(os.path.join(db, 'pitchers.json'), 'w', encoding='utf-8') as f:
+    json.dump(cards, f)
+two = [row(i + 1, i * 9, 0, 0, 0, 'BALL', pitcher_id=f'P000{i % 5 + 1}', game_no=1 + i // 5) for i in range(10)]
+nc = sorted(i['detail']['pid'] for i in run(two, db=db)['issues'] if i['type'] == 'new_pitcher_card')
+assert nc == ['P0001', 'P0002'], nc   # 以前見過的（P0003）、有名字的（P0004）、別的場次（P0005）不問
 print(f'問題紀錄規則測試通過（正常 {len(ok)} 球 0 個問題；故意做錯的 {len(bad)} 球抓到 {len(t)} 個：{", ".join(sorted(set(t)))}）')
