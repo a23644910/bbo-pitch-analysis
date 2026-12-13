@@ -49,3 +49,5 @@ jobs:
         run: python tests/test_charge.py
       - name: Gemini 判讀＋每晚整理成 GitHub issue（假的 Gemini、假的 GitHub）
         run: python tests/test_judge.py
+      - name: 效能（每圈各段計時、大廳讀慢一點、掉幀測試工具的統計）
+        run: python tests/test_perf.py
