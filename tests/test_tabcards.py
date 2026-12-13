@@ -428,6 +428,24 @@ for i in range(10):
 gl = movement.grade_lines(gr_rows)
 check('同一個球種、卡上的等級不同：球速、轉彎', gl == ['四縫線：上 150.0 km/h、轉 0.6 格（10 球、1 張卡）｜最上 160.0 km/h、轉 0.3 格（10 球、1 張卡）'], str(gl))
 
+# 12/13 桌機收集、看圖標的球種名字（tests/baseline/tab/names，v2.0.60）：比賽當下的小圖用內建樣板都要認對、直播 jpg 九成以上，都不能認錯
+ND = os.path.join(D, 'names')
+zb = np.load(os.path.join(ROOT, 'engine', T.NAMES_FILE))
+builtin = {}
+for k in zb.files:
+    builtin.setdefault(k.split('|')[1], []).append(zb[k].astype(np.float32))
+nres, nwrong = {'live': [0, 0], 'video': [0, 0]}, []
+with open(os.path.join(ND, 'names.csv'), encoding='utf-8') as f:
+    for r in csv.DictReader(f):
+        im = cv2.imdecode(np.fromfile(os.path.join(ND, r['file']), dtype=np.uint8), cv2.IMREAD_COLOR)
+        got = T.match_name(T.name_feat(BTN.slot_window(im)), builtin)[0]
+        nres[r['src']][0] += got == r['name']
+        nres[r['src']][1] += 1
+        if got and got != r['name']:
+            nwrong.append((r['file'], r['name'], got))
+check(f'標好的球種名字 {len(builtin)} 種：比賽當下 {nres["live"][0]}/{nres["live"][1]} 全對、直播 jpg {nres["video"][0]}/{nres["video"][1]}、沒有認錯',
+      nres['live'][0] == nres['live'][1] > 0 and nres['video'][0] >= 0.9 * nres['video'][1] and not nwrong, str(nwrong[:3]))
+
 shutil.rmtree(TMP, ignore_errors=True)
 print()
 if fails:

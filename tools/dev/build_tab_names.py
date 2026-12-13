@@ -6,7 +6,8 @@
 - tests/baseline/tab/pitch_menus.csv：投手卡小圖（p1210_*.png，左上角在 1920 畫面的 (1625, 740)）每一格的球種、等級。
 - tests/baseline/tab/names/names.csv（有的話）：一格一格的小圖（tools/dev/collect_tab_names.py 存的，
   左上角＝tabcards.slot_box(k) 的左上角）＋看圖標的球種：file,name。
-同一個球種最多留 MAX_PER_NAME 個樣板（不同等級＝不同顏色的優先；亮度看的，顏色本來就差不多）。加了標好的小圖就重跑、升版本。
+同一個球種最多留 MAX_PER_NAME 個樣板（v2.0.60 3 → 6：直播 jpg 的糊樣子也留得下；不同等級＝不同顏色的優先；亮度看的，顏色本來就差不多）。
+- names.csv 的 src（live／video）只給測試用（tests/test_tabcards.py：比賽當下的都要認對）。加了標好的小圖就重跑、升版本。
 """
 import csv
 import os
@@ -20,7 +21,7 @@ sys.path.insert(0, os.path.join(ROOT, 'engine'))
 import tabcards  # noqa: E402
 
 PANEL = (tabcards.PANEL_X, tabcards.PANEL_Y + tabcards.PIT_DY)   # 投手卡小圖的左上角（1920 畫面）
-MAX_PER_NAME = 3
+MAX_PER_NAME = 6
 
 
 def _imread(p):
@@ -74,7 +75,7 @@ def build(out_path=None, base=None):
         got = {t for t, _ in pick}
         pick += [(tag, win) for g, tag, win in ss if tag not in got]
         for tag, win in pick[:MAX_PER_NAME]:
-            z[f'name|{name}|{tag}'] = tabcards._center(tabcards.name_feat(win))
+            z[f'name|{name}|{tag}'] = tabcards._center(tabcards.name_feat(win)).astype(np.float16)   # 讀的時候轉回 float32；檔小一半
     p = out_path or os.path.join(ROOT, 'engine', tabcards.NAMES_FILE)
     np.savez_compressed(p, **z)
     tabcards.name_templates(reload=True)
