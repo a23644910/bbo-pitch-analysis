@@ -594,12 +594,21 @@ def parse_menu(s):
 
 def menu_vote(c):
     """一張卡讀到的球種表（menu_str 的字串 → 次數）→ 多數決的球種表字串。
-    每一格分開投票：認得的名字優先（同一格有一次讀成 ? 不算反對）；格數用最多次的。都沒有回 ''"""
+    每一格分開投票：認得的名字優先（同一格有一次讀成 ? 不算反對）；格數用最多次的。都沒有回 ''
+    等級（顏色）的組合跟最多次的不一樣的讀法不算（別張卡混進來）"""
     if not c:
         return ''
+    # 別張卡的球種表混進來（TAB 那時候算成別的投手卡：換局、換投手的時候）：每一格的等級跟最多次的那種組合對不上就不算（v2.0.60）。
+    # 12/13 桌機：P0240 第 6 格讀到 40 次認不出來的「羅力指叉（極上）」，被別張卡的「指叉球（超上）」幾次就蓋過去（? 不算反對）
+    parsed = [(parse_menu(s), n) for s, n in c.items()]
+    sig = Counter()
+    for m, n in parsed:
+        sig[tuple(g for _, g in m)] += n
+    top = max(sig.items(), key=lambda x: (x[1], len(x[0])))[0]
     lens, names, grades = Counter(), defaultdict(Counter), defaultdict(Counter)
-    for s, n in c.items():
-        m = parse_menu(s)
+    for m, n in parsed:
+        if any(g and t and g != t for (_, g), t in zip(m, top)):
+            continue
         lens[len(m)] += n
         for i, (nm, g) in enumerate(m):
             if nm and nm != '?':

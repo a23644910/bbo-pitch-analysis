@@ -58,9 +58,12 @@ def tab_frames(game_dir):
 
 
 def card_at(pts, t):
-    """TAB 那時候的投手卡：之後 NEXT_SEC 秒內第一球的 pitcher_id，沒有就之前 PREV_SEC 秒內最後一球的"""
+    """TAB 那時候的投手卡：之後 NEXT_SEC 秒內第一球的 pitcher_id，沒有就之前 PREV_SEC 秒內最後一球的。
+    前後兩球都有、卻是不同張卡（換局、換投手的時候按 TAB）→ 不知道 TAB 是哪一張，回 ''（v2.0.60：12/13 桌機球種表混到別張卡）"""
     nxt = [p for u, p in pts if t <= u <= t + NEXT_SEC and p]
     prv = [p for u, p in pts if t - PREV_SEC <= u < t and p]
+    if nxt and prv and nxt[0] != prv[-1]:
+        return ''
     return nxt[0] if nxt else (prv[-1] if prv else '')
 
 

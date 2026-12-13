@@ -300,6 +300,13 @@ check('球種表字串＋解析', T.menu_str([{'name': '四縫線', 'grade': '�
 mv = T.menu_vote(Counter({'四縫線:最上|?:上|滑球:上': 2, '四縫線:最上|阿草指叉:上|滑球:上': 1, '四縫線:最上|阿草指叉:上': 1}))
 check('球種表多數決：每一格分開投，讀成 ? 的不算反對；格數用最多次的', mv == '四縫線:最上|阿草指叉:上|滑球:上', mv)
 check('球種表多數決：同一格兩個名字一樣多 → ?', T.menu_vote(Counter({'A:上': 1, 'B:上': 1})) == '?:上')
+mix = T.menu_vote(Counter({'四縫線:極上|C-變速:最上|?:極上': 5, '四縫線:極上|C-變速:最上|指叉球:超上': 2}))
+check('球種表多數決：別張卡（等級組合不一樣）混進來不算，認不出來的那格不會被別張卡的名字蓋掉', mix == '四縫線:極上|C-變速:最上|?:極上', mix)
+import add_throws as ADT  # noqa: E402
+pts_ = [(100.0, 'P1'), (110.0, 'P1'), (150.0, 'P2'), (160.0, 'P2')]
+check('以前的場次：TAB 前後兩球同一張卡才算；換投手、換局之間按的 TAB 不算',
+      ADT.card_at(pts_, 105.0) == 'P1' and ADT.card_at(pts_, 130.0) == '' and ADT.card_at(pts_, 155.0) == 'P2'
+      and ADT.card_at(pts_, 50.0) == 'P1' and ADT.card_at(pts_, 170.0) == 'P2')
 mrows = [{'pitcher_id': 'P1', 'pitch': '滑球'}, {'pitcher_id': 'P1', 'pitch': '曲球'}, {'pitcher_id': 'P2', 'pitch': '滑球'}]
 nfm = T.fill_menus(mrows, {'P1': Counter({'四縫線:最上|滑球:上': 2})})
 check('球種表寫進這張卡的每一球；這球的球種在表上的等級', nfm == 2 and T.pitch_grade(mrows[0]) == '上'
