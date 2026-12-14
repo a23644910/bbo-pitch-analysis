@@ -133,7 +133,7 @@ check('all_pitches.csv 只改這場', nw == 3 and got == [('123202', 'L'), ('123
 # ---- 打者卡（v2.0.40，P4-4）：五項等級看顏色、卡的天氣
 with open(os.path.join(D, 'batters.csv'), encoding='utf-8') as f:
     blabels = list(csv.DictReader(f))
-KEYS = ('power', 'hit', 'speed', 'arm', 'defense', 'wx')
+KEYS = ('power', 'hit', 'speed', 'arm', 'defense', 'wx', 'wx2')     # wx2：第二個天氣（v2.0.64；灰＝灰色的圓，待確認是陰天還是沒有）
 
 
 def bframe(crop, zone=False):
@@ -155,11 +155,13 @@ for r in blabels:
                                ('jpg', cv2.imdecode(cv2.imencode('.jpg', f, [cv2.IMWRITE_JPEG_QUALITY, 80])[1], 1), 1.0, True)):
         got = T.batter(im, s, lossy)
         w2 = dict(want, wx=want['wx'] if not lossy or want['wx'] in ('晴', '陰') else '')   # jpg：藍色的（雨、雪）不認
+        if lossy and got and got.get('wx2') in ('', want['wx2']) and want['wx2'] != '晴':
+            w2['wx2'] = got['wx2']          # jpg 的第二個天氣：只有晴一定要認得，其他讀不到也行（不能認錯）
         ok[name] += got == w2
-        if got != want:
+        if got != w2:
             bad.append((r['file'], name, got))
 nb = len(blabels)
-check(f'打者卡 {nb} 張（12/10 那場 10 張卡）：等級＋卡的天氣，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認、其他都對',
+check(f'打者卡 {nb} 張（12/10 那場 10 張卡）：等級＋卡的天氣＋第二個天氣，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認、其他都對',
       all(v == nb for v in ok.values()) and len(ok) == 4, f'{dict(ok)} {bad[:3]}')
 check('沒有 TAB 的畫面 → 沒有打者卡', T.batter(blank) is None)
 
@@ -423,6 +425,16 @@ check('收集：認不出來的 2 種名字各一張小圖（同一個字形併�
       len(gr) == 2 and all(r['reads'] == '2' for r in idx) and all('阿草指叉' in r['hint'] for r in idx)
       and os.path.exists(outd + '.zip') and len(os.listdir(os.path.join(outd, 'known'))) == 4, str(idx))
 T.name_templates(reload=True)
+
+# 收集打者卡的潛能、名字條（v2.0.64）：gd2 的兩張 TAB（兩張不同的打者卡）→ 打者卡名字條 2 種、潛能 1～2 種
+import collect_tab_cards as CTC  # noqa: E402
+outc = os.path.join(TMP, 'tabcards_out')
+grc = CTC.collect([gd2], outc, log=lambda *a: None)
+with open(os.path.join(outc, 'index.csv'), encoding='utf-8-sig') as f:
+    idxc = list(csv.DictReader(f))
+check('收集潛能、名字條：兩張不同的打者卡 → 名字條 2 種、每組有五項等級的提示、打包成 zip',
+      len(grc['name_b']) == 2 and 1 <= len(grc['title_b']) <= 2 and all(r['hint'] for r in idxc if r['kind'] == 'name_b')
+      and os.path.exists(outc + '.zip'), str(idxc))
 
 # 球種等級 vs 球速、轉彎（不同的卡混在一起比）
 import movement  # noqa: E402

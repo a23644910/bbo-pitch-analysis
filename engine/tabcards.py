@@ -158,10 +158,15 @@ GRADE_CELLS = {'power': (1733, 975, 1816, 990), 'hit': (1819, 975, 1903, 990), '
                'arm': (1819, 995, 1903, 1010), 'defense': (1733, 1016, 1816, 1030)}
 GRADE_NAME = {'power': '力量', 'hit': '打擊', 'speed': '速度', 'arm': '傳球', 'defense': '守備力'}
 GRADES = ('上', '最上', '超上', '極上')
-WX_BOX = (1704, 941, 1723, 961)      # 卡圖右上角上面那個圖示＝卡的天氣（下面小的是第二個天氣，還沒讀）
+WX_BOX = (1704, 941, 1723, 961)      # 卡圖右上角上面那個圖示＝卡的天氣（下面小的是第二個天氣：WX2_BOX）
+WX2_BOX = (1698, 950, 1728, 984)     # 第二個天氣（打者卡才有；v2.0.64）：在這塊裡找圖示中間的符號
+WX2_CEN = (14.5, 14.5)               # 符號中心大約在 WX2_BOX 裡的這個位置（一般卡、傳說卡差 4～5 像素）
 WX_FILL_RAIN, WX_FILL_SNOW = 0.6, 0.52   # 藍色那塊佔外框幾成：雨傘 0.65～0.71、雪花 0.44～0.49
 COUNTER = {'晴': '陰', '陰': '晴', '雨': '雪', '雪': '雨'}   # 相剋（遊戲知識庫）
 PANEL_X, PANEL_Y = 1625, 904         # tests/baseline/tab 的打者卡小圖（b1210_*.png）左上角在 1920 畫面的位置
+# 潛能（標題列星星右邊那串字，例如「爆發力訓練」；沒有潛能的卡是空的）、名字條（卡圖下面「06 陳金鋒」）——v2.0.64 先收集看圖標，還沒讀
+TITLE_BOX = (1728, 912, 1830, 930)   # 打者卡（投手卡往上 PIT_DY）
+NAMEBAR_BOX = (1626, 1040, 1724, 1058)
 
 
 def _crop_br(frame, box, ui_scale=1.0):
@@ -233,6 +238,37 @@ def card_weather(icon, lossy=False):
     return ''
 
 
+def second_weather(icon, lossy=False):
+    """打者卡的第二個天氣（v2.0.64）：卡的天氣下面那個小圓圖示（WX2_BOX 那塊）→ 晴／雪／雨／灰／''（沒有）。
+    小圓裡的符號：晴＝紅色太陽、雪＝淺藍雪花、雨＝深藍雨傘；灰＝整個灰色的圓（可能是陰天，也可能是還沒有第二個天氣，待確認）。
+    投手卡沒有這個圖示。12/10 那場 30 張 TAB（10 張打者卡）照看圖標的答案全對（一張卡沒有圖示 → ''）。
+    lossy（直播 jpg）：雪、雨分不清楚 → 藍色的不認。"""
+    if icon is None or icon.size == 0:
+        return ''
+    hsv = cv2.cvtColor(icon, cv2.COLOR_BGR2HSV).astype(int)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    masks = (('晴', ((h <= 8) | (h >= 170)) & (s > 120) & (v > 150), 35, 8),     # 符號：4×4～7×7、13～31 點
+             ('雪', (h >= 95) & (h <= 125) & (s > 60) & (v > 205), 35, 8),
+             ('雨', (h >= 100) & (h <= 130) & (s > 120) & (v > 90) & (v <= 205), 35, 8),
+             ('灰', (s < 40) & (v > 105) & (v < 225), 80, 11))                   # 整個灰色的圓：8×9、約 60 點
+    best = None
+    for k, m, amax, wmax in masks:
+        if best is not None and k == '灰':
+            break                 # 有顏色的符號優先（雨傘旁邊的白底也算灰）
+        n, _, st, cen = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
+        for i in range(1, n):
+            x, y, w, hh, a = st[i]
+            if not (5 <= a <= amax and w <= wmax and hh <= wmax):
+                continue          # 太小是雜點、太大是卡圖背景
+            if np.hypot(cen[i][0] - WX2_CEN[0], cen[i][1] - WX2_CEN[1]) > 6.5:
+                continue
+            if best is None or a > best[1]:
+                best = (k, a)
+    if best is None or (lossy and best[0] in ('雪', '雨')):
+        return ''
+    return best[0]
+
+
 def batter(frame, ui_scale=1.0, lossy=False):
     """TAB 畫面右下的打者卡：{'power','hit','speed','arm','defense'：等級, 'wx'：卡的天氣}；不是 TAB 畫面回傳 None。
     lossy：直播／jpg（藍色的天氣圖示不認，見 card_weather）"""
@@ -240,6 +276,7 @@ def batter(frame, ui_scale=1.0, lossy=False):
         return None
     out = {k: grade_of(_crop_br(frame, b, ui_scale)) for k, b in GRADE_CELLS.items()}
     out['wx'] = card_weather(_crop_br(frame, WX_BOX, ui_scale), lossy)
+    out['wx2'] = second_weather(_crop_br(frame, WX2_BOX, ui_scale), lossy)
     return out
 
 
@@ -299,14 +336,14 @@ def card_key(b):
 
 
 # 打者卡 → 每一球（這個打席的球都寫同一張卡）
-BAT_FIELDS = ('bat_power', 'bat_hit', 'bat_speed', 'bat_arm', 'bat_def', 'bat_wx')
+BAT_FIELDS = ('bat_power', 'bat_hit', 'bat_speed', 'bat_arm', 'bat_def', 'bat_wx', 'bat_wx2')
 BAT_NEXT_SEC = 60.0      # TAB 之後多久內的第一球才算同一個打席
 
 
 def bat_fields(b):
     """batter() → 每一球要寫的欄位"""
     return {'bat_power': b.get('power', ''), 'bat_hit': b.get('hit', ''), 'bat_speed': b.get('speed', ''),
-            'bat_arm': b.get('arm', ''), 'bat_def': b.get('defense', ''), 'bat_wx': b.get('wx', '')}
+            'bat_arm': b.get('arm', ''), 'bat_def': b.get('defense', ''), 'bat_wx': b.get('wx', ''), 'bat_wx2': b.get('wx2', '')}
 
 
 def _num(v):
