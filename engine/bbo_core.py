@@ -496,6 +496,9 @@ class Hotkeys:
         self._last_tab = 0.0
         self.listener = None
         self.source = None
+        # v2.0.66：12/14 晚上桌機 3 場（系統管理員權限都對）一個遊戲鍵都沒記到、早上那場有 → 記下收到幾個鍵，下次看得出是哪一關擋掉的：
+        # game＝記到的遊戲鍵、not_fg＝遊戲鍵但那時候前面的視窗不是遊戲、other＝其他鍵（中文輸入法開著時字母鍵可能不是 a～z）
+        self.stats = collections.Counter()
         try:
             from pynput import keyboard
             self._kb = keyboard
@@ -510,20 +513,35 @@ class Hotkeys:
         kb = self._kb
         return key in (kb.Key.alt, kb.Key.alt_l, kb.Key.alt_r, getattr(kb.Key, "alt_gr", None))
 
+    def _name(self, key):
+        """pynput 的鍵 → 遊戲鍵的名字（a～z 裡的 wasdzxc、方向鍵）；不是就 None。
+        字母先看 char，再看 vk（v2.0.66：中文輸入法開著、或鍵盤配置不同時 char 可能是別的字或沒有）"""
+        kb = self._kb
+        ch = getattr(key, 'char', None)
+        if ch and ch.lower() in GAME_KEYS:
+            return ch.lower()
+        vk = getattr(key, 'vk', None)
+        if isinstance(vk, int) and 0x41 <= vk <= 0x5A and chr(vk).lower() in GAME_KEYS:
+            return chr(vk).lower()
+        return {kb.Key.up: 'up', kb.Key.down: 'down', kb.Key.left: 'left', kb.Key.right: 'right'}.get(key)
+
     def _on_press(self, key):
         kb = self._kb
         now = time.time()
         try:
-            ch = getattr(key, 'char', None)
-            name = ch.lower() if ch and ch.lower() in GAME_KEYS else \
-                {kb.Key.up: 'up', kb.Key.down: 'down', kb.Key.left: 'left', kb.Key.right: 'right'}.get(key)
+            name = self._name(key)
             if name and (self.source is None or self.source.is_foreground()):
+                self.stats['game'] += 1
                 if name not in self._down:            # 按住不放時 Windows 會一直重送按下：只記第一次
                     self._down.add(name)
                     self.game_keys.append((now, name))
                     self._event(now, name, 'down')
+            elif name:
+                self.stats['not_fg'] += 1
+            else:
+                self.stats['other'] += 1
         except Exception:
-            pass
+            self.stats['error'] += 1
         if self._is_alt(key):
             self.alt_down = True
         elif key == kb.Key.tab:
@@ -550,10 +568,7 @@ class Hotkeys:
 
     def _on_release(self, key):
         try:
-            kb = self._kb
-            ch = getattr(key, 'char', None)
-            name = ch.lower() if ch and ch.lower() in GAME_KEYS else \
-                {kb.Key.up: 'up', kb.Key.down: 'down', kb.Key.left: 'left', kb.Key.right: 'right'}.get(key)
+            name = self._name(key)
             if name and name in self._down:
                 self._down.discard(name)
                 self._event(time.time(), name, 'up')

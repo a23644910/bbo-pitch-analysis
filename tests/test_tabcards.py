@@ -133,7 +133,7 @@ check('all_pitches.csv 只改這場', nw == 3 and got == [('123202', 'L'), ('123
 # ---- 打者卡（v2.0.40，P4-4）：五項等級看顏色、卡的天氣
 with open(os.path.join(D, 'batters.csv'), encoding='utf-8') as f:
     blabels = list(csv.DictReader(f))
-KEYS = ('power', 'hit', 'speed', 'arm', 'defense', 'wx', 'wx2', 'train')     # wx2：第二個天氣（v2.0.64；灰＝灰色的圓，待確認是陰天還是沒有）
+KEYS = ('power', 'hit', 'speed', 'arm', 'defense', 'wx', 'wx2', 'train', 'pot')     # wx2：第二個天氣（v2.0.64；灰＝灰色的圓，待確認是陰天還是沒有）；pot：潛能（v2.0.66）
 
 
 def bframe(crop, zone=False):
@@ -161,7 +161,7 @@ for r in blabels:
         if got != w2:
             bad.append((r['file'], name, got))
 nb = len(blabels)
-check(f'打者卡 {nb} 張（12/10 那場 10 張卡）：等級＋卡的天氣＋第二個天氣＋訓練種類，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認、其他都對',
+check(f'打者卡 {nb} 張（12/10 那場 10 張卡）：等級＋卡的天氣＋第二個天氣＋訓練種類＋潛能，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認、其他都對',
       all(v == nb for v in ok.values()) and len(ok) == 4, f'{dict(ok)} {bad[:3]}')
 check('沒有 TAB 的畫面 → 沒有打者卡', T.batter(blank) is None)
 
@@ -171,7 +171,7 @@ with open(os.path.join(D, 'pitchers.csv'), encoding='utf-8') as f:
 ok = Counter()
 bad = []
 for r in plabels:
-    want = {'sta': r['sta'], 'ctl': r['ctl'], 'wx': r['wx'], 'train': r['train']}     # train：訓練種類（v2.0.64）
+    want = {'sta': r['sta'], 'ctl': r['ctl'], 'wx': r['wx'], 'train': r['train'], 'pot': r['pot']}     # train：訓練種類（v2.0.64）；pot：潛能（v2.0.66）
     f = np.full((1080, 1920, 3), 40, np.uint8)
     crop = cv2.imread(os.path.join(D, r['file']))
     f[T.PANEL_Y + T.PIT_DY:T.PANEL_Y + T.PIT_DY + crop.shape[0], T.PANEL_X:T.PANEL_X + crop.shape[1]] = crop
@@ -184,7 +184,7 @@ for r in plabels:
         if got != w2:
             bad.append((r['file'], name, got))
 npc = len(plabels)
-check(f'投手卡 {npc} 張（12/10 那場 5 張卡）：體力、控球等級＋卡的天氣＋訓練種類，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認',
+check(f'投手卡 {npc} 張（12/10 那場 5 張卡）：體力、控球等級＋卡的天氣＋訓練種類＋潛能（中間一個長名字的也讀到），1920／放大 1.75 倍／1360 都對；jpg 雨雪不認',
       all(v == npc for v in ok.values()) and len(ok) == 4, f'{dict(ok)} {bad[:3]}')
 check('沒有 TAB 的畫面 → 沒有投手卡', T.pitcher(blank) is None)
 rows_p = [{'pitcher_id': 'P1'}, {'pitcher_id': 'P1', 'pit_wx': '晴'}, {'pitcher_id': 'P2'}]
@@ -192,6 +192,9 @@ votes_p = {'P1': Counter({('最上', '最上', '陰'): 3, ('最上', '最上', '
 np_ = T.fill_pitchers(rows_p, votes_p)
 check('投手卡多數決寫進每一球（讀不一致的卡不寫）', np_ == 2 and rows_p[0]['pit_wx'] == '陰' and rows_p[1]['pit_sta'] == '最上'
       and 'pit_wx' not in rows_p[2], str(rows_p))
+# v2.0.66：每一欄分開多數決，潛能讀成 ? 的那次不算反對
+vp = T.pit_vote(Counter({('最上', '上', '晴', '', '傳說:綠'): 2, ('最上', '上', '晴', '', '?:綠'): 2, ('最上', '上', '', '', '傳說:綠'): 1}))
+check('投手卡每一欄分開多數決（潛能讀成 ? 的不算反對、讀不到的天氣不算）', vp == ('最上', '上', '晴', '', '傳說:綠'), str(vp))
 check('卡的天氣跟這局的天氣：一樣／被剋／無關',
       (T.wx_match('雨', '雨'), T.wx_match('雨', '雪'), T.wx_match('晴', '陰'), T.wx_match('晴', '雨'), T.wx_match('', '晴'))
       == ('same', 'against', 'against', 'neutral', ''))
@@ -207,6 +210,12 @@ check('打者卡寫進那個打席（TAB 在打席中間按也算；同一個打
       nfb == 5 and [r.get('bat_wx') for r in pr] == ['雨', '雨', '雨', '陰', '陰', None, None, None],
       str([r.get('bat_wx') for r in pr]))
 check('pitches.csv 有打者卡的欄', all(k in bcol.PitchTracker.FIELDS for k in T.BAT_FIELDS))
+pr2 = [{'unix_time': t, 'balls': b, 'strikes': 0, 'inning': '3', 'half': '上', 'game': 'g'} for t, b in ((10, 0), (15, 1), (40, 0))]
+n2 = T.fill_batters(pr2, [(8, dict(A, bat_pot='快速傳球:綠|飛身撲球大師:紫')), (12, dict(A, bat_pot='快速傳球:綠|?:紫')),
+                          (38, dict(A, bat_pot='?:綠|安打大師:紫'))])
+check('同一個打席的打者卡：潛能讀成 ? 的那次不算不一樣（v2.0.66）',
+      n2 == 3 and [r.get('bat_pot') for r in pr2] == ['快速傳球:綠|飛身撲球大師:紫'] * 2 + ['?:綠|安打大師:紫'], str(pr2))
+check('pitches.csv 有投手卡潛能的欄', 'pit_pot' in bcol.PitchTracker.FIELDS and 'bat_pot' in bcol.PitchTracker.FIELDS)
 srows = [dict(A, mybox_w=w, mybox_h=h, weather=wx, mybox_color='white') for w, h, wx in
          ((1.02, 1.03, '雨'), (1.00, 1.01, '雨'), (0.94, 0.95, '晴'), (0.96, 0.95, '陰'), (0.90, 0.92, '雪'), (0.92, 0.92, '雪'))]
 srows += [dict(A, mybox_w=0.75, mybox_h=0.76, weather='雨', mybox_color='yellow'),     # 縮框：另外算
@@ -447,6 +456,8 @@ check('潛能牌子：打者卡左右兩個、投手卡（傳說）中間一個�
 # 訓練種類的樣板：拿掉自己那張考，沒有認錯（只有一張的名字留空）
 import build_tab_train as BTT  # noqa: E402
 check('訓練種類：12/14 桌機標好的 95 張拿掉自己那張考，0 認錯', BTT.main(['--check']) == 0)
+import build_tab_pots as BTP  # noqa: E402
+check('潛能：12/14 桌機標好的 1,013 張（178 種）拿掉自己考、拿掉整個名字考（沒看過的潛能），0 認錯', BTP.main(['--check']) == 0)
 
 # 球種等級 vs 球速、轉彎（不同的卡混在一起比）
 import movement  # noqa: E402

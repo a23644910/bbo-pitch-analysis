@@ -20,6 +20,7 @@
   python engine/store.py stats [--other]     各來源幾場幾球、接上幾個編號
   python engine/store.py exclude 場次… [--reason 原因]   這幾場不算進對手檔案、預測（例如俱樂部模式）；include 場次… 恢復
 """
+import collections
 import csv
 import glob
 import json
@@ -726,6 +727,11 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
     ex = {} if include_excluded else excluded(db_folder)
     if ex:
         rows = [r for r in rows if not is_excluded(r.get('game'), ex)]
+    del LAST_XJUNK[:]
+    junk = collections.Counter(r.get('game') for r in rows if x_junk(r))
+    if junk:      # 2.0.64／2.0.65 看到 ⊗ 補開、沒讀到字卡的球（火焰特效、球場上紅色的東西）：記成被打出去，不算（v2.0.66）
+        rows = [r for r in rows if not x_junk(r)]
+        LAST_XJUNK.extend(sorted(junk.items()))
     rows = drop_video_dups(rows)
     del LAST_CASUAL[:]
     try:      # 1v1 你是哪一邊讀不到的球：整場多數決補（v2.0.64；12/7 直播對手投的 107 球沒標誰投）
@@ -778,6 +784,13 @@ MOVE_FILL = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis')   # 球最後怎麼�
 DUP_TOL = 0.7          # 對齊之後同一球兩邊差不到這麼多秒
 DUP_TOL_CONTACT = 3.0  # 被打出去的球：兩邊記的時間點不一樣（藍圈什麼時候不見），差到 3 秒都算同一球
 LAST_CASUAL = []       # 最近一次 load 拿掉的「講好隨便打」段落：[(場次, 局數, 幾球)]
+LAST_XJUNK = []        # 最近一次 load 拿掉的 ⊗ 補開、沒有字卡的假球（v2.0.66）：[(場次, 幾球)]
+
+
+def x_junk(r):
+    """2.0.64／2.0.65 看到 ⊗ 補開一球、卻沒讀到字卡（火焰特效、球場上紅色的東西…）→ 記成「被打出去」的假球。
+    2.0.66 起收集器不記這種球；以前記的讀的時候拿掉（有字卡的好球、壞球是真的，照算）。"""
+    return r.get('trigger') == 'x' and r.get('result') not in ('BALL', 'STRIKE')
 LAST_DUPS = []         # 最近一次 load 找到的重複：[(比賽當下的場次, 直播的場次, 時間差, 對上幾球, 拿掉幾球, 補回幾球)]
 
 
@@ -945,6 +958,9 @@ def stats(db_folder=None, include_other=False):
                      + (f'、比賽當下漏掉的 {keep} 球從直播補' if keep else ''))
     for g, inn, n in LAST_CASUAL:
         lines.append(f'像講好隨便打的段落（連續被打出去、落點都在同一點）：{g} {inn} {n} 球不算')
+    if LAST_XJUNK:
+        lines.append(f'看到 ⊗ 補開、沒有字卡的假球（2.0.64／2.0.65，火焰特效、球場上紅色的東西）不算：'
+                     f'{sum(n for _, n in LAST_XJUNK)} 球（{len(LAST_XJUNK)} 場）')
     ex = excluded(db_folder)
     if ex:
         lines.append('不算的場次：' + '、'.join(f"{k}（{v.get('reason') or '沒寫原因'}）" for k, v in ex.items()))

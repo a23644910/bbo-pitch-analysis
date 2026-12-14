@@ -61,7 +61,16 @@ def check(g, log=print):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import missed_check
         n_, mb, ms = missed_check.jumps(rows)
-        log(f"  漏球：靠 ⊗ 補記 {sum(1 for r in rows if r.get('trigger') == 'x')} 球；同一個打席球數跳過 壞球 {mb}、好球 {ms}（漏球或記分板讀錯）")
+        xs = [r for r in rows if r.get('trigger') == 'x']
+        xb = sum(1 for r in xs if r.get('result') in ('BALL', 'STRIKE'))
+        try:      # v2.0.66：補開了、沒讀到字卡（不是漏掉的球）就不記，次數在 meta.json
+            with open(os.path.join(g, 'meta.json'), encoding='utf-8') as f:
+                xd = json.load(f).get('x_dropped')
+        except (OSError, ValueError):
+            xd = None
+        log(f"  漏球：靠 ⊗ 補記 {xb} 球" + (f"（另 {len(xs) - xb} 球沒有字卡：2.0.64／2.0.65 的假球，讀的時候不算）" if len(xs) > xb else '')
+            + (f"、看到 ⊗ 但沒有字卡不記 {xd} 次" if xd else '')
+            + f"；同一個打席球數跳過 壞球 {mb}、好球 {ms}（漏球或記分板讀錯）")
     except Exception as e:
         log(f'  漏球檢查失敗：{e}')
     cards = defaultdict(list)
@@ -111,8 +120,11 @@ def check(g, log=print):
             f"畫面 {meta.get('capture_size')}、版本 {meta.get('version', '?')}")
         if 'self_admin' in meta:
             yn = {True: '是', False: '不是', None: '不知道'}
+            ks = meta.get('key_stats')
             log(f"  系統管理員權限：遊戲 {yn[meta.get('game_admin')]}、收集器 {yn[meta.get('self_admin')]}；"
-                f"keys.jsonl {meta.get('keys_logged', 0)} 行")
+                f"keys.jsonl {meta.get('keys_logged', 0)} 行"
+                + (f"；收到的鍵：遊戲鍵 {ks.get('game', 0)}、遊戲鍵但遊戲不在前面 {ks.get('not_fg', 0)}、其他鍵 {ks.get('other', 0)}"
+                   if isinstance(ks, dict) else ''))
     except (OSError, ValueError):
         pass
     return {'rows': len(rows), 'cards': len(cards)}

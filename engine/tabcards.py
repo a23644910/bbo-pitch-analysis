@@ -331,7 +331,10 @@ def training(frame, who='batter', ui_scale=1.0):
 
 
 POT_GAP = (1812, 945, 1817, 957)     # 左右兩個牌子中間的縫：有牌子的顏色＝只有一個、放中間
-POT_MIN = 0.4                        # 牌子那塊有幾成是牌子的顏色（綠、紫）才算有
+POT_GAP_EDGES = ((1812, 944, 1817, 946), (1812, 956, 1817, 958))   # v2.0.66：只看縫的上下緣（字的上面、下面）——
+#   中間那個牌子的名字長（變化球達人）時字會蓋住縫，整塊只剩 0.37 是牌子的顏色 → 以前當成左右兩個、兩邊又都不到 → 漏掉
+POT_MIN = 0.25                       # 牌子那塊有幾成是牌子的顏色（綠、紫）才算有（v2.0.66：0.4 → 0.25——發亮的紫色牌子存成 jpg 只剩 0.34；
+#                                      先用縫的上下緣決定是不是中間一個，左右兩個那種沒有牌子的那邊幾乎是 0）
 
 
 def _badge_frac(c):
@@ -347,7 +350,7 @@ def pot_slots(frame, who='batter', ui_scale=1.0):
     """潛能牌子（v2.0.64，先收集看圖標、還沒讀字）→ [(位置 L／R／C, 那塊小圖)]：中間的縫有牌子的顏色＝只有一個放中間（C），
     不然看左右兩個各有沒有。12/10 那場：打者卡多是兩個（綠＋紫）、投手卡多是中間一個（傳說、Z大師、變化球達人）。"""
     up = (lambda b: b) if who == 'batter' else _up
-    if _badge_frac(_crop_br(frame, up(POT_GAP), ui_scale)) > 0.5:
+    if np.mean([_badge_frac(_crop_br(frame, up(b), ui_scale)) for b in POT_GAP_EDGES]) > 0.5:
         c = _crop_br(frame, up(POT_BOXES['C']), ui_scale)
         return [('C', c)] if _badge_frac(c) >= POT_MIN else []
     out = []
@@ -356,6 +359,102 @@ def pot_slots(frame, who='batter', ui_scale=1.0):
         if _badge_frac(c) >= POT_MIN:
             out.append((k, c))
     return out
+
+
+# 潛能的字（v2.0.66）：12/14 桌機收的 1,030 組牌子（pot_b 660、pot_p 370）Claude 看圖標了 178 種名字
+#   （快速傳球、內野本能、變化球大師、飛身撲球大師、安打大師、傳說、賽揚…；外籍卡有英文的 Phillip、The Judge、No.35…）
+#   → tests/baseline/tab/pots/ → tools/dev/build_tab_pots.py 做 engine/tab_pots.npz。
+#   字是白的（有的會發亮變黃，像是潛能正在作用的動畫，同一張卡不一定每次都黃 → 不記）；牌子綠色或紫色（記下來）。
+#   比法跟訓練種類一樣（整個名字＋每 12 像素一段），只是亮度改成「R、G 取小的」（綠底、紫底都低，白字、黃字都高），
+#   而且只有兩個字的名字整個看很像（賽揚／毒瘤／傳說 0.96～0.97）→ 每一段 ≥ POT_STRIP_MIN、贏第二名 POT_LEAD 才算。
+POT_FILE = 'tab_pots.npz'
+POT_TRIM = 3                         # 樣板四邊各裁幾像素（可以在牌子裡上下左右移動對齊）
+POT_MIN_SC, POT_STRIP_MIN, POT_LEAD = 0.88, 0.80, 0.03   # 拿掉自己考 956 張：認得 841、0 認錯；拿掉那個名字全部的樣板（沒看過的名字）0 認錯
+_POTS = None
+
+
+def pot_feat(c):
+    """潛能牌子那塊 → 字的亮度（0～1）：每一點 R、G 取小的，照這塊的底色（中位數）和最亮的字（97%）拉開"""
+    v = np.minimum(c[..., 1], c[..., 2]).astype(np.float32)
+    bg, hi = float(np.median(v)), float(np.percentile(v, 97))
+    return np.clip((v - bg - 10) / max(hi - bg - 10, 20), 0, 1)
+
+
+def pot_template(f):
+    return f[POT_TRIM:-POT_TRIM, POT_TRIM:-POT_TRIM]
+
+
+def pot_templates(reload=False):
+    """{潛能: [樣板…]}（內建 engine/tab_pots.npz＋learned 的）"""
+    global _POTS
+    if _POTS is None or reload:
+        import paths
+        out = defaultdict(list)
+        for p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), POT_FILE), os.path.join(paths.LEARNED, POT_FILE)):
+            if not os.path.exists(p):
+                continue
+            try:
+                z = np.load(p)
+            except (OSError, ValueError):
+                continue
+            for k in z.files:
+                parts = k.split('|')
+                if len(parts) >= 2 and parts[0] == 'pot':
+                    out[parts[1]].append(z[k].astype(np.float32))
+        _POTS = dict(out)
+    return _POTS
+
+
+def match_pot(f, templates=None):
+    """潛能牌子的 pot_feat → (名字 或 None（認不出來）, 分數, 每段最低)"""
+    best = {}
+    for name, ts in (pot_templates() if templates is None else templates).items():
+        for t in ts:
+            if f.shape[0] < t.shape[0] or f.shape[1] < t.shape[1]:
+                continue
+            r = cv2.matchTemplate(f, t, cv2.TM_CCOEFF_NORMED)
+            _, sc, _, (x, y) = cv2.minMaxLoc(r)
+            if sc < POT_MIN_SC - 0.1:
+                continue
+            st = _strip_min(f[y:y + t.shape[0], x:x + t.shape[1]], t)
+            if name not in best or sc + st > sum(best[name]):
+                best[name] = (float(sc), float(st))
+    if not best:
+        return None, 0.0, 0.0
+    order = sorted(best.items(), key=lambda kv: -sum(kv[1]))
+    name, (sc, st) = order[0]
+    lead = sc + st - (sum(order[1][1]) if len(order) > 1 else 0.0)
+    if sc < POT_MIN_SC or st < POT_STRIP_MIN or lead < POT_LEAD:
+        return None, sc, st
+    return name, sc, st
+
+
+def pot_color(c):
+    """牌子的顏色：綠／紫（''＝看不出來）"""
+    if c is None or c.size == 0:
+        return ''
+    h = cv2.cvtColor(c, cv2.COLOR_BGR2HSV).astype(int)
+    hh = h[..., 0]
+    sat = (h[..., 1] > 100) & (h[..., 2] > 80)
+    g, p = int((sat & (hh >= 30) & (hh <= 50)).sum()), int((sat & (hh >= 120) & (hh <= 155)).sum())
+    if max(g, p) < 0.2 * c.shape[0] * c.shape[1]:
+        return ''
+    return '綠' if g > p else '紫'
+
+
+def potentials(frame, who='batter', ui_scale=1.0, templates=None):
+    """TAB 右下那張卡的潛能（v2.0.66）→「快速傳球:綠|飛身撲球大師:紫」（左到右；投手卡常是中間一個「傳說:綠」）；
+    認不出來的名字寫 ?（「?:紫」），沒有牌子 ''"""
+    out = []
+    for _, c in pot_slots(frame, who, ui_scale):
+        name = match_pot(pot_feat(c), templates)[0]
+        out.append(f"{name or '?'}:{pot_color(c)}")
+    return '|'.join(out)
+
+
+def pot_names(s):
+    """「快速傳球:綠|?:紫」→ ['快速傳球', '?']"""
+    return [x.split(':')[0] for x in (s or '').split('|') if x]
 
 
 def batter(frame, ui_scale=1.0, lossy=False):
@@ -367,6 +466,7 @@ def batter(frame, ui_scale=1.0, lossy=False):
     out['wx'] = card_weather(_crop_br(frame, WX_BOX, ui_scale), lossy)
     out['wx2'] = second_weather(_crop_br(frame, WX2_BOX, ui_scale), lossy)
     out['train'] = training(frame, 'batter', ui_scale)
+    out['pot'] = potentials(frame, 'batter', ui_scale)
     return out
 
 
@@ -375,7 +475,7 @@ def batter(frame, ui_scale=1.0, lossy=False):
 # 下面三行是這張卡的球種和等級（名字也是同一個顏色），哪一格是哪個球種要認字，還沒做。
 # 使用者 12/11：位移跟集氣、體力、天氣相剋、卡片等級有關 → 每一球記這張卡的天氣，配這局的天氣看轉多少。
 PIT_DY = -164
-PIT_FIELDS = ('pit_sta', 'pit_ctl', 'pit_wx', 'pit_train')
+PIT_FIELDS = ('pit_sta', 'pit_ctl', 'pit_wx', 'pit_train', 'pit_pot')
 
 
 def _up(b):
@@ -390,18 +490,43 @@ def pitcher(frame, ui_scale=1.0, lossy=False):
     return {'sta': grade_of(_crop_br(frame, _up(GRADE_CELLS['power']), ui_scale)),
             'ctl': grade_of(_crop_br(frame, _up(GRADE_CELLS['hit']), ui_scale)),
             'wx': card_weather(_crop_br(frame, _up(WX_BOX), ui_scale), lossy),
-            'train': training(frame, 'pitcher', ui_scale)}
+            'train': training(frame, 'pitcher', ui_scale),
+            'pot': potentials(frame, 'pitcher', ui_scale)}
 
 
 def pit_key(p):
-    return (p.get('sta') or '', p.get('ctl') or '', p.get('wx') or '', p.get('train') or '')
+    return (p.get('sta') or '', p.get('ctl') or '', p.get('wx') or '', p.get('train') or '', p.get('pot') or '')
+
+
+def _unknown(v):
+    return not v or '?' in str(v)
+
+
+def pit_vote(votes):
+    """一張投手卡每次讀到的 pit_key → 每一欄分開多數決（v2.0.66；以前整組一起比，潛能偶爾讀成 ? 就會整組對不上）：
+    讀不到／有 ? 的不算票（全部都是才用它）；多的至少多一倍才算。有一欄讀到兩種、分不出多數（例如天氣 晴 1 次、陰 1 次）
+    ＝可能混了兩張卡 → 整張不寫。回傳跟 PIT_FIELDS 一樣長的 tuple（沒有就 ()）"""
+    c = votes if isinstance(votes, Counter) else Counter(votes)
+    if not c:
+        return ()
+    out = []
+    for i in range(len(PIT_FIELDS)):
+        per = Counter()
+        for k, n in c.items():
+            per[k[i] if i < len(k) else ''] += n
+        known = Counter({v: n for v, n in per.items() if not _unknown(v)})
+        v = vote(known) if known else vote(per)
+        if known and not v:
+            return ()
+        out.append(v)
+    return tuple(out) if any(out) else ()
 
 
 def fill_pitchers(rows, votes):
     """收尾／補舊資料：每張投手卡讀到的（體力, 控球, 天氣）多數決 → 這張卡的每一球寫 pit_sta、pit_ctl、pit_wx。回傳寫了幾球"""
     n = 0
     for r in rows:
-        v = vote(votes.get(r.get('pitcher_id') or '', Counter()))
+        v = pit_vote(votes.get(r.get('pitcher_id') or '', Counter()))
         if v:
             new = dict(zip(PIT_FIELDS, v))
             if any((r.get(k) or '') != x for k, x in new.items()):
@@ -427,7 +552,7 @@ def card_key(b):
 
 
 # 打者卡 → 每一球（這個打席的球都寫同一張卡）
-BAT_FIELDS = ('bat_power', 'bat_hit', 'bat_speed', 'bat_arm', 'bat_def', 'bat_wx', 'bat_wx2', 'bat_train')
+BAT_FIELDS = ('bat_power', 'bat_hit', 'bat_speed', 'bat_arm', 'bat_def', 'bat_wx', 'bat_wx2', 'bat_train', 'bat_pot')
 BAT_NEXT_SEC = 60.0      # TAB 之後多久內的第一球才算同一個打席
 
 
@@ -435,7 +560,7 @@ def bat_fields(b):
     """batter() → 每一球要寫的欄位"""
     return {'bat_power': b.get('power', ''), 'bat_hit': b.get('hit', ''), 'bat_speed': b.get('speed', ''),
             'bat_arm': b.get('arm', ''), 'bat_def': b.get('defense', ''), 'bat_wx': b.get('wx', ''), 'bat_wx2': b.get('wx2', ''),
-            'bat_train': b.get('train', '')}
+            'bat_train': b.get('train', ''), 'bat_pot': b.get('pot', '')}
 
 
 def _num(v):
@@ -475,13 +600,27 @@ def fill_batters(rows, reads):
                 break
     n = 0
     for i, fs in got.items():
-        if any(x != fs[0] for x in fs):
+        f = _merge_reads(fs)
+        if f is None:
             continue
         for r in groups[i]:
-            if any(r.get(k) != fs[0][k] for k in BAT_FIELDS):
-                r.update(fs[0])
+            if any(r.get(k) != f.get(k, '') for k in BAT_FIELDS):
+                r.update(f)
                 n += 1
     return n
+
+
+def _merge_reads(fs):
+    """同一個打席讀到好幾次打者卡 → 一份（v2.0.66）：讀不到／有 ? 的那次不算（潛能的牌子有閃光特效時偶爾讀成 ?）；
+    讀到的有兩種不一樣的＝不是同一張卡（換代打…），回傳 None 不寫"""
+    out = {}
+    for k in set().union(*fs):
+        vals = [x.get(k, '') for x in fs]
+        known = {v for v in vals if not _unknown(v)}
+        if len(known) > 1:
+            return None
+        out[k] = known.pop() if known else Counter(vals).most_common(1)[0][0]
+    return out
 
 
 def size_lines(rows, mine=None, top=8):

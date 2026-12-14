@@ -81,7 +81,38 @@ r = tk.rows[-1]
 assert r['trigger'] == 'x' and r['result'] == 'BALL' and r['pitch'] == '測試球' and abs(float(r['unix_time']) - (now - bcol.X_BACK)) < 1e-3, r
 assert str(r['balls']) == '0' and str(r['strikes']) == '2', r                  # 球數是這球之前的
 assert 'trigger' in bcol.PitchTracker.FIELDS
+assert tk.x_kept_at == now and tk.x_dropped == 0
 print('⊗ 補開一球測試通過（條件、trigger=x、時間往前推 0.8 秒）')
+
+# 2b. v2.0.66：⊗ 補開、沒讀到字卡（12/10 直播每秒 5 張重跑 12 次有 11 次、12/14 晚上比賽當下 23 次有 18 次是別的紅色東西）→ 不記；
+#     補開的那一球不擋下一球的 ◎、不算「正在記一球」（集氣條、◎ 前的藍圈照讀）
+for fake in (lambda *a, **k: None,):                                              # 沒有字卡（火焰特效）
+    bcol.read_card = fake
+    tk2 = bcol.PitchTracker(os.path.join(TMP, 'late_fake'), _NoWriter(), None, save_images=False)
+    tk2.start(now - bcol.X_BACK, {'visible': True, 'balls': 0, 'strikes': 0}, now - 3, False)
+    tk2.active['trigger'] = 'x'
+    assert tk2.x_open() and not tk2.busy()
+    assert bcol.ring_start_ok(tk2, now + 0.2)                 # ◎ 緊接著出現：照樣開下一球（不管 NEW_PITCH_GAP）
+    for k in range(5):
+        tk2.update(now + 0.2 * k, blank, regions, None)
+    tk2.finish()
+    bcol.read_card = orig
+    assert not tk2.rows and tk2.idx == 0 and tk2.x_dropped == 1 and tk2.x_kept_at == 0.0, tk2.rows
+    tk2.start(now + 1.0, {'visible': True}, now, False)       # 一般的一球
+    assert tk2.busy() and not tk2.x_open() and not bcol.ring_start_ok(tk2, now + 1.5)
+    tk2.close()
+buf = [(now - 3.0, 0.5), (now - 1.0, 0.9), (now + 2.0, 0.7)]
+assert bcol.since(buf, 0.0) == buf and bcol.since(buf, now) == [(now + 2.0, 0.7)]   # 真的壞球：那之前的集氣條是它的
+bcol.read_card = lambda *a, **k: dict(_card(None), result='STRIKE')      # 好球字卡：藍圈也漏了的好球（12/14 晚上有一顆），照記
+tk3 = bcol.PitchTracker(os.path.join(TMP, 'late_strike'), _NoWriter(), None, save_images=False)
+tk3.start(now - bcol.X_BACK, {'visible': True, 'balls': 1, 'strikes': 1}, now - 3, False)
+tk3.active['trigger'] = 'x'
+for k in range(5):
+    tk3.update(now + 0.2 * k, blank, regions, None)
+tk3.close()
+bcol.read_card = orig
+assert len(tk3.rows) == 1 and tk3.rows[0]['result'] == 'STRIKE' and tk3.x_dropped == 0, tk3.rows
+print('⊗ 補開但沒有字卡測試通過（不記；有字卡的照記；不擋下一球、不清集氣條）')
 
 # 3. 同一場有比賽當下＋直播：比賽當下漏的壞球從直播補回來；看不出來誰對的不補
 import store  # noqa: E402
@@ -183,6 +214,23 @@ got = store.load(dbc)
 assert len(got) == len(allr) - len(seq) and len(store.LAST_CASUAL) == 1, (len(got), store.LAST_CASUAL)
 assert len(store.load(dbc, include_casual=True)) == len(allr)
 print('講好隨便打的段落測試通過（連續 12 球同一點、中間夾 1 顆好球；一般的不算；store.load 預設拿掉）')
+
+# 6b. 2.0.64／2.0.65 ⊗ 補開的假球（trigger=x、沒有字卡＝記成 CONTACT）讀的時候不算（v2.0.66）；有字卡的好球、壞球照算
+dbx = os.path.join(TMP, 'db_xjunk')
+os.makedirs(dbx)
+xr = [{'idx': str(i + 1), 'unix_time': f'{100 + 9 * i:.3f}', 'result': res, 'trigger': trg, 'balls': '0', 'strikes': '0'}
+      for i, (res, trg) in enumerate([('STRIKE', ''), ('CONTACT', 'x'), ('STRIKE', 'x'), ('BALL', 'x'), ('CONTACT', ''), ('CONTACT', 'x')])]
+with open(os.path.join(dbx, 'all_pitches.csv'), 'w', newline='', encoding='utf-8-sig') as fo:
+    w = csv.DictWriter(fo, fieldnames=['game', 'idx', 'unix_time', 'result', 'trigger', 'balls', 'strikes'])
+    w.writeheader()
+    for r in xr:
+        w.writerow(dict(r, game='bbo_20261214_210000'))
+got = store.load(dbx)
+assert [r['idx'] for r in got] == ['1', '3', '4', '5'] and store.LAST_XJUNK == [('bbo_20261214_210000', 2)], (got, store.LAST_XJUNK)
+assert any('⊗' in ln and '2 球' in ln for ln in store.stats(dbx)), store.stats(dbx)
+import opponents  # noqa: E402
+assert [r['idx'] for r in opponents.load(dbx)] == ['1', '3', '4', '5']
+print('⊗ 補開的假球讀的時候不算測試通過')
 
 # 7. 直播的比分：進攻那一隊反白的比分格讀錯（「1」讀成 7、3，或讀不到）→ 照前後守備時讀到的修正
 def half(inn, hf, away, home, n=4):

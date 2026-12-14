@@ -35,6 +35,8 @@ def load(db_folder=None):
     if os.path.exists(p):
         with open(p, encoding='utf-8-sig') as f:
             for r in csv.DictReader(f):
+                if r.get('trigger') == 'x' and r.get('result') not in ('BALL', 'STRIKE'):
+                    continue     # 2.0.64／2.0.65 ⊗ 補開、沒有字卡的假球（store.x_junk）
                 r.update(source=r.get('source') or 'live', space='main', card=r.get('pitcher_id') or '',
                          pitcher_u=r.get('pitcher_player') or '', batter_u=r.get('batter_player') or '')
                 rows.append(r)
