@@ -281,5 +281,9 @@ n_, t1_, t2_, base_ = movement.guess_exam(gr)
 assert n_ == 30 and t1_ >= 28 and t2_ == 30, (n_, t1_, t2_, base_)
 assert movement.guess_types(gr) == 2 and gr[-2]['pitch_guess'] == '曲球' and gr[-1]['pitch_guess'] == '直球', gr[-2:]
 assert '第一名' in movement.guess_line(gr) and '打出去而且落點可靠的 2 球' in movement.guess_line(gr), movement.guess_line(gr)
-print('打出去的球用路線猜球種測試通過')
+hs = [{'pitcher_side': 'opp', 'result': 'BALL', 'pitch': '直球'}] * 36 + [{'pitcher_side': 'opp', 'result': 'CONTACT', 'pitch_guess': '直球'}] * 4 + \
+     [{'pitcher_side': 'opp', 'result': 'STRIKE', 'pitch': '曲球'}] * 40 + [{'pitcher_side': 'me', 'result': 'CONTACT', 'pitch_guess': '曲球'}] * 9
+assert '直球 10%、曲球 0%' in movement.hit_share_line(hs), movement.hit_share_line(hs)      # 你投的不算
+assert movement.hit_share_line(hs[:30]) == ''                                                   # 不到 40 球不列
+print('打出去的球用路線猜球種測試通過（含每個球種被打出去的比例）')
 shutil.rmtree(TMP, ignore_errors=True)

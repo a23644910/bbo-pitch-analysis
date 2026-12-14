@@ -61,4 +61,24 @@ assert P2.predict(['C'], 0, 0, ['U0002'])['mix'][0][0] == '指叉'
 rv = dict(r, pitcher_player='', pitcher_u='own-x:U0009')                    # 直播裡的編號（pitcher_u 優先）
 P2.add(rv)
 assert P2.predict(['C'], 0, 0, ['U0001', 'own-x:U0009'])['n_player'] == 6   # 別名一起算
+# v2.0.64：投手卡的球種表 → 卡以前球少時照表猜（特殊球種常丟、第 2 格的變速很少丟）
+import random  # noqa: E402
+rnd = random.Random(3)
+mrows = []
+for k in range(12):
+    sp = f'招牌{k}'
+    menu = f'四縫線:極上|變速球:上|S-曲球:上|V-二縫:最上|滑球:上|{sp}:最上'
+    for i in range(30):
+        x = rnd.random()
+        p = sp if x < 0.45 else ('四縫線' if x < 0.6 else ('V-二縫' if x < 0.75 else ('S-曲球' if x < 0.9 else ('滑球' if x < 0.97 else '變速球'))))
+        mrows.append({'result': 'STRIKE', 'balls': 0, 'strikes': i % 3, 'card': f'M{k}', 'pitch': p, 'pit_menu': menu, 'game': 'g', 'idx': i})
+mm = predict.MenuModel(mrows)
+pr = mm.prior(predict.MenuModel(mrows).menus['M0'], 'first')
+assert mm.w is not None and max(pr, key=pr.get) == '招牌0' and pr['變速球'] < pr['四縫線'], pr
+P3 = predict.Predictor(mrows)
+newm = [('四縫線', '極上'), ('變速球', '上'), ('S-曲球', '上'), ('V-二縫', '最上'), ('滑球', '上'), ('沒看過的招牌', '最上')]
+q = P3.predict(['NEW'], 0, 0, menu=newm)
+assert q['mix'] and q['mix'][0][0] == '沒看過的招牌' and q.get('menu'), q      # 新的卡（0 球）：照球種表猜，特殊球種第一
+assert not P3.predict(['NEW'], 0, 0)['mix']                                   # 沒有球種表：跟以前一樣不猜
+assert P3.predict(['M1'], 0, 0)['mix'][0][0] == '招牌1' and not P3.predict(['M1'], 0, 0).get('menu')   # 球多的卡照舊（也往表靠一點）
 print(f"預測下一球測試通過：{predict.summary(e)}")

@@ -663,6 +663,9 @@ def report(rows, family=None, model_line=''):
         gq = movement.guess_line(rows)
         if gq:          # 打出去的球用路線猜球種（v2.0.54，只記錄，還沒拿來預測）
             lines.append('- ' + gq)
+            hs = movement.hit_share_line(rows)
+            if hs:      # v2.0.64（P5-2）：每個球種被打出去的比例
+                lines.append('- ' + hs)
         gl = movement.grade_lines(rows)
         if gl:          # TAB 投手卡的球種表（v2.0.52）：同一個球種、卡上的等級不同
             lines.append('- 同一個球種、卡上的等級不同（不同的卡混在一起比）：')

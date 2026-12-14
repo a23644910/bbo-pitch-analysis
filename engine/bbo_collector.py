@@ -39,7 +39,7 @@ import numpy as np
 import bbo_core
 from bbo_core import (BASE_W, BASE_H, REGIONS, CONFIRM, IS_WIN,
                       GameSource, ScreenSource, Writer, ChangeDetector, MarkDetector, Hotkeys,
-                      color_mask, find_rings, set_dpi_aware, lower_priority, beep,
+                      color_mask, find_rings, find_xmarks, set_dpi_aware, lower_priority, beep,
                       layout, light_min_pixels, detect_ui_scale, crop, zip_dir)
 from sbreader import read_scoreboard, bo_match
 from cardreader import read_card, is_tab_screen, set_new_names_path
@@ -66,6 +66,10 @@ DUP_SEC = 4.0           # 同一張字卡（結果＋球種＋球速一樣）這
 #                         以前是 6 秒：同一球再出現都在 1.7～3.5 秒（換鏡頭、打出去之後），但真的兩球最近只隔 4.4 秒，
 #                         而很多球種球速每次都一樣（羅曼V2 169.4、AP卡特球 157.8）→ 連續兩顆一樣的被當成重複（12/8 直播 2.0.19 少 2 球）
 NEW_PITCH_GAP = 1.5     # 兩球的 ◎ 至少隔幾秒
+# 壞球的 ⊗ 補記（v2.0.64，P1-6 漏球基準）：壞球只有球在飛的時候有藍圈（落地變紅色 ⊗），桌機放大畫面每秒 5 張常常剛好沒看到 →
+# 12/5～12/10 九場比賽當下漏了 24 球（直播有、前後球數證明真的漏了），23 球是壞球。⊗ 出現、這段時間沒有開過一球 → 補開一球。
+X_LATE_GAP = 4.0        # 上一球開始後這麼久才算（⊗ 約在藍圈後 0.8 秒出現、停 2～4 秒；兩球最近隔 6 秒）
+X_BACK = 0.8            # 補開的一球時間往前推（⊗ 比藍圈晚出現）
 BURST_SEC = 1.2         # ◎ 出現後這段時間畫面讀快一點，記藍圈的移動路線
 BOX_FROM, BOX_TO, BOX_STEP = 0.2, 1.0, 0.09   # 打擊框：◎ 出現後這段時間找（打出去在 0.3～0.5 秒，框停約半秒）
 BURST_FPS = 30
@@ -216,7 +220,7 @@ class PitchTracker:
               'batter_hand', 'track_n', 'game_no',
               'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
               'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws'] + list(tabcards.BAT_FIELDS) + \
-        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS) + list(CHARGE_FIELDS) + [tabcards.MENU_FIELD]
+        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS) + list(CHARGE_FIELDS) + [tabcards.MENU_FIELD, 'trigger']
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -394,7 +398,7 @@ class PitchTracker:
         row = {k: '' for k in self.FIELDS}
         row.update(idx=self.idx, unix_time=f"{a['t0']:.3f}", game_no=a.get('game_no', self.game_no),
                    time=datetime.datetime.fromtimestamp(a['t0']).strftime('%H:%M:%S.%f')[:-3],
-                   tab_screen=int(bool(a['tab'])))
+                   tab_screen=int(bool(a['tab'])), trigger=a.get('trigger', ''))
         if sb.get('visible'):
             for k in ('inning', 'half', 'batting', 'me_row', 'balls', 'strikes', 'outs', 'score_away',
                       'score_home', 'weather', 'wind_kind', 'wind_dir', 'wind_speed'):
@@ -607,6 +611,9 @@ def run(args, source, hotkeys=None):
     if video:
         db.set_lossy(True)      # 影片：投手名字用亮度分、門檻 0.92（壓縮過的金色名字條原本會被拆成好幾張卡）
     tracker = PitchTracker(out_dir, writer, db, save_images=not args.lite)
+    import menunames
+    menu_namer = menunames.Live(lossy=video)      # v2.0.64：球種表幫「新球種N」當場取正名
+    rows_seen = 0
     if hotkeys is not None and hasattr(hotkeys, 'game_keys'):
         tracker.keys = hotkeys
         hotkeys.log_path = os.path.join(out_dir, 'keys.jsonl')   # 這場每個遊戲鍵按下／放開都記（只存在這台電腦）
@@ -624,6 +631,7 @@ def run(args, source, hotkeys=None):
         try:
             from hud_server import HudServer, lan_ips
             hud = HudServer(db, tracker.rows, args.port)
+            hud.pit_menu = tracker.pit_menu      # v2.0.64：新的卡照這次 TAB 讀到的球種表猜球種
             port = hud.start()
             if port:
                 ips = lan_ips() or ['（找不到筆電 IP）']
@@ -639,7 +647,7 @@ def run(args, source, hotkeys=None):
     period = base_period = 1.0 / max(1.0, args.fps)
     burst_fps = BURST_FPS
     regions = frame_size = None
-    light_det = mark_det = None
+    light_det = mark_det = x_det = None
     ring_scale = 1.0
     trk_stride = 1
     early_buf = collections.deque(maxlen=60)   # ◎ 出現前在大範圍看到的藍圈 (時間, [[x, y, 大小], …])
@@ -756,6 +764,7 @@ def run(args, source, hotkeys=None):
                 tracker.save_scale = save_scale
                 light_det = ChangeDetector(light_min_pixels(ui_scale))
                 mark_det = MarkDetector(3)
+                x_det = MarkDetector(3)
                 ring_scale = w / BASE_W
                 trk_stride = movement.stride_for(ring_scale)
                 print(f"[紀錄] 遊戲畫面 {w}x{h}（UI 倍率 {ui_scale:g}）")
@@ -809,8 +818,9 @@ def run(args, source, hotkeys=None):
                         if ptrack.current:
                             tracker.pit_menu[ptrack.current][tabcards.menu_str(pm)] += 1
                             if not video:      # 認不出來的格留字形（收尾照這張卡投過的球種自動補樣板；直播太糊不補）
-                                tracker.menu_reads[ptrack.current].append(tabcards.slim(pm))
+                                tracker.menu_reads[ptrack.current].append(tabcards.slim(pm, frame, ui_scale))
                             log("menu", tab_idx, now, f"{ptrack.current} {tabcards.menu_str(pm)}")
+                            _menu_name(menu_namer, ptrack.current, tracker, log, tab_idx, now)
                     elif now - tab_start > TAB_HAND_UNTIL:
                         menu_done = True
 
@@ -872,6 +882,9 @@ def run(args, source, hotkeys=None):
                 except Exception:
                     pass
             ptrack.update(now, crop(frame, regions["players"]), (st0.get('inning'), st0.get('half')))
+            if len(tracker.rows) != rows_seen:     # 記完一球：這張卡有球種表就看看能不能幫新球種取正名
+                rows_seen = len(tracker.rows)
+                _menu_name(menu_namer, tracker.rows[-1].get('pitcher_id') if tracker.rows else None, tracker, log, tab_idx, now)
             team_tracker.update(now, frame)
             if hud is not None:
                 if tracker.active is None and now - last_hand >= 0.5:
@@ -891,6 +904,16 @@ def run(args, source, hotkeys=None):
                               pre=list(pre_buf), early=list(early_buf), charge_seen=list(charge_buf))
                 charge_buf.clear()
                 early_buf.clear()
+            xms = find_xmarks(crop(frame, regions["zone"]), ring_scale, trk_stride) if tracker.active is None else []   # 約 0.3 ms
+            if x_det.update(len(xms)) and late_x_start(tracker.active, tracker.last_start, now):
+                xx, xy, xw, xh = xms[0]
+                tracker.start(now - X_BACK, sb_state, sb_time, tab_on, ptrack.current, team_tracker.current(now), name_tracker.pid,
+                              charge_seen=list(charge_buf))
+                tracker.active['trigger'] = 'x'
+                tracker.active['ring'] = tuple(to_base(regions["zone"][0] + xx + xw / 2, regions["zone"][1] + xy + xh / 2, w, h))
+                charge_buf.clear()
+                early_buf.clear()
+                log("late_x", tracker.idx + 1, now)
             tracker.update(now, frame, regions, ring_frame, trk=trk)
             pre_buf.append((now, frame))
             if trk and tracker.active is None:
@@ -983,6 +1006,10 @@ def run(args, source, hotkeys=None):
         games = split_games(tracker.rows, game_id) if tracker.rows else []
         for _, rs in games:
             fill_multi(rs)          # 2v2：沒看到面板的那幾球，用同一張卡、同一隊補上
+            outcome.fill_1v1(rs)    # 1v1：你是哪一邊讀不到的球（v2.0.64）
+        n_sc = sum(outcome.smooth_scores(rs) for _, rs in games) if video else 0    # 直播：進攻那一隊反白的比分格常讀錯（v2.0.64）
+        if n_sc:
+            print(f"[紀錄] 比分：進攻那一隊讀錯的 {n_sc} 格照前後守備時讀到的修正")
         n_out = sum(outcome.label(rs) for _, rs in games)   # 每一球的結果（界外／出局／上壘…，看下一球推的；v2.0.45）
         filled = tabcards.fill_throws(tracker.rows, tracker.throws) if tracker.throws else 0
         if tracker.throws:          # 投手左右投（TAB 讀到的）：第一次按 TAB 之前的球也補上
@@ -1001,6 +1028,12 @@ def run(args, source, hotkeys=None):
             except Exception as e:
                 print(f"[紀錄] 球種表自動補樣板失敗：{e}")
             n_menu = tabcards.fill_menus(tracker.rows, tracker.pit_menu)
+            try:    # v2.0.64：還認不出來的名字存小圖（收尾背景的 Gemini 判讀讀，兩張一樣才加樣板）
+                n_unk = tabcards.save_unknown(tracker.menu_reads, tracker.rows, out_dir) if tracker.menu_reads else 0
+                if n_unk:
+                    print(f"[紀錄] 球種表還認不出來的名字 {n_unk} 種（存在 tab_unknown，給 Gemini 讀）")
+            except Exception as e:
+                print(f"[紀錄] 認不出來的名字沒存成：{e}")
             known, slots = tabcards.menu_known(tracker.pit_menu)
             print(f"[紀錄] 球種表：TAB 讀到 {len(tracker.pit_menu)} 張卡、認得 {known}/{slots} 格、寫了 {n_menu} 球"
                   + (('；自動補樣板 ' + '、'.join(f'{c} 第 {k + 1} 格＝{n}' for c, k, n in learned)
@@ -1008,7 +1041,15 @@ def run(args, source, hotkeys=None):
         n_bat = tabcards.fill_batters(tracker.rows, tracker.bat_reads) if tracker.bat_reads else 0
         if tracker.bat_reads:       # 打者卡（TAB 讀到的）→ 那個打席的每一球
             print(f"[紀錄] 打者卡：TAB 讀到 {len(tracker.bat_reads)} 次、寫了 {n_bat} 球")
-        if filled or n_bat or n_pit or n_menu or n_out or any(r.get('mode') == 'multi' for r in tracker.rows):
+        n_mn = 0
+        if menu_namer.done:         # v2.0.64：比賽中用球種表取的正名寫進別名檔（by='menu'，可以 judge.py --undo 拿掉）
+            try:
+                n_mn = menu_namer.save(db.folder, game_id)
+                print(f"[紀錄] 球種表幫新球種取正名：" + "、".join(f"{k}＝{v[0]}" for k, v in menu_namer.done.items())
+                      + f"（寫進別名檔 {n_mn} 個）")
+            except Exception as e:
+                print(f"[紀錄] 球種表取的正名沒寫成：{e}")
+        if filled or n_bat or n_pit or n_menu or n_out or n_sc or menu_namer.done or any(r.get('mode') == 'multi' for r in tracker.rows):
             try:
                 with open(os.path.join(out_dir, "pitches.csv"), "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.DictWriter(f, fieldnames=PitchTracker.FIELDS, extrasaction="ignore")
@@ -1053,6 +1094,11 @@ def run(args, source, hotkeys=None):
             try:   # 同一個選手的卡（名字一樣、不看年份卡色）：這次新建的投手卡也算進去（預測用）
                 import cardfamily
                 family = cardfamily.update(db.folder, verbose=True)
+                try:   # v2.0.64：同一張卡被建成好幾個編號 → 分析時當同一張（card_merge.json，原本的紀錄不改）
+                    import store
+                    store.update_card_merge(db.folder, family=family, verbose=True)
+                except Exception as e:
+                    print(f"[紀錄] 同一張卡的編號沒合成：{e}")
             except Exception as e:
                 print(f"[紀錄] 同選手的卡沒算成：{e}")
         exam_line = ''
@@ -1149,6 +1195,12 @@ def run(args, source, hotkeys=None):
             print("[紀錄] 打包中…")
             zip_dir(out_dir, out_dir + ".zip")
             print(f"[紀錄] 完成：{out_dir}.zip")
+        if not video:
+            try:   # v2.0.64（P1-7）：分析用得到的檔打成小包放雲端 captures\<場次>\（Claude 可以直接看，不放 tab、count 大圖）
+                import cloudpack
+                cloudpack.pack(out_dir)
+            except Exception as e:
+                print(f"[紀錄] 放雲端失敗：{e}")
         try:   # 打完自動學（v2.0.62，以前是每晚 04:30 的排程）：Gemini 判讀＋出手判斷重學＋學習報告＋GitHub issue，
             # 在背景、低優先跑（不開視窗、不等它）；讀影片、電腦場、0 球只開 Gemini 判讀（v2.0.57，有金鑰才開）
             import aftergame
@@ -1164,6 +1216,25 @@ def run(args, source, hotkeys=None):
             args.restart = hud.restart_requested
         beep("ok")
     return out_dir
+
+
+def late_x_start(active, last_start, now):
+    """⊗ 剛出現：這時候沒有正在記的球、上一球開始已經超過 X_LATE_GAP 秒 → 這一球的藍圈沒看到，補開一球"""
+    return active is None and now - last_start >= X_LATE_GAP
+
+
+def _menu_name(namer, card, tracker, log, tab_idx, now):
+    """球種表幫新球種取正名（v2.0.64，menunames.Live）：取到就印一行、記 events.csv；出錯不影響記錄"""
+    if not card or card not in tracker.pit_menu:
+        return
+    try:
+        got = namer.check(card, tracker.pit_menu.get(card), tracker.rows)
+    except Exception as e:
+        print(f"[球種表] 取正名出錯：{e}")
+        return
+    if got:
+        print(f"[球種表] {card} 的 {got[0]} ＝ {got[1]}（球種表上只剩這個名字字卡認不得）")
+        log("menu_name", tab_idx, now, f"{card} {got[0]} {got[1]}")
 
 
 def main(argv=None):

@@ -253,11 +253,30 @@ def _run(a):
     if not a.dry_run:
         trainset.export_all()
     judge_lines, extra = judge_step(a)
+    try:      # v2.0.64（P1-7）：最近幾場判讀完再放一次雲端小包（判讀的 judge.json 也放進去；沒變不放）
+        import glob as _glob
+        import cloudpack
+        for g in sorted(_glob.glob(os.path.join(paths.CAPTURES, 'bbo_*')))[-3:]:
+            if os.path.isdir(g):
+                cloudpack.pack(g, log=lambda *x: None)
+    except Exception as e:
+        judge_lines.append(f'場次小包放雲端失敗：{e}')
+    try:      # v2.0.64：用 TAB 球種表幫「新球種N」取正名（Gemini 取過的不改，不一樣的列出來）
+        import menunames
+        _, mlines = menunames.run(apply=not a.dry_run)
+        judge_lines += mlines
+    except Exception as e:
+        judge_lines.append(f'球種表取正名失敗：{e}')
     rec = retrain(a.holdout, a.dry_run)
     line = ''
     if rec and rec.get('n_test'):
         line = (f"出手判斷重學：考 {rec['n_test']} 球，現在用的 {100 * rec['acc_current']:.1f}% → 重學的 {100 * rec['acc_new']:.1f}%"
                 f"（{'換上' if rec['promoted'] else '沒換'}）")
+    try:   # v2.0.64：同一張卡的不同編號重算一次（新的卡、新讀到的球種表）
+        mp = store.update_card_merge(paths.DB)
+        judge_lines.append(f'同一張卡被記成好幾個編號：合併 {len(mp)} 個編號（card_merge.json）')
+    except Exception as e:
+        judge_lines.append(f'同一張卡的編號沒合成：{e}')
     rows = store.load()
     lines = learn.report(rows, cardfamily.load(paths.DB), line)
     do_digest = not a.after_game or a.force or digest_due()

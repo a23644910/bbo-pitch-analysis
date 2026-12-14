@@ -11,6 +11,7 @@
 樣板 engine/tab_templates.npz（tools/dev/build_tab_templates.py 從 tests/baseline/tab 的標題列做）。
 測試 python tests/test_tabcards.py。
 """
+import json
 import os
 from collections import Counter, defaultdict
 
@@ -157,10 +158,15 @@ GRADE_CELLS = {'power': (1733, 975, 1816, 990), 'hit': (1819, 975, 1903, 990), '
                'arm': (1819, 995, 1903, 1010), 'defense': (1733, 1016, 1816, 1030)}
 GRADE_NAME = {'power': '力量', 'hit': '打擊', 'speed': '速度', 'arm': '傳球', 'defense': '守備力'}
 GRADES = ('上', '最上', '超上', '極上')
-WX_BOX = (1704, 941, 1723, 961)      # 卡圖右上角上面那個圖示＝卡的天氣（下面小的是第二個天氣，還沒讀）
+WX_BOX = (1704, 941, 1723, 961)      # 卡圖右上角上面那個圖示＝卡的天氣（下面小的是第二個天氣：WX2_BOX）
+WX2_BOX = (1698, 950, 1728, 984)     # 第二個天氣（打者卡才有；v2.0.64）：在這塊裡找圖示中間的符號
+WX2_CEN = (14.5, 14.5)               # 符號中心大約在 WX2_BOX 裡的這個位置（一般卡、傳說卡差 4～5 像素）
 WX_FILL_RAIN, WX_FILL_SNOW = 0.6, 0.52   # 藍色那塊佔外框幾成：雨傘 0.65～0.71、雪花 0.44～0.49
 COUNTER = {'晴': '陰', '陰': '晴', '雨': '雪', '雪': '雨'}   # 相剋（遊戲知識庫）
 PANEL_X, PANEL_Y = 1625, 904         # tests/baseline/tab 的打者卡小圖（b1210_*.png）左上角在 1920 畫面的位置
+# 潛能（標題列星星右邊那串字，例如「爆發力訓練」；沒有潛能的卡是空的）、名字條（卡圖下面「06 陳金鋒」）——v2.0.64 先收集看圖標，還沒讀
+TITLE_BOX = (1728, 912, 1830, 930)   # 打者卡（投手卡往上 PIT_DY）
+NAMEBAR_BOX = (1626, 1040, 1724, 1058)
 
 
 def _crop_br(frame, box, ui_scale=1.0):
@@ -232,6 +238,37 @@ def card_weather(icon, lossy=False):
     return ''
 
 
+def second_weather(icon, lossy=False):
+    """打者卡的第二個天氣（v2.0.64）：卡的天氣下面那個小圓圖示（WX2_BOX 那塊）→ 晴／雪／雨／灰／''（沒有）。
+    小圓裡的符號：晴＝紅色太陽、雪＝淺藍雪花、雨＝深藍雨傘；灰＝整個灰色的圓（可能是陰天，也可能是還沒有第二個天氣，待確認）。
+    投手卡沒有這個圖示。12/10 那場 30 張 TAB（10 張打者卡）照看圖標的答案全對（一張卡沒有圖示 → ''）。
+    lossy（直播 jpg）：雪、雨分不清楚 → 藍色的不認。"""
+    if icon is None or icon.size == 0:
+        return ''
+    hsv = cv2.cvtColor(icon, cv2.COLOR_BGR2HSV).astype(int)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    masks = (('晴', ((h <= 8) | (h >= 170)) & (s > 120) & (v > 150), 35, 8),     # 符號：4×4～7×7、13～31 點
+             ('雪', (h >= 95) & (h <= 125) & (s > 60) & (v > 205), 35, 8),
+             ('雨', (h >= 100) & (h <= 130) & (s > 120) & (v > 90) & (v <= 205), 35, 8),
+             ('灰', (s < 40) & (v > 105) & (v < 225), 80, 11))                   # 整個灰色的圓：8×9、約 60 點
+    best = None
+    for k, m, amax, wmax in masks:
+        if best is not None and k == '灰':
+            break                 # 有顏色的符號優先（雨傘旁邊的白底也算灰）
+        n, _, st, cen = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
+        for i in range(1, n):
+            x, y, w, hh, a = st[i]
+            if not (5 <= a <= amax and w <= wmax and hh <= wmax):
+                continue          # 太小是雜點、太大是卡圖背景
+            if np.hypot(cen[i][0] - WX2_CEN[0], cen[i][1] - WX2_CEN[1]) > 6.5:
+                continue
+            if best is None or a > best[1]:
+                best = (k, a)
+    if best is None or (lossy and best[0] in ('雪', '雨')):
+        return ''
+    return best[0]
+
+
 def batter(frame, ui_scale=1.0, lossy=False):
     """TAB 畫面右下的打者卡：{'power','hit','speed','arm','defense'：等級, 'wx'：卡的天氣}；不是 TAB 畫面回傳 None。
     lossy：直播／jpg（藍色的天氣圖示不認，見 card_weather）"""
@@ -239,6 +276,7 @@ def batter(frame, ui_scale=1.0, lossy=False):
         return None
     out = {k: grade_of(_crop_br(frame, b, ui_scale)) for k, b in GRADE_CELLS.items()}
     out['wx'] = card_weather(_crop_br(frame, WX_BOX, ui_scale), lossy)
+    out['wx2'] = second_weather(_crop_br(frame, WX2_BOX, ui_scale), lossy)
     return out
 
 
@@ -298,14 +336,14 @@ def card_key(b):
 
 
 # 打者卡 → 每一球（這個打席的球都寫同一張卡）
-BAT_FIELDS = ('bat_power', 'bat_hit', 'bat_speed', 'bat_arm', 'bat_def', 'bat_wx')
+BAT_FIELDS = ('bat_power', 'bat_hit', 'bat_speed', 'bat_arm', 'bat_def', 'bat_wx', 'bat_wx2')
 BAT_NEXT_SEC = 60.0      # TAB 之後多久內的第一球才算同一個打席
 
 
 def bat_fields(b):
     """batter() → 每一球要寫的欄位"""
     return {'bat_power': b.get('power', ''), 'bat_hit': b.get('hit', ''), 'bat_speed': b.get('speed', ''),
-            'bat_arm': b.get('arm', ''), 'bat_def': b.get('defense', ''), 'bat_wx': b.get('wx', '')}
+            'bat_arm': b.get('arm', ''), 'bat_def': b.get('defense', ''), 'bat_wx': b.get('wx', ''), 'bat_wx2': b.get('wx2', '')}
 
 
 def _num(v):
@@ -582,13 +620,17 @@ def menu_str(menu):
     return '|'.join(f"{s.get('name') or '?'}:{s.get('grade') or ''}" for s in (menu or ()))
 
 
+# 名字改過的（以前存的球種表照新的名字讀）：v2.0.63 12/13 標錯的「憲」其實是「豪」（Gemini 從字卡讀到兩次豪哥螺旋）
+RENAMED = {'憲哥螺旋': '豪哥螺旋', '小憲曲球': '小豪曲球'}
+
+
 def parse_menu(s):
     """「四縫線:最上|…」→ [(球種 或 '?', 等級)…]"""
     out = []
     for p in (s or '').split('|'):
         if p:
             n, _, g = p.partition(':')
-            out.append((n, g))
+            out.append((RENAMED.get(n, n), g))
     return out
 
 
@@ -792,9 +834,83 @@ def auto_label(reads, rows, game='', key='pitcher_id'):
     return out
 
 
-def slim(menu):
-    """pitch_menu(detail=True) → 留著收尾用：認得的格拿掉字形（省記憶體），認不出來的留著"""
-    return [dict(s, feat=None) if s.get('name') else s for s in (menu or ())]
+def slim(menu, frame=None, ui_scale=1.0):
+    """pitch_menu(detail=True) → 留著收尾用：認得的格拿掉字形（省記憶體），認不出來的留著。
+    frame：v2.0.64 認不出來的格也留那一格的小圖（名字＋等級，原尺寸，約 100×20；收尾存起來給 Gemini 讀）"""
+    out = []
+    for s in (menu or ()):
+        if s.get('name'):
+            out.append(dict(s, feat=None))
+        else:
+            d = dict(s)
+            if frame is not None and s.get('k') is not None:
+                try:
+                    d['img'] = _crop_br(frame, slot_box(s['k']), ui_scale)
+                except Exception:
+                    pass
+            out.append(d)
+    return out
+
+
+# 認不出來的名字存起來給 Gemini 讀（v2.0.64）：收尾把這場每次讀到的認不出來的格照字形併成一組（≥ UNK_SAME），
+# 每組存 2 張小圖（第一次、最後一次讀到的，不同的兩張才能互相印證）＋index.json（幾次、哪些卡、等級、這張卡投過但表上沒有的球種）。
+UNK_DIR, UNK_SAME, UNK_MAX = 'tab_unknown', 0.95, 30
+
+
+def save_unknown(reads, rows, out_dir, key='pitcher_id'):
+    """reads：{卡: [slim(...)…]}；rows：這場的每一球。→ 存了幾組（out_dir 的 tab_unknown 資料夾：uNNN_a.png、uNNN_b.png、index.json）"""
+    thrown = defaultdict(Counter)
+    for r in rows:
+        if r.get(key) and r.get('pitch'):
+            thrown[r[key]][r['pitch']] += 1
+    groups = []
+    for card, ms in reads.items():
+        for m in ms:
+            if not m:
+                continue
+            on = {x['name'] for x in m if x.get('name')}
+            for s in m:
+                if s.get('name') or s.get('feat') is None or s.get('img') is None:
+                    continue
+                c = _center(s['feat'])
+                for g in groups:
+                    if _ncc(g['feat'], c) >= UNK_SAME:
+                        break
+                else:
+                    g = {'feat': c, 'imgs': [], 'n': 0, 'cards': Counter(), 'grades': Counter(), 'hint': Counter()}
+                    groups.append(g)
+                g['n'] += 1
+                g['cards'][card] += 1
+                g['grades'][s.get('grade') or ''] += 1
+                g['hint'].update({p: c_ for p, c_ in thrown.get(card, {}).items() if p not in on and c_ >= 2})
+                if not g['imgs']:
+                    g['imgs'].append(s['img'])
+                elif len(g['imgs']) == 1 or g['n'] > 2:
+                    g['imgs'][1:] = [s['img']]
+    groups = sorted(groups, key=lambda g: -g['n'])[:UNK_MAX]
+    if not groups:
+        return 0
+    d = os.path.join(out_dir, UNK_DIR)
+    os.makedirs(d, exist_ok=True)
+    idx = []
+    for j, g in enumerate(groups, 1):
+        files = []
+        for t, im in zip('ab', g['imgs']):
+            fn = f'u{j:03d}_{t}.png'
+            ok, b = cv2.imencode('.png', im)
+            if ok:
+                b.tofile(os.path.join(d, fn))
+                files.append(fn)
+        idx.append({'id': f'u{j:03d}', 'files': files, 'n': g['n'], 'cards': dict(g['cards']),
+                    'grade': g['grades'].most_common(1)[0][0], 'hint': [p for p, _ in g['hint'].most_common(6)]})
+    with open(os.path.join(d, 'index.json'), 'w', encoding='utf-8') as f:
+        json.dump(idx, f, ensure_ascii=False, indent=1)
+    return len(idx)
+
+
+def unknown_feat(img):
+    """tab_unknown 的小圖（slot_box 那塊）→ 樣板（_center(name_feat)）"""
+    return _center(name_feat(img[0:NAME_H + 2 * NAME_PAD, 0:NAME_W + 2 * NAME_PAD]))
 
 
 def rematch(reads, templates=None):

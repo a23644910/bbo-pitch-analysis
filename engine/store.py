@@ -455,6 +455,134 @@ def self_link_cards(src_folder, linked, space):
     return out
 
 
+# 平常比賽資料庫自己的重複投手卡（v2.0.64；使用者 12/14 說做）：桌機放大畫面糊、筆電清楚，同一張卡被建成好幾個編號
+# （12/14 雲端資料庫：17 史博威 P0001／P0046／P0072／P0199、P.尼克羅 黑卡 5 個…同選手同卡色 116 對）。
+# 候選只看「同一個選手」（cardfamily 的 nb）而且兩邊都是平常比賽的編號；判斷跟直播自己的重複卡一樣嚴（same_card：卡色、
+# 名字條灰階 ≥ CARD_LINK、天氣圖示、年份數字），再加：兩張卡都讀過 TAB 球種表 → 每一格的名字和等級要一樣（不一樣＝不同年份／版本）。
+# 結果存資料庫資料夾的 card_merge.json（兩台共用）：{'map': {編號: 組裡最小的編號}}；store.load 的 card、手機的預測都用合併後的。
+# 原本的紀錄不改。`python engine/store.py merge-cards [--list|--off|--on]`（--off 先不用、--on 恢復）。
+MERGE_FILE = 'card_merge.json'
+_MERGE_CACHE = {}
+
+
+def card_merge(db_folder=None):
+    """{編號: 合併到的編號}（沒有或 --off 回 {}）"""
+    p = os.path.join(db_folder or paths.DB, MERGE_FILE)
+    try:
+        mt = os.path.getmtime(p)
+    except OSError:
+        return {}
+    c = _MERGE_CACHE.get(p)
+    if c and c[0] == mt:
+        return c[1]
+    try:
+        with open(p, encoding='utf-8') as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    m = {} if d.get('off') else dict(d.get('map') or {})
+    _MERGE_CACHE[p] = (mt, m)
+    return m
+
+
+def _menus_by_card(db_folder):
+    """all_pitches.csv 每張卡的球種表（多數決）"""
+    import tabcards
+    from collections import Counter, defaultdict
+    c = defaultdict(Counter)
+    p = os.path.join(db_folder, 'all_pitches.csv')
+    if os.path.exists(p):
+        with open(p, encoding='utf-8-sig') as f:
+            for r in csv.DictReader(f):
+                if r.get('pitcher_id') and r.get(tabcards.MENU_FIELD):
+                    c[r['pitcher_id']][r[tabcards.MENU_FIELD]] += 1
+    return {k: tabcards.parse_menu(tabcards.menu_vote(v)) for k, v in c.items()}
+
+
+def menus_compatible(a, b):
+    """兩張卡的球種表：都有讀到的格名字、等級要一樣（一邊沒讀過＝不擋）"""
+    if not a or not b:
+        return True
+    if len(a) != len(b):
+        return False
+    for (na, ga), (nb, gb) in zip(a, b):
+        if na != '?' and nb != '?' and na != nb:
+            return False
+        if ga and gb and ga != gb:
+            return False
+    return True
+
+
+def update_card_merge(db_folder=None, family=None, verbose=False):
+    """重算 card_merge.json（--off 的照舊不用）。family：cardfamily 的 {卡: [同選手的卡]}（不給就讀快取）。回傳 {編號: 合併到的}"""
+    db_folder = db_folder or paths.DB
+    p = os.path.join(db_folder, MERGE_FILE)
+    try:
+        with open(p, encoding='utf-8') as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        old = {}
+    if family is None:
+        import cardfamily
+        family = cardfamily.load(db_folder)
+    pairs = sorted({tuple(sorted((a, b))) for a, nbs in family.items() for b in nbs
+                    if ':' not in a and ':' not in b and a.startswith('P') and b.startswith('P')})
+    ids = sorted({x for ab in pairs for x in ab})
+    bars = {}
+    for i in ids:
+        bar = _read_bar(os.path.join(db_folder, 'pitchers', f'{i}_bar.png'))
+        if bar is None:
+            continue
+        m, g, ic = bar_mask(bar), bar_gray(bar), bar_icon(bar)
+        if m is not None and ic is not None:
+            bars[i] = (m, g, ic)
+    menus = _menus_by_card(db_folder)
+    parent = {i: i for i in bars}
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    ok, vetoed = [], []
+    for a, b in pairs:
+        if a not in bars or b not in bars:
+            continue
+        sc = same_card(bars[a], bars[b])
+        if not sc:
+            continue
+        if not menus_compatible(menus.get(a), menus.get(b)):
+            vetoed.append([a, b, round(sc, 3)])
+            continue
+        ok.append([a, b, round(sc, 3)])
+        parent[root(b)] = root(a)
+    groups = {}
+    for i in bars:
+        groups.setdefault(root(i), []).append(i)
+    mp = {}
+    for g in groups.values():
+        if len(g) < 2:
+            continue
+        g = sorted(g)
+        # 組裡的球種表要彼此都對得上（A 像 B、B 像 C 但 A、C 的表不一樣 → 這組不合）
+        if any(not menus_compatible(menus.get(x), menus.get(y)) for k, x in enumerate(g) for y in g[k + 1:]):
+            continue
+        for x in g[1:]:
+            mp[x] = g[0]
+    out = {'v': 1, 'off': bool(old.get('off')), 'map': mp, 'pairs': ok, 'vetoed_by_menu': vetoed, 'candidates': len(pairs),
+           'at': __import__('datetime').datetime.now().isoformat(timespec='seconds')}
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(out, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+    _MERGE_CACHE.pop(p, None)
+    if verbose:
+        print(f'[資料庫] 同一張卡的不同編號：候選 {len(pairs)} 對、合併 {len(mp)} 個編號（{len(ok)} 對像）、'
+              f'球種表不一樣擋掉 {len(vetoed)} 對' + ('（現在 --off 不用）' if out['off'] else ''))
+    return {} if out['off'] else mp
+
+
 def link_players(src_folder, main_folder):
     """影片資料庫的玩家 → 平常比賽資料庫的（用認人那套比法，含模糊比法）。回傳 [(src, dst, 分數)]"""
     import cv2
@@ -576,10 +704,11 @@ def is_excluded(game, ex):
     return any(g == k or g.startswith(k + '_') for k in ex)
 
 
-def load(db_folder=None, include_other=False, include_live=True, include_excluded=False):
+def load(db_folder=None, include_other=False, include_live=True, include_excluded=False, include_casual=False):
     """所有的球（dict），加上 game、source、space，以及接好的編號：
     card（投手卡）、pitcher_u、batter_u（玩家）——平常比賽的編號；影片裡接不上的寫成「space:編號」，不會跟別的撞。
-    include_other：別人的影片（video_other）預設不算。"""
+    include_other：別人的影片（video_other）預設不算。
+    include_casual：像「講好隨便打」的段落（outcome.casual_runs：連續 8 球以上被打出去、落點都在同一點）預設不算（v2.0.64）。"""
     db_folder = db_folder or paths.DB
     rows = []
     if include_live:
@@ -598,6 +727,29 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
     if ex:
         rows = [r for r in rows if not is_excluded(r.get('game'), ex)]
     rows = drop_video_dups(rows)
+    del LAST_CASUAL[:]
+    try:      # 1v1 你是哪一邊讀不到的球：整場多數決補（v2.0.64；12/7 直播對手投的 107 球沒標誰投）
+        import outcome
+        by = {}
+        for r in rows:
+            by.setdefault((r.get('source'), r.get('game'), r.get('game_no')), []).append(r)
+        casual = set()
+        for (src, g, gno), rs in by.items():
+            outcome.fill_1v1(rs)
+            ts = _times(rs)
+            rs = [rs[i] for i in sorted(range(len(rs)), key=lambda i: (ts[i] != ts[i], ts[i]))]
+            if str(src).startswith('video') and not any(r.get('score_away_raw') or r.get('score_home_raw') for r in rs):
+                outcome.smooth_scores(rs)      # 直播：進攻那一隊反白的比分格常讀錯（以前讀的也在這裡修，v2.0.64）
+            if include_casual:
+                continue
+            for a, b, n in outcome.casual_runs(rs):
+                i0, i1 = next(i for i, r in enumerate(rs) if r is a), next(i for i, r in enumerate(rs) if r is b)
+                casual.update(id(r) for r in rs[i0:i1 + 1])
+                LAST_CASUAL.append((g, f"{a.get('inning')}{a.get('half')}～{b.get('inning')}{b.get('half')}", i1 - i0 + 1))
+        if casual:      # 像「講好隨便打」的段落：不算（打出去的球都在同一點，不是真的配球；store.load(include_casual=True) 看得到）
+            rows = [r for r in rows if id(r) not in casual]
+    except Exception as e:
+        print(f'[資料庫] 1v1 補誰投／隨便打的段落失敗：{e}')
 
     def canon(kind, space, v):
         if not v or space == 'main':
@@ -605,9 +757,11 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
         k = links.get((kind, space, v))
         return k['dst'] if k else f'{space}:{v}'
 
+    merge = card_merge(db_folder)        # v2.0.64：平常比賽資料庫裡同一張卡的不同編號
     for r in rows:
         sp = r['space']
-        r['card'] = canon('P', sp, r.get('pitcher_id'))
+        c = canon('P', sp, r.get('pitcher_id'))
+        r['card'] = merge.get(c, c)
         r['pitcher_u'] = canon('U', sp, r.get('pitcher_player'))
         r['batter_u'] = canon('U', sp, r.get('batter_player'))
     try:      # 「新球種N」有正名（Gemini 判讀取的，v2.0.57）→ 用正名（原本的在 pitch_raw）
@@ -622,7 +776,41 @@ DUP_FILL = ('box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zo
             'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h')
 MOVE_FILL = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis')   # 球最後怎麼跑（v2.0.43）：直播（影片每一格）量得比比賽當下準，比賽當下沒有就補（不算揮棒來源）
 DUP_TOL = 0.7          # 對齊之後同一球兩邊差不到這麼多秒
-LAST_DUPS = []         # 最近一次 load 找到的重複：[(比賽當下的場次, 直播的場次, 時間差, 對上幾球, 拿掉幾球)]
+DUP_TOL_CONTACT = 3.0  # 被打出去的球：兩邊記的時間點不一樣（藍圈什麼時候不見），差到 3 秒都算同一球
+LAST_CASUAL = []       # 最近一次 load 拿掉的「講好隨便打」段落：[(場次, 局數, 幾球)]
+LAST_DUPS = []         # 最近一次 load 找到的重複：[(比賽當下的場次, 直播的場次, 時間差, 對上幾球, 拿掉幾球, 補回幾球)]
+
+
+def _count(r):
+    try:
+        return int(r.get('balls')), int(r.get('strikes'))
+    except (TypeError, ValueError):
+        return None
+
+
+def _next_count(r):
+    """這一球之後、同一個打席下一球的球數（壞球、好球才推得出來；四壞、三振、打出去 → None）"""
+    c = _count(r)
+    if c is None:
+        return None
+    b, s = c
+    if r.get('result') == 'BALL':
+        return (b + 1, s) if b < 3 else None
+    if r.get('result') == 'STRIKE':
+        return (b, s + 1) if s < 2 else None
+    return None
+
+
+def live_missed(prev_live, ball, next_live):
+    """比賽當下漏掉、直播有記到的球（v2.0.64，P1-6 漏球基準）：比賽當下前一球推出來的球數＝直播這球的球數，
+    而且直播這球推出來的球數＝比賽當下下一球的球數（同一局、同一個半局）→ 真的是比賽當下漏的，不是直播多記或讀錯"""
+    if prev_live is None or next_live is None:
+        return False
+    same = lambda a, b: a.get('inning') == b.get('inning') and a.get('half') == b.get('half') and a.get('outs') == b.get('outs')
+    if not (same(prev_live, ball) and same(ball, next_live)):
+        return False
+    e1, e2 = _next_count(prev_live), _next_count(ball)
+    return e1 is not None and e2 is not None and e1 == _count(ball) and e2 == _count(next_live)
 
 
 def _times(rs):
@@ -655,7 +843,9 @@ def _align(tl, kl, tv, kv, offs, tol):
 def drop_video_dups(rows):
     """同一場同時有比賽當下的紀錄（live）和自己直播讀出來的（video_own）→ 只留比賽當下的（不然 HUD、預測算兩次）。
     直播的時間是從影片開始時間推的，會差幾秒（12/8 差 7.6 秒）→ 用每一球的結果＋球數對齊；一半以上對得上才算同一場。
-    對上的球：比賽當下沒有的打擊框、揮棒（舊版還沒做）從直播那球補（swing_src='video'）；比賽當下那段時間裡直播的球都不算。"""
+    對上的球：比賽當下沒有的打擊框、揮棒（舊版還沒做）從直播那球補（swing_src='video'）；比賽當下那段時間裡直播的球都不算，
+    除了比賽當下漏掉的（v2.0.64：前後的球數證明真的漏了，`live_missed`）→ 留著、標 fill_src='video_miss'。
+    12/5～12/10 九場：比賽當下 1,656 球，直播多出來的 63 球裡 24 球是這種（23 球是壞球：桌機放大畫面每秒 5 張，壞球的藍圈只在飛的時候出現）。"""
     import numpy as np
     del LAST_DUPS[:]
     by = {}
@@ -679,6 +869,8 @@ def drop_video_dups(rows):
             tl = _times(rl)
             ok = ~np.isnan(tl)
             rl2, tl = [r for r, o in zip(rl, ok) if o], tl[ok]
+            o2 = np.argsort(tl, kind='stable')
+            rl2, tl = [rl2[i] for i in o2], tl[o2]
             if len(rl2) < 10 or tl.min() > tv.max() + 120 or tl.max() < tv.min() - 120:
                 continue
             kl = np.array([key(r) for r in rl2])
@@ -687,6 +879,12 @@ def drop_video_dups(rows):
             if n < max(10, 0.5 * min(len(rl2), len(rv))):
                 continue
             q = tl + off
+            seen = set()          # 直播這邊有對到比賽當下某一球的（同一球）
+            for r, t in zip(rl2, q):
+                tol = DUP_TOL_CONTACT if r.get('result') == 'CONTACT' else DUP_TOL
+                near = np.nonzero(np.abs(tv - t) < tol)[0]
+                same = [int(j) for j in near if rv[j].get('result') == r.get('result')]
+                seen.update(same or [int(j) for j in near])
             for r, t, k in zip(rl2, q, kl):
                 j = int(np.argmin(np.abs(tv - t)))
                 if abs(tv[j] - t) < DUP_TOL and kv[j] == k:
@@ -700,9 +898,20 @@ def drop_video_dups(rows):
                         if r.get(c) in (None, '') and v.get(c) not in (None, ''):
                             r[c] = v[c]
             lo, hi = q.min() - 5, q.max() + 5
-            gone = [id(v) for v, t in zip(rv, tv) if lo <= t <= hi]
+            keep = 0
+            gone = []
+            for j, (v, t) in enumerate(zip(rv, tv)):
+                if not lo <= t <= hi:
+                    continue
+                if j not in seen and v.get('result') in ('BALL', 'STRIKE'):
+                    i = int(np.searchsorted(q, t))
+                    if 0 < i < len(rl2) and live_missed(rl2[i - 1], v, rl2[i]):
+                        v['fill_src'] = 'video_miss'
+                        keep += 1
+                        continue
+                gone.append(id(v))
             drop.update(gone)
-            LAST_DUPS.append((gl, gv, round(off, 2), n, len(gone)))
+            LAST_DUPS.append((gl, gv, round(off, 2), n, len(gone), keep))
     return [r for r in rows if id(r) not in drop] if drop else rows
 
 
@@ -731,8 +940,11 @@ def stats(db_folder=None, include_other=False):
         spaces.setdefault(sp, {'P': 0, 'U': 0, 'self': 0})['self' if k.get('method') == 'self' else kind] += 1
     for sp, d in sorted(spaces.items()):
         lines.append(f'  {sp}：投手卡接上 {d["P"]} 張、玩家接上 {d["U"]} 位、影片裡重複的投手卡合併 {d["self"]} 張')
-    for gl, gv, off, n, gone in LAST_DUPS:
-        lines.append(f'同一場有比賽當下和直播兩份：{gl}／{gv}（直播晚 {off:.1f} 秒、對上 {n} 球）→ 用比賽當下的，直播的 {gone} 球不算')
+    for gl, gv, off, n, gone, keep in LAST_DUPS:
+        lines.append(f'同一場有比賽當下和直播兩份：{gl}／{gv}（直播晚 {off:.1f} 秒、對上 {n} 球）→ 用比賽當下的，直播的 {gone} 球不算'
+                     + (f'、比賽當下漏掉的 {keep} 球從直播補' if keep else ''))
+    for g, inn, n in LAST_CASUAL:
+        lines.append(f'像講好隨便打的段落（連續被打出去、落點都在同一點）：{g} {inn} {n} 球不算')
     ex = excluded(db_folder)
     if ex:
         lines.append('不算的場次：' + '、'.join(f"{k}（{v.get('reason') or '沒寫原因'}）" for k, v in ex.items()))
@@ -741,7 +953,7 @@ def stats(db_folder=None, include_other=False):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or argv[0] not in ('import', 'rebuild', 'link', 'stats', 'exclude', 'include'):
+    if not argv or argv[0] not in ('import', 'rebuild', 'link', 'stats', 'exclude', 'include', 'merge-cards'):
         print(__doc__)
         return 1
     cmd, rest = argv[0], argv[1:]
@@ -778,6 +990,30 @@ def main(argv=None):
             rest = rest[:i] + rest[i + 2:]
         d = set_excluded(rest, reason, remove=cmd == 'include')
         print(f'不算的場次（{len(d)}）：' + ('、'.join(f"{k}（{v.get('reason') or '沒寫原因'}）" for k, v in d.items()) or '沒有'))
+    elif cmd == 'merge-cards':          # v2.0.64：平常比賽資料庫裡同一張卡的不同編號
+        p = os.path.join(paths.DB, MERGE_FILE)
+        if '--off' in rest or '--on' in rest:
+            try:
+                d = json.load(open(p, encoding='utf-8'))
+            except (OSError, ValueError):
+                d = {}
+            d['off'] = '--off' in rest
+            with open(p, 'w', encoding='utf-8') as f:
+                json.dump(d, f, ensure_ascii=False, indent=1)
+            print('合併同一張卡：' + ('先不用（紀錄沒改，--on 恢復）' if d['off'] else '用'))
+            return 0
+        mp = update_card_merge(verbose=True)
+        if '--list' in rest:
+            meta = {}
+            try:
+                meta = json.load(open(os.path.join(paths.DB, 'pitchers.json'), encoding='utf-8'))
+            except (OSError, ValueError):
+                pass
+            groups = {}
+            for a, b in mp.items():
+                groups.setdefault(b, [b]).append(a)
+            for dst, g in sorted(groups.items()):
+                print(f"  {dst}（{(meta.get(dst) or {}).get('name') or '沒名字'}）← " + '、'.join(g[1:]))
     return 0
 
 

@@ -49,3 +49,9 @@ jobs:
         run: python tests/test_charge.py
       - name: Gemini 判讀＋每晚整理成 GitHub issue（假的 Gemini、假的 GitHub）
         run: python tests/test_judge.py
+      - name: 球種表幫新球種取正名（v2.0.64）
+        run: python tests/test_menunames.py
+      - name: 場次小包放雲端（v2.0.64）
+        run: python tests/test_cloudpack.py
+      - name: 漏球：壞球的 ⊗ 補記、直播補回比賽當下漏的球（v2.0.64）
+        run: python tests/test_missed.py

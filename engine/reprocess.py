@@ -23,6 +23,7 @@ from teams import TeamTracker, pitching_row, batting_row, fill_multi
 from stance import batter_hand
 from report import make_report, cell_uv
 from dbreport import make_db_report
+import outcome
 
 
 def imread(p):
@@ -225,6 +226,7 @@ def reprocess(game_dir, db_folder):
         out.append(r)
 
     fill_multi(out)   # 2v2：沒看到面板的那幾球，用同一張卡、同一隊補上
+    outcome.fill_1v1(out)   # 1v1：你是哪一邊讀不到的球（v2.0.64）
     with open(src, 'w', newline='', encoding='utf-8-sig') as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction='ignore')
         w.writeheader()

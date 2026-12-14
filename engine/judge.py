@@ -68,6 +68,14 @@ PROMPT_PLAYER = (
     '（大小寫、數字、符號、中文都要一樣；1P～6P 這種位置標籤不算），不要猜；有字看不清楚就把 readable 設成 false。')
 SCHEMA_PLAYER = {'type': 'OBJECT', 'properties': {'readable': {'type': 'BOOLEAN'}, 'name': {'type': 'STRING'}},
                  'required': ['readable', 'name']}
+# v2.0.64：TAB 投手卡球種表裡認不出來的名字（收集器收尾存的 tab_unknown\）
+PROMPT_TABNAME = (
+    '這是手機遊戲《全民打棒球2》TAB 畫面投手卡「球種表」的一格（小圖，已放大）。左邊是球種名字（常是英文縮寫＋中文，'
+    '例如「BD卡特」「S-曲球」「強化s-curv」「豪哥螺旋」「DY滑球」），右邊是等級（上、最上、超上、極上、中、下）。'
+    '請照圖上一模一樣的字回答球種名字（不含等級）：不要猜、不要翻譯、不要改大小寫或符號；'
+    '有任何一個字看不清楚、或被游標、箭頭擋住，就把 readable 設成 false。')
+MAX_TAB = 8             # 每場最多問幾組認不出來的球種表名字（每組問 2 張）
+TAB_SCALE = 5
 
 
 # ---------------------------------------------------------------
@@ -317,7 +325,7 @@ def judge_game(gd, client=None, force=False, log=print, db_folder=None):
     space = labels.space_for_folder(db_folder) if _is_video(meta) else 'main'
     res = {'game': game, 'version': VERSION, 'program_version': paths.version(), 'model': client.model,
            'source': source, 'space': space or '', 'started': datetime.datetime.now().isoformat(timespec='seconds'),
-           'new_pitch': [], 'checks': [], 'names': [], 'applied': {'alias': 0, 'card': 0, 'player': 0},
+           'new_pitch': [], 'checks': [], 'names': [], 'tab_names': [], 'applied': {'alias': 0, 'card': 0, 'player': 0, 'tab': 0},
            'errors': [], 'fatal': ''}
     if not client.ok:
         res['fatal'] = client.why
@@ -432,10 +440,68 @@ def judge_game(gd, client=None, force=False, log=print, db_folder=None):
                     res['applied'][rec['kind']] += 1
                     log(f'[判讀] {game}：{pid} 取名字' + ('' if player else f'「{name}」'))
             res['names'].append(rec)
+
+        # 4. TAB 球種表認不出來的名字（v2.0.64）
+        tab_names_step(gd, client, guard, res, log)
     except gemini.GeminiError:
         pass
     res['calls'] = client.calls - calls0
     return _finish(gd, res, client, db_folder, source, log, wrote_labels=any(res['applied'].values()))
+
+
+def tab_plausible():
+    """球種表名字可能是哪些（Gemini 讀到的要在裡面才用）：字卡樣板的名字＋球種表樣板的名字＋新球種的正名"""
+    out = {norm(k): k for k in known_names().values()}
+    try:
+        import tabcards
+        for k in tabcards.name_templates():
+            out.setdefault(norm(k), k)
+    except Exception:
+        pass
+    for labs in labels.aliases().values():
+        for v in labs.values():
+            out.setdefault(norm(v), v)
+    return out
+
+
+def tab_names_step(gd, client, guard, res, log=print):
+    """tab_unknown\\index.json 的每一組（≥2 次）兩張小圖各問一次：都讀得清楚、一樣，而且是已知的球種名字
+    （或這張卡投過、表上沒有的球種）→ 加進 learned\\tab_names.npz（tools/dev/add_tab_names.py --list／--undo）"""
+    d = os.path.join(gd, 'tab_unknown')
+    idx = _read_json(os.path.join(d, 'index.json'), []) or []
+    if not idx:
+        return
+    import cv2
+    import numpy as np
+    import tabcards
+    ok_names = tab_plausible()
+    game = os.path.basename(gd)
+    items = []
+    for g in [x for x in idx if x.get('n', 0) >= 2 and len(x.get('files') or []) >= 2][:MAX_TAB]:
+        reads = []
+        for fn in g['files'][:2]:
+            b = png(os.path.join(d, fn), TAB_SCALE)
+            a = guard(client.ask, PROMPT_TABNAME, [b], SCHEMA_PLAYER) if b is not None else None
+            reads.append((a or {}).get('name', '').strip() if a and a.get('readable') else '')
+        rec = {'id': g['id'], 'n': g['n'], 'reads': reads, 'name': '', 'why': ''}
+        hint = {norm(h): h for h in g.get('hint') or []}
+        if not all(reads):
+            rec['why'] = 'unreadable'
+        elif norm(reads[0]) != norm(reads[1]):
+            rec['why'] = 'differ'
+        elif norm(reads[0]) not in ok_names and norm(reads[0]) not in hint:
+            rec['why'] = 'unknown_name'
+        else:
+            rec['name'] = ok_names.get(norm(reads[0])) or hint[norm(reads[0])]
+            im = cv2.imdecode(np.fromfile(os.path.join(d, g['files'][0]), np.uint8), cv2.IMREAD_COLOR)
+            if im is not None:
+                items.append((rec['name'], tabcards.unknown_feat(im), f"gemini_{game}_{g['id']}"))
+                rec['why'] = 'ok'
+        res['tab_names'].append(rec)
+    if items:
+        n = tabcards.add_templates(items, 'gemini', game)
+        res['applied']['tab'] += n
+        log(f"[判讀] {game}：球種表名字加了 {n} 個樣板（" + '、'.join(x[0] for x in items) + '）')
 
 
 def _finish(gd, res, client, db_folder, source, log, wrote_labels):
@@ -472,7 +538,9 @@ def summary(res):
     bad = sum(1 for c in ck if c['verdict'] in ('name_diff', 'speed_diff'))
     s = (f"新球種 {len(np_)} 種、自動取正名 {ap['alias']} 種；字卡抽查 {len(ck)} 張、"
          f"{sum(1 for c in ck if c['verdict'] == 'agree')} 張一樣、{bad} 張不一樣；"
-         f"投手卡取名字 {ap['card']} 張、玩家 {ap['player']} 位；問了 {res.get('calls', 0)} 次")
+         f"投手卡取名字 {ap['card']} 張、玩家 {ap['player']} 位"
+         + (f"；球種表名字 {len(res.get('tab_names') or [])} 組、加樣板 {ap.get('tab', 0)} 個" if res.get('tab_names') else '')
+         + f"；問了 {res.get('calls', 0)} 次")
     if res.get('fatal'):
         s += f"（中途停：{res['fatal']}）"
     return s

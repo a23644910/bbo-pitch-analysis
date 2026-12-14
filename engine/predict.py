@@ -35,6 +35,94 @@ A_PLAYER = 4.0
 A_FAM = 6.0
 CONFLICT_MIN = 15
 CONFLICT_SHARE = 0.15
+# 投手卡的球種表（v2.0.64，TAB 讀的 pit_menu）：卡上 6 個球種各會丟幾成，用「特殊球種（只有 ≤2 張卡有的名字）、強化、四縫線、
+# 第幾格、等級」學出來（softmax，球數群另外調特殊／強化／四縫線）。12/14 用比賽當下 4,925 球（157 張卡有球種表）、卡分 5 份輪流考：
+# 卡以前不到 10 球（以前不猜）的 864 球：猜得出 833 球，第一名 37%、前兩名 57%（照「全部紀錄最常見」排表上的名字只有 14%／32%）；
+# 卡以前 ≥10 球的也往球種表靠一點（A_MENU）：第一名 55% → 55.4%、前兩名 74% → 74.6%。
+# 特殊球種平均佔 35%、強化 28%、四縫線 12%、其他 11%；第 2 格（變速球那格）只有 4%。
+A_MENU = 3.0
+MENU_SPECIAL_CARDS = 2     # 球種表上出現在 ≤ 這麼多張卡的名字＝特殊球種
+_GRADE = {'下': 0, '中': 1, '上': 2, '最上': 3, '超上': 4, '極上': 5}
+_GROUPS = ('first', 'ahead', 'even', 'behind', 'two', 'full')
+
+
+class MenuModel:
+    """投手卡球種表 → 每個球種會丟幾成（v2.0.64）"""
+
+    def __init__(self, rows=(), menus=None):
+        import tabcards
+        self.menus = menus if menus is not None else tabcards.menu_of(rows)
+        self.oncards = Counter()
+        for m in self.menus.values():
+            for n, _ in set(m):
+                self.oncards[n] += 1
+        self.w = None
+        X, M, Y = [], [], []
+        for r in rows:
+            m = self.menus.get(_card(r))
+            p = r.get('pitch')
+            if not m or not p or r.get('result') not in ('STRIKE', 'BALL', 'CONTACT'):
+                continue
+            names = [n for n, _ in m]
+            if p not in names:
+                continue
+            x, mk = self._x(m, group(r.get('balls'), r.get('strikes')))
+            X.append(x)
+            M.append(mk)
+            Y.append(names.index(p))
+        if len(Y) >= 50:
+            self.w = self._fit(X, M, Y)
+
+    def _x(self, menu, g):
+        import numpy as np
+        X = np.zeros((6, 9 + 3 * len(_GROUPS)), np.float32)
+        mk = np.zeros(6, bool)
+        for i, (n, gr) in enumerate(menu[:6]):
+            if not n or n == '?':
+                continue
+            mk[i] = True
+            cat = (n == '四縫線', n.startswith('強化'), self.oncards[n] <= MENU_SPECIAL_CARDS and not n.startswith('強化'))
+            X[i, 0] = 1.0
+            X[i, 1:4] = cat
+            if i >= 1:
+                X[i, 3 + i] = 1.0          # 第幾格（第 1 格當基準）
+            X[i, 8] = _GRADE.get(gr, 2) / 5.0
+            if g in _GROUPS:
+                j = _GROUPS.index(g)
+                X[i, 9 + 3 * j:12 + 3 * j] = cat
+        return X, mk
+
+    @staticmethod
+    def _fit(X, M, Y, l2=1.0, iters=300, lr=5.0):
+        import numpy as np
+        X, M, Y = np.array(X), np.array(M), np.array(Y)
+        w = np.zeros(X.shape[2])
+        N = len(Y)
+        for _ in range(iters):
+            s = np.where(M, X @ w, -1e9)
+            s -= s.max(axis=1, keepdims=True)
+            p = np.exp(s) * M
+            p /= p.sum(axis=1, keepdims=True)
+            g = (X[np.arange(N), Y] - np.einsum('ni,nid->nd', p, X)).sum(0) - l2 * w
+            w += lr * g / N
+        return w
+
+    def prior(self, menu, g):
+        """→ {球種: 機率}（表上認不出來的格不算）"""
+        import numpy as np
+        if self.w is None or not menu:
+            return {}
+        X, mk = self._x(menu, g)
+        if not mk.any():
+            return {}
+        s = np.where(mk, X @ self.w, -1e9)
+        p = np.exp(s - s.max()) * mk
+        p /= p.sum()
+        out = Counter()
+        for (n, _), v in zip(menu[:6], p):
+            if n and n != '?':
+                out[n] += float(v)
+        return dict(out)
 
 
 def family_conflict(a, b):
@@ -92,11 +180,18 @@ def _norm(c):
 
 
 class Predictor:
-    def __init__(self, rows=(), family=None):
+    def __init__(self, rows=(), family=None, menu_model=None):
         self.family = family or {}               # card → [同一個選手的其他卡]（cardfamily）
         self.types = defaultdict(Counter)        # card → 球種
         self.types_g = defaultdict(Counter)      # (card, 球數群) → 球種
         self.zone = defaultdict(lambda: [0, 0])  # key → [有落點的球, 在好球帶內]
+        rows = list(rows)
+        if menu_model is None and rows:
+            try:
+                menu_model = MenuModel(rows)
+            except Exception as e:                # 球種表學不成不影響預測
+                print(f'[預測] 球種表模型沒學成：{e}')
+        self.menu_model = menu_model            # v2.0.64：投手卡的球種表（沒有就跟以前一樣）
         for r in rows:
             self.add(r)
 
@@ -128,8 +223,9 @@ class Predictor:
         n, y = self.zone[key] if key in self.zone else (0, 0)
         return (y + a * prior) / (n + a), n
 
-    def predict(self, cards, balls, strikes, players=()):
-        """cards：這張卡的編號（直播裡接上的別名也一起給）；players：誰投的（別名也一起給，可以不給）。回傳
+    def predict(self, cards, balls, strikes, players=(), menu=None):
+        """cards：這張卡的編號（直播裡接上的別名也一起給）；players：誰投的（別名也一起給，可以不給）；
+        menu：這張卡的球種表 [(球種, 等級)…]（不給就用以前紀錄裡的）。回傳
         {'mix': [[球種, 機率%]…前 3], 'n_card': 這張卡以前幾球有球種, 'n_player': 這個人用這張卡幾球,
          'zone_in': 好球帶內 %, 'zone_n': 這張卡這個球數群有落點的球}"""
         cards = [c for c in (cards if isinstance(cards, (list, tuple)) else [cards]) if c]
@@ -160,7 +256,15 @@ class Predictor:
             n_fam += 1
         out = {'group': g, 'n_card': sum(tc.values()), 'n_family': sum(fa.values()) - sum(tc.values()),
                'n_player': sum(pc.values()), 'mix': [], 'zone_n': zn}
-        if sum(fa.values()) >= MIN_SHOW:
+        mm = self.menu_model
+        if menu is None and mm is not None:
+            menu = next((mm.menus[c] for c in cards if c in mm.menus), None)
+        pr = mm.prior(menu, g) if (mm is not None and menu) else {}
+        if pr and sum(fa.values()) < MIN_SHOW:     # 以前球少（以前不猜）：照球種表猜，有幾球就往那幾球靠
+            p = _blend(fa, pr, A_MENU)
+            out['mix'] = [[k, round(v * 100)] for k, v in sorted(p.items(), key=lambda x: -x[1])[:3]]
+            out['menu'] = True
+        elif sum(fa.values()) >= MIN_SHOW:
             p = _blend(fg, _norm(fa), A_TYPE)
             nc = out['n_card']
             if n_fam and nc:                 # 往這張卡自己的靠
@@ -172,6 +276,9 @@ class Predictor:
                 pp = _blend(pg_, _norm(pc), A_TYPE)
                 w = n / (n + A_PLAYER)
                 p = {k: w * pp.get(k, 0) + (1 - w) * p.get(k, 0) for k in set(p) | set(pp)}
+            if pr:                         # 球種表也算一點（A_MENU 球的份量）
+                nn = sum(fa.values())
+                p = {k: (nn * p.get(k, 0) + A_MENU * pr.get(k, 0)) / (nn + A_MENU) for k in set(p) | set(pr)}
             out['mix'] = [[k, round(v * 100)] for k, v in sorted(p.items(), key=lambda x: -x[1])[:3]]
         pa, _ = self._zp(('all',), 0.5, 1.0)
         pg, _ = self._zp(('g', g), pa, A_ZONE_GRP)
@@ -185,7 +292,11 @@ def exam(rows, only=None, is_target=None, family=None):
     回傳 {'type_n', 'top1', 'top2', 'zone_n', 'zone_hit', 'base_hit', 'games': {場次: 同樣的欄位}}"""
     from opponents import _in_zone
     is_target = is_target or (lambda r: r.get('pitcher_side') == 'opp')
-    P = Predictor(family=family)
+    try:   # 球種表模型（v2.0.64）：卡的球種表是卡本身的資料，用全部紀錄學（不是那一球的答案）
+        mm = MenuModel(rows)
+    except Exception:
+        mm = None
+    P = Predictor(family=family, menu_model=mm)
     tot = Counter()
     games = defaultdict(Counter)
     for r in rows:

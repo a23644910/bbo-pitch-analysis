@@ -114,8 +114,41 @@ def alias(space, label, db_main=None):
     return aliases(db_main).get(space, {}).get(label)
 
 
+SPEED_FIX_LO, SPEED_FIX_HI = 30.0, 100.0   # v2.0.64：讀到 30～99.9＝開頭的「1」沒讀到（遊戲裡沒有 100 以下的球）
+
+
+def fix_speed(v):
+    """球速少讀開頭的「1」（147.2 讀成 47.2；12/14 Gemini 抽查球速不一樣的 28 張有 25 張是這個）→ 補回 1xx。
+    v：數字、字串或 None；回傳同一種（字串照樣回字串）。14.3（少中間一個數字）這種補不回來，照舊"""
+    if v is None or v == '':
+        return v
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return v
+    if SPEED_FIX_LO <= x < SPEED_FIX_HI:
+        y = round(x + 100.0, 1)
+        return f'{y:.1f}' if isinstance(v, str) else y
+    return v
+
+
+def apply_speed_rows(rows):
+    """以前記的球：球速 30～99.9 → 補 1（原本的放 speed_raw）。回傳改了幾球"""
+    n = 0
+    for r in rows:
+        v = r.get('speed')
+        fv = fix_speed(v if isinstance(v, str) else (None if v is None else str(v)))
+        if fv != v and fv is not None and str(fv) != str(v):
+            r['speed_raw'] = v
+            r['speed'] = fv
+            n += 1
+    return n
+
+
 def apply_rows(rows, db_main=None):
-    """每一球的 pitch 是「新球種N」而且有正名 → 換成正名（原本的放 pitch_raw）。沒有 space 的當 main。回傳換了幾球"""
+    """每一球的 pitch 是「新球種N」而且有正名 → 換成正名（原本的放 pitch_raw）。沒有 space 的當 main。回傳換了幾球
+    v2.0.64：也補球速少讀的「1」（apply_speed_rows）"""
+    apply_speed_rows(rows)
     al = aliases(db_main)
     if not al:
         return 0
