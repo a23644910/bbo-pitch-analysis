@@ -253,6 +253,72 @@ nightly.main(['--holdout', '1', '--force'])
 last = nightly.last_run()
 check('--force 照跑，跑完記下是哪台', os.path.exists(rp) and last.get('host') == nightly._host(), str(last))
 
+# v2.0.62：打完自動學（使用者 12/14：不用為了每晚排程讓筆電一直開著）
+import aftergame  # noqa: E402
+import gemini  # noqa: E402
+NG = os.path.join(ROOT, 'tools', 'nightly.py')
+w_, c_ = aftergame.plan(video=False, games_added=2, env={gemini.ENV_KEY: 'k'})
+check('有真的比賽 → 背景跑 nightly --after-game（含 Gemini 判讀）', w_ == 'learn' and c_[1:] == [NG, '--after-game'], str(c_))
+w_, c_ = aftergame.plan(video=False, games_added=1, env={})
+check('沒有 Gemini 金鑰也照學（判讀那段自己寫「沒有金鑰」）', w_ == 'learn' and '--no-judge' not in c_, str(c_))
+w_, c_ = aftergame.plan(video=False, games_added=1, env={'BBO_NO_GEMINI': '1', gemini.ENV_KEY: 'k'})
+check('BBO_NO_GEMINI → 學、不判讀', w_ == 'learn' and c_[-1] == '--no-judge', str(c_))
+check('讀影片、電腦場／0 球 → 只開判讀（有金鑰才開）、測試（BBO_DATA）不學',
+      aftergame.plan(True, 3, {gemini.ENV_KEY: 'k'})[0] == 'judge' and aftergame.plan(False, 0, {gemini.ENV_KEY: 'k'})[0] == 'judge'
+      and aftergame.plan(True, 3, {}) == (None, None) and aftergame.plan(False, 0, {}) == (None, None)
+      and aftergame.plan(False, 2, {'BBO_DATA': TMP, gemini.ENV_KEY: 'k'})[0] == 'judge'
+      and aftergame.plan(False, 2, {'BBO_NO_LEARN': '1'}) == (None, None)
+      and '--max-calls' in aftergame.plan(True, 1, {gemini.ENV_KEY: 'k'})[1])
+_spawned = []
+
+
+def _fake_popen(cmd, **kw):
+    _spawned.append((cmd, kw))
+
+
+_bd = os.environ.pop('BBO_DATA')
+try:
+    got = aftergame.spawn(video=False, games_added=1, popen=_fake_popen)
+finally:
+    os.environ['BBO_DATA'] = _bd
+check('收集器收尾：在背景開（不等它）、不開視窗、寫 data\\learn_log.txt',
+      got == 'learn' and len(_spawned) == 1 and _spawned[0][0][-1] == '--after-game'
+      and _spawned[0][1]['stdin'] is not None and ('creationflags' in _spawned[0][1] or _spawned[0][1].get('start_new_session'))
+      and '收集器收尾開的學習' in open(os.path.join(paths.DATA, 'learn_log.txt'), encoding='utf-8').read(), str(_spawned))
+check('測試（BBO_DATA）沒有金鑰 → 什麼都不開', aftergame.spawn(video=False, games_added=1, popen=_fake_popen) is None and len(_spawned) == 1)
+col_src = open(os.path.join(ROOT, 'engine', 'bbo_collector.py'), encoding='utf-8').read()
+check('收集器收尾改用 aftergame（放進資料庫幾場才決定學不學）',
+      'aftergame.spawn(video=video, games_added=added)' in col_src and 'judge.spawn_background()' not in col_src)
+# --after-game：別台 18 小時內跑過也照跑；GitHub issue 隔 12 小時以上才整理
+with open(os.path.join(paths.LEARNED, 'nightly_last.json'), 'w', encoding='utf-8') as f:
+    json.dump({'host': 'OTHER-PC', 'at': time.time() - 3600, 'when': '剛剛'}, f)
+os.remove(rp)
+nightly.main(['--holdout', '1', '--after-game'])
+last = nightly.last_run()
+rtxt = open(rp, encoding='utf-8').read() if os.path.exists(rp) else ''
+check('--after-game：別台 18 小時內跑過也照跑（打完一定學這場）、記下是打完自動跑的',
+      '打完自動跑' in rtxt and last.get('mode') == 'after-game' and last.get('host') == nightly._host(), str(last))
+check('--after-game：舊紀錄（排程那次）1 小時前才整理過 → 這次不整理 GitHub issue',
+      '不到 12 小時' in rtxt and abs(float(last.get('digest_at') or 0) - (time.time() - 3600)) < 60, str(last))
+check('隔 12 小時以上就整理（從上次整理算）', not nightly.digest_due() and not nightly.digest_due(now=time.time() + 10.9 * 3600)
+      and nightly.digest_due(now=time.time() + 11 * 3600 + 60))
+with open(os.path.join(paths.LEARNED, 'nightly_last.json'), 'w', encoding='utf-8') as f:
+    json.dump({'host': 'OTHER-PC', 'at': time.time() - 13 * 3600, 'when': '昨天'}, f)
+nightly.main(['--holdout', '1', '--after-game'])
+last = nightly.last_run()
+check('超過 12 小時 → 這次整理，記下整理的時間', time.time() - float(last.get('digest_at') or 0) < 60
+      and '不到 12 小時' not in open(rp, encoding='utf-8').read(), str(last))
+# 同一台同時只跑一個（鎖檔）；鎖檔太舊當作上次沒結束乾淨
+os.remove(rp)
+with open(nightly._lock_path(), 'w') as f:
+    f.write('1')
+nightly.main(['--holdout', '1', '--after-game'])
+check('另一個學習還在跑（鎖檔）→ 這次不跑', not os.path.exists(rp) and os.path.exists(nightly._lock_path()))
+old_t = time.time() - (nightly.LOCK_MIN + 1) * 60
+os.utime(nightly._lock_path(), (old_t, old_t))
+nightly.main(['--holdout', '1', '--after-game'])
+check('鎖檔超過 60 分鐘 → 當作沒結束乾淨，照跑、跑完拿掉鎖檔', os.path.exists(rp) and not os.path.exists(nightly._lock_path()))
+
 # v2.0.54：遊戲用系統管理員權限在跑、收集器沒有 → 收不到你在遊戲裡按的鍵（12/11 筆電查到）
 import bbo_core  # noqa: E402
 check('權限：遊戲提升、收集器沒有 → 收不到按鍵；都提升、查不到都不算', bbo_core.keys_blocked(True, False)

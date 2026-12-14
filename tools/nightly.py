@@ -1,7 +1,12 @@
 # -*- coding: utf-8 -*-
-"""每晚自我學習（v2.0.45，給 Antigravity 排程；不要跟打球同時跑）。
+"""自我學習（v2.0.45 每晚排程；v2.0.62 起收集器打完自動在背景跑 --after-game）。
 
-    python tools/nightly.py [--holdout 2] [--dry-run] [--force] [--export-only]
+    python tools/nightly.py [--after-game] [--holdout 2] [--dry-run] [--force] [--export-only]
+
+v2.0.62（使用者 12/14：每晚只跑 2 分半，不值得為它讓筆電一直開著）：收集器收尾（engine/aftergame.py）
+有真的比賽就在背景開 --after-game：不看「別台 18 小時內跑過」、Gemini 判讀最多 3 場／問 150 次（跟以前收尾開的一樣）、
+GitHub issue 隔 DIGEST_EVERY_HOURS 小時以上才整理一次（沒整理的下次一起，7 天內都會整理到）。
+同一台同時只跑一個（data\\learn.lock，LOCK_MIN 分鐘沒結束當作上次沒結束乾淨）。不用再設排程；手動跑照舊。
 
 1. 出手判斷重新學：所有有整條藍圈路線（tracks_full.jsonl）的場次——比賽當下 data\\captures\\bbo_*（2.0.43 以後）
    ＋自己的直播 data\\video\\captures\\bbo_*——重新做 kNN 資料。
@@ -45,7 +50,11 @@ import build_release_model as brm  # noqa: E402
 
 MIN_GAIN = -0.005      # 新的猜對率至少不比現在的低 0.5 個百分點
 JUDGE_MAX_CALLS = 250  # 每晚 Gemini 判讀最多問幾次（免費額度）
-ONE_PER_HOURS = 18     # 別台電腦這麼久之內跑過就不跑（兩台都設了排程也只跑一次）
+ONE_PER_HOURS = 18     # 別台電腦這麼久之內跑過就不跑（兩台都設了排程也只跑一次；--after-game 不看）
+AFTER_JUDGE_GAMES = 3  # --after-game：Gemini 判讀最多幾場
+AFTER_JUDGE_CALLS = 150
+DIGEST_EVERY_HOURS = 12   # --after-game：GitHub issue 隔這麼久以上才整理一次（一天打好幾次也不會一直留言）
+LOCK_MIN = 60
 
 
 def game_dirs():
@@ -76,14 +85,48 @@ def ran_elsewhere(now=None):
     return None
 
 
-def mark_run():
+def mark_run(mode='scheduled', digested=True):
+    """learned\\nightly_last.json：哪台、什麼時候、哪一版、怎麼開的（after-game／scheduled）、上次整理 GitHub issue 的時間"""
     p = os.path.join(paths.LEARNED, 'nightly_last.json')
     os.makedirs(paths.LEARNED, exist_ok=True)
+    now = time.time()
+    prev = last_run()
+    dig = now if digested else prev.get('digest_at', prev.get('at') if prev.get('mode', 'scheduled') == 'scheduled' else None)
     tmp = p + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump({'host': _host(), 'at': time.time(), 'when': datetime.datetime.now().isoformat(timespec='seconds'),
-                   'version': paths.version()}, f, ensure_ascii=False)
+        json.dump({'host': _host(), 'at': now, 'when': datetime.datetime.now().isoformat(timespec='seconds'),
+                   'version': paths.version(), 'mode': mode, 'digest_at': dig}, f, ensure_ascii=False)
     os.replace(tmp, p)
+
+
+def digest_due(now=None):
+    """--after-game：上次整理 GitHub issue 已經隔 DIGEST_EVERY_HOURS 小時以上（或從來沒整理過）"""
+    rec = last_run()
+    at = rec.get('digest_at', rec.get('at') if rec.get('mode', 'scheduled') == 'scheduled' else None)
+    now = time.time() if now is None else now
+    return not at or now - float(at) >= DIGEST_EVERY_HOURS * 3600
+
+
+def _lock_path():
+    return os.path.join(paths.DATA, 'learn.lock')
+
+
+def take_lock():
+    """同一台同時只跑一個 → True＝拿到了"""
+    lp = _lock_path()
+    if os.path.exists(lp) and time.time() - os.path.getmtime(lp) < LOCK_MIN * 60:
+        return False
+    os.makedirs(paths.DATA, exist_ok=True)
+    with open(lp, 'w', encoding='utf-8') as f:
+        f.write(str(os.getpid()))
+    return True
+
+
+def release_lock():
+    try:
+        os.remove(_lock_path())
+    except OSError:
+        pass
 
 
 def _stamp(g):
@@ -151,13 +194,14 @@ def judge_step(a, log=print):
     if a.no_judge or a.dry_run:
         out.append('Gemini 判讀：這次不跑')
     else:
-        client = gemini.Client(max_calls=JUDGE_MAX_CALLS)
+        after = getattr(a, 'after_game', False)
+        client = gemini.Client(max_calls=AFTER_JUDGE_CALLS if after else JUDGE_MAX_CALLS)
         if not client.ok:
             out.append(f'Gemini 判讀：{client.why}')
             extra['judge-error'] = [f'{_host()}：{client.why}，這台的場次沒判讀']
         else:
             try:
-                n, res = judge.run_pending(client=client, log=log)
+                n, res = judge.run_pending(max_games=AFTER_JUDGE_GAMES if after else None, client=client, log=log)
                 ap = {k: sum((r.get('applied') or {}).get(k, 0) for r in res) for k in ('alias', 'card', 'player')}
                 out.append(f'Gemini 判讀：{n} 場、問了 {client.calls} 次；新球種自動取正名 {ap["alias"]} 種、'
                            f'投手卡取名字 {ap["card"]} 張、玩家 {ap["player"]} 位' + (f'（停：{client.dead}）' if client.dead else ''))
@@ -172,7 +216,8 @@ def judge_step(a, log=print):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='每晚自我學習：出手判斷重新學（考過比較準才換）＋學習報告')
+    ap = argparse.ArgumentParser(description='自我學習：出手判斷重新學（考過比較準才換）＋學習報告＋整理成 GitHub issue')
+    ap.add_argument('--after-game', action='store_true', help='收集器打完自動開的（不看別台跑過沒；GitHub issue 隔 12 小時以上才整理）')
     ap.add_argument('--holdout', type=int, default=2, help='拿最新的幾個場次當考題（預設 2）')
     ap.add_argument('--dry-run', action='store_true', help='只考試、不換、不寫報告')
     ap.add_argument('--force', action='store_true', help=f'別台電腦 {ONE_PER_HOURS} 小時內跑過也照跑')
@@ -183,40 +228,59 @@ def main(argv=None):
     if a.export_only:
         trainset.export_all()
         return 0
-    other = None if (a.force or a.dry_run) else ran_elsewhere()
+    other = None if (a.force or a.dry_run or a.after_game) else ran_elsewhere()
     if other:
         print(f"[每晚] {other.get('host')} 在 {other.get('when')} 已經跑過（{ONE_PER_HOURS} 小時內），這台不跑；要照跑加 --force")
         return 0
+    if not take_lock():
+        print('[學習] 這台另一個學習還在跑，這次不跑')
+        return 0
+    try:
+        return _run(a)
+    finally:
+        release_lock()
+
+
+def _run(a):
+    # 先把會用到的都 import（背景跑的時候手機按更新換掉程式檔，也不會跑到一半混到新版）
+    import store
+    import learn
+    import cardfamily
+    import digest
+    mode = 'after-game' if a.after_game else 'scheduled'
+    if a.after_game:
+        print(f"[學習] 打完自動跑（{_host()}，{paths.version()}）")
     if not a.dry_run:
         trainset.export_all()
     judge_lines, extra = judge_step(a)
     rec = retrain(a.holdout, a.dry_run)
     line = ''
     if rec and rec.get('n_test'):
-        line = (f"出手判斷每晚重學：考 {rec['n_test']} 球，現在用的 {100 * rec['acc_current']:.1f}% → 重學的 {100 * rec['acc_new']:.1f}%"
+        line = (f"出手判斷重學：考 {rec['n_test']} 球，現在用的 {100 * rec['acc_current']:.1f}% → 重學的 {100 * rec['acc_new']:.1f}%"
                 f"（{'換上' if rec['promoted'] else '沒換'}）")
-    import store
-    import learn
-    import cardfamily
     rows = store.load()
     lines = learn.report(rows, cardfamily.load(paths.DB), line)
-    try:
-        import digest
-        _, dlines = digest.run(dry=a.dry_run or a.no_github, host=_host(), extra=extra)
-    except Exception as e:
-        dlines = [f'每晚整理（GitHub issue）失敗：{e}']
-    lines += [''] + ['## Gemini 判讀、每晚整理', ''] + [f'- {x}' for x in judge_lines + dlines]
+    do_digest = not a.after_game or a.force or digest_due()
+    if do_digest:
+        try:
+            _, dlines = digest.run(dry=a.dry_run or a.no_github, host=_host(), extra=extra)
+        except Exception as e:
+            dlines = [f'整理成 GitHub issue 失敗：{e}']
+    else:
+        dlines = [f'整理成 GitHub issue：上次整理還不到 {DIGEST_EVERY_HOURS} 小時，這次的問題下次一起整理']
+    lines += [''] + ['## Gemini 判讀、整理成 GitHub issue', ''] + [f'- {x}' for x in judge_lines + dlines]
     text = '\n'.join(lines) + '\n'
     print(text)
     if not a.dry_run:
         out = os.path.join(paths.DB, 'learn_report.md')
         os.makedirs(paths.DB, exist_ok=True)
         tmp = out + '.tmp'
+        how = '打完自動跑' if a.after_game else '排程／手動'
         with open(tmp, 'w', encoding='utf-8') as f:
-            f.write(f"（{datetime.datetime.now():%Y-%m-%d %H:%M} tools/nightly.py）\n\n" + text)
+            f.write(f"（{datetime.datetime.now():%Y-%m-%d %H:%M} tools/nightly.py，{how}，{_host()}，{paths.version()}）\n\n" + text)
         os.replace(tmp, out)
-        print(f'[每晚] 報告寫到 {out}')
-        mark_run()
+        print(f'[學習] 報告寫到 {out}')
+        mark_run(mode, digested=do_digest and not a.no_github)
     return 0
 
 

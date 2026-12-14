@@ -1022,9 +1022,9 @@ def run(args, source, hotkeys=None):
                 print("[紀錄] 每晚重學用的資料放雲端了（learned\\train）")
         except Exception as e:
             print(f"[紀錄] 每晚重學用的資料沒放成：{e}")
+        added = 0
         try:
             cpus = cpu_players(db.folder)
-            added = 0
             for gid, rs in games:
                 if is_cpu_game(rs, cpus):
                     print(f"[紀錄] {gid}：對手是電腦，不放進資料庫")
@@ -1149,12 +1149,16 @@ def run(args, source, hotkeys=None):
             print("[紀錄] 打包中…")
             zip_dir(out_dir, out_dir + ".zip")
             print(f"[紀錄] 完成：{out_dir}.zip")
-        try:   # Gemini 判讀（P2-3，v2.0.57）：比賽結束後在背景、低優先跑（不開視窗）；沒有金鑰就不開
-            import judge
-            if judge.spawn_background():
+        try:   # 打完自動學（v2.0.62，以前是每晚 04:30 的排程）：Gemini 判讀＋出手判斷重學＋學習報告＋GitHub issue，
+            # 在背景、低優先跑（不開視窗、不等它）；讀影片、電腦場、0 球只開 Gemini 判讀（v2.0.57，有金鑰才開）
+            import aftergame
+            what = aftergame.spawn(video=video, games_added=added)
+            if what == 'learn':
+                print("[紀錄] 在背景學這場（Gemini 判讀、出手判斷重學、學習報告，約 2～3 分鐘；data\\learn_log.txt）")
+            elif what == 'judge':
                 print("[紀錄] Gemini 判讀在背景跑（新球種取正名、新投手卡／玩家取名字），結果在這場的 judge.md")
         except Exception as e:
-            print(f"[紀錄] Gemini 判讀沒開成：{e}")
+            print(f"[紀錄] 背景學習沒開成：{e}")
         if hud is not None:
             hud.stop()
             args.restart = hud.restart_requested
