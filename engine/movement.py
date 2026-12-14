@@ -431,6 +431,32 @@ def guess_line(rows):
             f"打出去而且落點可靠的 {k} 球猜出來：" + ('、'.join(f'{a} {b}' for a, b in c.most_common(6)) or '—'))
 
 
+HIT_MIN = 40            # 這個球種（有字卡的＋猜的）至少幾球才列
+
+
+def hit_share_line(rows):
+    """對手的球種被打出去的比例（v2.0.64，P5-2）：被打出去的球沒有字卡、不知道球種 → 配球比例（HUD 的「下一球」）只用有字卡的球算，
+    常被打出去的球種會被算少。用路線猜（guess_types，先跑過）補上被打出去的，看每個球種有幾 % 被打出去。
+    12/14 雲端資料：V-二縫 17%、卡特球 12%、AP卡特球 0%；把猜的算進配球比例，照時間考有字卡的球沒有更準（45.2% → 44.6～44.9%）→ 預測先不改。"""
+    from collections import Counter
+    card, hit = Counter(), Counter()
+    for r in rows:
+        if r.get('pitcher_side') not in ('opp', '', None):
+            continue
+        p = r.get('pitch') or ''
+        if r.get('result') in ('STRIKE', 'BALL') and p and not p.startswith('新球種'):
+            card[p] += 1
+        elif r.get('result') == 'CONTACT' and r.get('pitch_guess'):
+            hit[r['pitch_guess']] += 1
+    items = [(k, hit[k] / (card[k] + hit[k]), card[k] + hit[k]) for k in set(card) | set(hit) if card[k] + hit[k] >= HIT_MIN]
+    if not items:
+        return ''
+    items.sort(key=lambda x: -x[1])
+    return ('對手的球種被打出去的比例（被打出去的照路線猜球種；配球比例只用有字卡的球，常被打的球種會算少）：'
+            + '、'.join(f'{k} {v * 100:.0f}%' for k, v, _ in items[:6])
+            + (' … 最少 ' + '、'.join(f'{k} {v * 100:.0f}%' for k, v, _ in items[-3:]) if len(items) > 9 else ''))
+
+
 # ---------------------------------------------------------------- 分析
 def _card(r):
     return r.get('card') or r.get('pitcher_id') or ''
