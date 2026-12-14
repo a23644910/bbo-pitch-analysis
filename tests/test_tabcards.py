@@ -133,7 +133,7 @@ check('all_pitches.csv 只改這場', nw == 3 and got == [('123202', 'L'), ('123
 # ---- 打者卡（v2.0.40，P4-4）：五項等級看顏色、卡的天氣
 with open(os.path.join(D, 'batters.csv'), encoding='utf-8') as f:
     blabels = list(csv.DictReader(f))
-KEYS = ('power', 'hit', 'speed', 'arm', 'defense', 'wx', 'wx2')     # wx2：第二個天氣（v2.0.64；灰＝灰色的圓，待確認是陰天還是沒有）
+KEYS = ('power', 'hit', 'speed', 'arm', 'defense', 'wx', 'wx2', 'train')     # wx2：第二個天氣（v2.0.64；灰＝灰色的圓，待確認是陰天還是沒有）
 
 
 def bframe(crop, zone=False):
@@ -161,7 +161,7 @@ for r in blabels:
         if got != w2:
             bad.append((r['file'], name, got))
 nb = len(blabels)
-check(f'打者卡 {nb} 張（12/10 那場 10 張卡）：等級＋卡的天氣＋第二個天氣，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認、其他都對',
+check(f'打者卡 {nb} 張（12/10 那場 10 張卡）：等級＋卡的天氣＋第二個天氣＋訓練種類，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認、其他都對',
       all(v == nb for v in ok.values()) and len(ok) == 4, f'{dict(ok)} {bad[:3]}')
 check('沒有 TAB 的畫面 → 沒有打者卡', T.batter(blank) is None)
 
@@ -171,7 +171,7 @@ with open(os.path.join(D, 'pitchers.csv'), encoding='utf-8') as f:
 ok = Counter()
 bad = []
 for r in plabels:
-    want = {'sta': r['sta'], 'ctl': r['ctl'], 'wx': r['wx']}
+    want = {'sta': r['sta'], 'ctl': r['ctl'], 'wx': r['wx'], 'train': r['train']}     # train：訓練種類（v2.0.64）
     f = np.full((1080, 1920, 3), 40, np.uint8)
     crop = cv2.imread(os.path.join(D, r['file']))
     f[T.PANEL_Y + T.PIT_DY:T.PANEL_Y + T.PIT_DY + crop.shape[0], T.PANEL_X:T.PANEL_X + crop.shape[1]] = crop
@@ -184,7 +184,7 @@ for r in plabels:
         if got != w2:
             bad.append((r['file'], name, got))
 npc = len(plabels)
-check(f'投手卡 {npc} 張（12/10 那場 5 張卡）：體力、控球等級＋卡的天氣，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認',
+check(f'投手卡 {npc} 張（12/10 那場 5 張卡）：體力、控球等級＋卡的天氣＋訓練種類，1920／放大 1.75 倍／1360 都對；jpg 雨雪不認',
       all(v == npc for v in ok.values()) and len(ok) == 4, f'{dict(ok)} {bad[:3]}')
 check('沒有 TAB 的畫面 → 沒有投手卡', T.pitcher(blank) is None)
 rows_p = [{'pitcher_id': 'P1'}, {'pitcher_id': 'P1', 'pit_wx': '晴'}, {'pitcher_id': 'P2'}]
@@ -432,9 +432,21 @@ outc = os.path.join(TMP, 'tabcards_out')
 grc = CTC.collect([gd2], outc, log=lambda *a: None)
 with open(os.path.join(outc, 'index.csv'), encoding='utf-8-sig') as f:
     idxc = list(csv.DictReader(f))
-check('收集潛能、名字條：兩張不同的打者卡 → 名字條 2 種、每組有五項等級的提示、打包成 zip',
-      len(grc['name_b']) == 2 and 1 <= len(grc['title_b']) <= 2 and all(r['hint'] for r in idxc if r['kind'] == 'name_b')
-      and os.path.exists(outc + '.zip'), str(idxc))
+check('收集訓練種類、潛能、名字條：兩張不同的打者卡 → 名字條 2 種、潛能牌子 3～4 種、每組有五項等級的提示、打包成 zip',
+      len(grc['name_b']) == 2 and 1 <= len(grc['title_b']) <= 2 and 3 <= len(grc['pot_b']) <= 4
+      and all(r['hint'] for r in idxc if r['kind'] == 'name_b') and os.path.exists(outc + '.zip'), str(idxc))
+grk = CTC.collect([gd2], outc + '_pot', log=lambda *a: None, kinds=['pot_b'])
+check('收集只要潛能（--kinds pot_b）', list(grk) == ['pot_b'] and len(grk['pot_b']) == len(grc['pot_b']), str(list(grk)))
+# 潛能牌子的排法：打者卡兩個（左、右）、投手卡一個放中間（12/10 那場真的投手卡小圖）
+pf = np.full((1080, 1920, 3), 40, np.uint8)
+pc = cv2.imread(os.path.join(D, plabels[0]['file']))
+pf[T.PANEL_Y + T.PIT_DY:T.PANEL_Y + T.PIT_DY + pc.shape[0], T.PANEL_X:T.PANEL_X + pc.shape[1]] = pc
+check('潛能牌子：打者卡左右兩個、投手卡（傳說）中間一個、沒有 TAB 沒有',
+      [k for k, _ in T.pot_slots(bframe(c1))] == ['L', 'R'] and [k for k, _ in T.pot_slots(pf, 'pitcher')] == ['C']
+      and T.pot_slots(blank) == [], str([k for k, _ in T.pot_slots(bframe(c1))]))
+# 訓練種類的樣板：拿掉自己那張考，沒有認錯（只有一張的名字留空）
+import build_tab_train as BTT  # noqa: E402
+check('訓練種類：12/14 桌機標好的 95 張拿掉自己那張考，0 認錯', BTT.main(['--check']) == 0)
 
 # 球種等級 vs 球速、轉彎（不同的卡混在一起比）
 import movement  # noqa: E402
