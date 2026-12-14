@@ -99,3 +99,113 @@ def summary(rows, mine=None):
     fair = c['out'] + c['safe']
     return (f"打出去 {tot} 球：界外 {c['foul']}、出局 {c['out']}、上壘 {c['safe']}"
             + (f"（界內上壘率 {100 * c['safe'] / fair:.0f}%）" if fair else ''))
+
+
+def fill_1v1(rows):
+    """1v1 賽後補洞（v2.0.64）：你是哪一邊（me_row）整場都一樣 → 讀不到的球用整場多數決補（≥10 球、≥90% 一樣才補），
+    誰投（你／對手）跟著補；只補空白的，讀到的不改。rows＝同一場的球。回傳補了幾球。
+    12/7 早上直播 1v1：你打擊時名字底色變藍、舊版（2.0.30 以前）讀不到 → 對手投的 107 球沒標誰投（pitcher_side 空白）。"""
+    one = [r for r in rows if r.get('mode') == '1v1']
+    c = Counter(r['me_row'] for r in one if r.get('me_row') in ('home', 'away'))
+    if not c:
+        return 0
+    side, n = c.most_common(1)[0]
+    if n < 10 or n < 0.9 * sum(c.values()):
+        return 0
+    k = 0
+    for r in one:
+        if not r.get('me_row'):
+            r['me_row'] = side
+            k += 1
+            if r.get('batting') in ('home', 'away') and not r.get('pitcher_side'):
+                r['pitcher_side'] = 'opp' if r['batting'] == side else 'me'
+    return k
+
+
+CASUAL_MIN = 8          # 連續這麼多球被打出去、落點都在同一點
+CASUAL_TOL = 30.0       # 同一點：離這段的中位數幾像素內（1920 基準）
+
+
+def casual_runs(rows):
+    """像「講好隨便打」的段落（v2.0.64；只標記、不刪）：照順序看，連續被打出去的球落點都在同一點（≥CASUAL_MIN 球、
+    中間夾的好壞球不到兩成）。12/6 直播第 3 場 6～9 局：兩隊 20 球幾乎都是第一球就打、都在好球帶正中同一點。
+    rows＝同一場照順序的球 → [(第一球, 最後一球, 打出去幾球)]"""
+    def xy(r):
+        try:
+            return float(r['loc_x']), float(r['loc_y'])
+        except (KeyError, TypeError, ValueError):
+            return None
+    out, run, other = [], [], 0
+
+    def close():
+        hits = [r for r in run if r.get('result') == 'CONTACT']
+        if len(hits) >= CASUAL_MIN:
+            out.append((run[0], hits[-1], len(hits)))      # 結尾夾的好壞球不算進去
+    for r in rows:
+        p = xy(r) if r.get('result') == 'CONTACT' else None
+        if p is not None:
+            pts = [xy(q) for q in run if q.get('result') == 'CONTACT']
+            if pts:
+                mx = sorted(x for x, _ in pts)[len(pts) // 2]
+                my = sorted(y for _, y in pts)[len(pts) // 2]
+            if not pts or max(abs(p[0] - mx), abs(p[1] - my)) <= CASUAL_TOL:
+                run.append(r)
+                continue
+            close()
+            run, other = [r], 0
+            continue
+        if run and r.get('result') in ('BALL', 'STRIKE') and other + 1 <= 0.2 * (len(run) + 1):
+            run.append(r)
+            other += 1
+            continue
+        close()
+        run, other = [], 0
+    close()
+    return out
+
+
+
+def smooth_scores(rows):
+    """讀影片的比分修正（v2.0.64）：進攻那一隊的比分格會反白，糊的直播上那一格常讀錯（「1」讀成 7、3、4，12 讀成 72，或讀不到），
+    守備那一隊的比分格讀得準（9 部直播「讀錯一兩球又變回來」33 次全是進攻那一隊）。比分只有進攻時會變、而且只會變多 →
+    進攻那一隊的比分用「這個半局前、後守備時讀到的」夾住：一樣就整個半局都是它；不一樣（這半局有得分）就照讀到的、
+    超出兩個之間的當作沒讀到、不能變少；整場最後一次進攻（後面沒有守備時讀到的）用進攻前的（再見安打那一兩球會少算）。原本的放 score_*_raw。
+    rows＝同一場照時間排好的球；只給讀影片的用（比賽當下 12/3～12/13 0 次讀錯）。回傳改了幾格。"""
+    n = 0
+    for side, team in (('score_away', 'away'), ('score_home', 'home')):
+        rel = [(i, _i(r.get(side))) for i, r in enumerate(rows)
+               if r.get('batting') in ('home', 'away') and r['batting'] != team and _i(r.get(side)) is not None]
+        for k in range(len(rel) - 2, -1, -1):       # 守備時讀到的也要不會變少（少數讀錯：用後面的最小值夾）
+            if rel[k][1] > rel[k + 1][1]:
+                rel[k] = (rel[k][0], rel[k + 1][1])
+        first = rows[0] if rows else {}
+        start = 0 if str(first.get('inning')) == '1' else None
+        prev, prev_half = None, None
+        for i, r in enumerate(rows):
+            if r.get('batting') != team:
+                continue
+            before = [v for j, v in rel if j < i]
+            after = [v for j, v in rel if j > i]
+            lo = before[-1] if before else start
+            hi = after[0] if after else None
+            v = _i(r.get(side))
+            half = (r.get('inning'), r.get('half'))
+            if half != prev_half:
+                prev, prev_half = None, half
+            if lo is not None and hi is not None and lo == hi:
+                new = lo
+            else:
+                ok = v is not None and (lo is None or v >= lo) and (hi is None or v <= hi)
+                new = v if ok else (prev if prev is not None else lo)       # 超出前後範圍的（「1」讀成 7）當作沒讀到
+                if new is not None and prev is not None:
+                    new = max(new, prev)
+                if hi is None and lo is not None:
+                    new = lo                           # 整場最後一次進攻（後面沒有守備時讀到的）：讀到的不可信，用進攻前的
+            if new is None:
+                continue
+            prev = new
+            if _i(r.get(side)) != new:
+                r[side + '_raw'] = r.get(side, '')
+                r[side] = str(new)
+                n += 1
+    return n

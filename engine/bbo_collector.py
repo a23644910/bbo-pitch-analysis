@@ -1006,6 +1006,10 @@ def run(args, source, hotkeys=None):
         games = split_games(tracker.rows, game_id) if tracker.rows else []
         for _, rs in games:
             fill_multi(rs)          # 2v2：沒看到面板的那幾球，用同一張卡、同一隊補上
+            outcome.fill_1v1(rs)    # 1v1：你是哪一邊讀不到的球（v2.0.64）
+        n_sc = sum(outcome.smooth_scores(rs) for _, rs in games) if video else 0    # 直播：進攻那一隊反白的比分格常讀錯（v2.0.64）
+        if n_sc:
+            print(f"[紀錄] 比分：進攻那一隊讀錯的 {n_sc} 格照前後守備時讀到的修正")
         n_out = sum(outcome.label(rs) for _, rs in games)   # 每一球的結果（界外／出局／上壘…，看下一球推的；v2.0.45）
         filled = tabcards.fill_throws(tracker.rows, tracker.throws) if tracker.throws else 0
         if tracker.throws:          # 投手左右投（TAB 讀到的）：第一次按 TAB 之前的球也補上
@@ -1045,7 +1049,7 @@ def run(args, source, hotkeys=None):
                       + f"（寫進別名檔 {n_mn} 個）")
             except Exception as e:
                 print(f"[紀錄] 球種表取的正名沒寫成：{e}")
-        if filled or n_bat or n_pit or n_menu or n_out or menu_namer.done or any(r.get('mode') == 'multi' for r in tracker.rows):
+        if filled or n_bat or n_pit or n_menu or n_out or n_sc or menu_namer.done or any(r.get('mode') == 'multi' for r in tracker.rows):
             try:
                 with open(os.path.join(out_dir, "pitches.csv"), "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.DictWriter(f, fieldnames=PitchTracker.FIELDS, extrasaction="ignore")

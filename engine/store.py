@@ -704,10 +704,11 @@ def is_excluded(game, ex):
     return any(g == k or g.startswith(k + '_') for k in ex)
 
 
-def load(db_folder=None, include_other=False, include_live=True, include_excluded=False):
+def load(db_folder=None, include_other=False, include_live=True, include_excluded=False, include_casual=False):
     """所有的球（dict），加上 game、source、space，以及接好的編號：
     card（投手卡）、pitcher_u、batter_u（玩家）——平常比賽的編號；影片裡接不上的寫成「space:編號」，不會跟別的撞。
-    include_other：別人的影片（video_other）預設不算。"""
+    include_other：別人的影片（video_other）預設不算。
+    include_casual：像「講好隨便打」的段落（outcome.casual_runs：連續 8 球以上被打出去、落點都在同一點）預設不算（v2.0.64）。"""
     db_folder = db_folder or paths.DB
     rows = []
     if include_live:
@@ -726,6 +727,29 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
     if ex:
         rows = [r for r in rows if not is_excluded(r.get('game'), ex)]
     rows = drop_video_dups(rows)
+    del LAST_CASUAL[:]
+    try:      # 1v1 你是哪一邊讀不到的球：整場多數決補（v2.0.64；12/7 直播對手投的 107 球沒標誰投）
+        import outcome
+        by = {}
+        for r in rows:
+            by.setdefault((r.get('source'), r.get('game'), r.get('game_no')), []).append(r)
+        casual = set()
+        for (src, g, gno), rs in by.items():
+            outcome.fill_1v1(rs)
+            ts = _times(rs)
+            rs = [rs[i] for i in sorted(range(len(rs)), key=lambda i: (ts[i] != ts[i], ts[i]))]
+            if str(src).startswith('video') and not any(r.get('score_away_raw') or r.get('score_home_raw') for r in rs):
+                outcome.smooth_scores(rs)      # 直播：進攻那一隊反白的比分格常讀錯（以前讀的也在這裡修，v2.0.64）
+            if include_casual:
+                continue
+            for a, b, n in outcome.casual_runs(rs):
+                i0, i1 = next(i for i, r in enumerate(rs) if r is a), next(i for i, r in enumerate(rs) if r is b)
+                casual.update(id(r) for r in rs[i0:i1 + 1])
+                LAST_CASUAL.append((g, f"{a.get('inning')}{a.get('half')}～{b.get('inning')}{b.get('half')}", i1 - i0 + 1))
+        if casual:      # 像「講好隨便打」的段落：不算（打出去的球都在同一點，不是真的配球；store.load(include_casual=True) 看得到）
+            rows = [r for r in rows if id(r) not in casual]
+    except Exception as e:
+        print(f'[資料庫] 1v1 補誰投／隨便打的段落失敗：{e}')
 
     def canon(kind, space, v):
         if not v or space == 'main':
@@ -753,6 +777,7 @@ DUP_FILL = ('box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zo
 MOVE_FILL = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis')   # 球最後怎麼跑（v2.0.43）：直播（影片每一格）量得比比賽當下準，比賽當下沒有就補（不算揮棒來源）
 DUP_TOL = 0.7          # 對齊之後同一球兩邊差不到這麼多秒
 DUP_TOL_CONTACT = 3.0  # 被打出去的球：兩邊記的時間點不一樣（藍圈什麼時候不見），差到 3 秒都算同一球
+LAST_CASUAL = []       # 最近一次 load 拿掉的「講好隨便打」段落：[(場次, 局數, 幾球)]
 LAST_DUPS = []         # 最近一次 load 找到的重複：[(比賽當下的場次, 直播的場次, 時間差, 對上幾球, 拿掉幾球, 補回幾球)]
 
 
@@ -918,6 +943,8 @@ def stats(db_folder=None, include_other=False):
     for gl, gv, off, n, gone, keep in LAST_DUPS:
         lines.append(f'同一場有比賽當下和直播兩份：{gl}／{gv}（直播晚 {off:.1f} 秒、對上 {n} 球）→ 用比賽當下的，直播的 {gone} 球不算'
                      + (f'、比賽當下漏掉的 {keep} 球從直播補' if keep else ''))
+    for g, inn, n in LAST_CASUAL:
+        lines.append(f'像講好隨便打的段落（連續被打出去、落點都在同一點）：{g} {inn} {n} 球不算')
     ex = excluded(db_folder)
     if ex:
         lines.append('不算的場次：' + '、'.join(f"{k}（{v.get('reason') or '沒寫原因'}）" for k, v in ex.items()))

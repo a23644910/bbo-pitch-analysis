@@ -147,3 +147,63 @@ with open(os.path.join(vd, 'pitches.csv'), 'w', newline='', encoding='utf-8-sig'
 assert MC.main(['--db', db, '--video', vd]) == 0
 assert MC.main(['--db', db, '--video', vd, '--jumps']) == 0
 print('漏球基準工具測試通過（漏的 3 顆都對出來、前一球都是好球；照球數估少 3 顆壞球）')
+
+# 5. 1v1 你是哪一邊讀不到（12/7 直播：你打擊時名字底色變藍、舊版讀不到 → 對手投的球沒標誰投）→ 整場多數決補
+import outcome  # noqa: E402
+g = [{'mode': '1v1', 'batting': 'away', 'me_row': 'home', 'pitcher_side': 'me'} for _ in range(12)] + \
+    [{'mode': '1v1', 'batting': 'home', 'me_row': '', 'pitcher_side': ''} for _ in range(10)]
+assert outcome.fill_1v1(g) == 10 and all(r['pitcher_side'] == 'opp' and r['me_row'] == 'home' for r in g[12:]), g[12:]
+g = [{'mode': '1v1', 'batting': 'away', 'me_row': 'home', 'pitcher_side': 'me'} for _ in range(6)] + \
+    [{'mode': '1v1', 'batting': 'home', 'me_row': 'away', 'pitcher_side': 'me'} for _ in range(6)] + \
+    [{'mode': '1v1', 'batting': 'home', 'me_row': '', 'pitcher_side': ''}]
+assert outcome.fill_1v1(g) == 0 and g[-1]['pitcher_side'] == '', g[-1]          # 兩邊都有：看不出來不補
+g = [{'mode': 'multi', 'batting': 'away', 'me_row': 'home', 'pitcher_side': 'me'} for _ in range(12)] + [{'mode': 'multi', 'batting': 'home', 'me_row': ''}]
+assert outcome.fill_1v1(g) == 0                                                  # 2v2 交給 fill_multi
+print('1v1 誰投補洞測試通過（整場多數決、兩邊都有不補、2v2 不管）')
+
+# 6. 像「講好隨便打」的段落（12/6 直播第 3 場 6～9 局：連續被打出去、落點都在同一點）→ 標出來、store.load 預設不算
+seq = [{'result': 'CONTACT', 'loc_x': str(960 + (k % 3) * 8), 'loc_y': '830', 'balls': '0', 'strikes': '0', 'inning': str(6 + k // 4), 'half': '上'} for k in range(12)]
+seq.insert(5, {'result': 'STRIKE', 'loc_x': '900', 'loc_y': '800'})          # 中間夾一顆好球還算
+normal = [{'result': r, 'loc_x': str(x), 'loc_y': str(y)} for r, x, y in
+          [('STRIKE', 900, 800), ('CONTACT', 1060, 760), ('BALL', 1100, 700), ('CONTACT', 870, 900), ('CONTACT', 1000, 700)] * 4]
+runs = outcome.casual_runs(normal + seq + normal)
+assert len(runs) == 1 and runs[0][2] == 12 and runs[0][0] is seq[0] and runs[0][1] is seq[-1], runs
+assert outcome.casual_runs(normal * 3) == []
+assert outcome.casual_runs(seq[:7]) == []                                      # 不到 8 球不算
+dbc = os.path.join(TMP, 'db_casual')
+os.makedirs(dbc)
+allr = [dict(r, idx=str(i + 1), unix_time=f'{100 + 10 * i:.3f}') for i, r in enumerate(normal + seq + normal)]
+with open(os.path.join(dbc, 'all_pitches.csv'), 'w', newline='', encoding='utf-8-sig') as fo:
+    w = csv.DictWriter(fo, fieldnames=['game', 'idx', 'unix_time', 'result', 'loc_x', 'loc_y', 'balls', 'strikes', 'inning', 'half'],
+                       extrasaction='ignore')
+    w.writeheader()
+    for r in allr:
+        w.writerow(dict(r, game='bbo_20261206_230000'))
+got = store.load(dbc)
+assert len(got) == len(allr) - len(seq) and len(store.LAST_CASUAL) == 1, (len(got), store.LAST_CASUAL)
+assert len(store.load(dbc, include_casual=True)) == len(allr)
+print('講好隨便打的段落測試通過（連續 12 球同一點、中間夾 1 顆好球；一般的不算；store.load 預設拿掉）')
+
+# 7. 直播的比分：進攻那一隊反白的比分格讀錯（「1」讀成 7、3，或讀不到）→ 照前後守備時讀到的修正
+def half(inn, hf, away, home, n=4):
+    bat = 'away' if hf == '上' else 'home'
+    m = len(away) if isinstance(away, list) else len(home) if isinstance(home, list) else n
+    aw = away if isinstance(away, list) else [away] * m
+    ho = home if isinstance(home, list) else [home] * m
+    return [{'inning': str(inn), 'half': hf, 'batting': bat, 'score_away': str(a), 'score_home': str(h)} for a, h in zip(aw, ho)]
+
+
+g = half(1, '上', 0, 0) + half(1, '下', 0, [7, 1, 3, '', 1]) + half(2, '上', [1, 7, 7, 1, 2, 2], 1) + \
+    half(2, '下', 2, [1, 7, 4, 7]) + half(3, '上', 2, 1) + half(3, '下', 2, [3, 7])
+n = outcome.smooth_scores(g)
+home = [r['score_home'] for r in g]
+away = [r['score_away'] for r in g]
+assert home[4:9] == ['0', '1', '1', '1', '1'], home    # 1 下：進攻前 0、之後守備時讀到 1 → 這半局有得分，讀錯的 7、3 當沒讀到
+assert away[9:15] == ['1', '1', '1', '1', '2', '2'], away     # 2 上：1 → 2，中間讀成 7 的不算、不會變少
+assert home[15:19] == ['1'] * 4, home        # 2 下：前後都是 1 → 整個半局 1
+assert home[-2:] == ['1', '1'], home         # 整場最後一次進攻：讀到的不可信，用進攻前的
+assert g[4]['score_home_raw'] == '7' and 'score_home_raw' not in g[5], g[4:6]      # 原本讀到的留著
+assert n >= 9, n
+live_like = half(1, '上', 0, 0) + half(1, '下', 0, [0, 1, 1, 1]) + half(2, '上', 0, 1)
+assert outcome.smooth_scores(live_like) == 0                    # 讀對的不改
+print(f'直播比分修正測試通過（改了 {n} 格：讀成 7、3、讀不到的都修好，真的得分留著）')
