@@ -164,9 +164,15 @@ WX2_CEN = (14.5, 14.5)               # 符號中心大約在 WX2_BOX 裡的這�
 WX_FILL_RAIN, WX_FILL_SNOW = 0.6, 0.52   # 藍色那塊佔外框幾成：雨傘 0.65～0.71、雪花 0.44～0.49
 COUNTER = {'晴': '陰', '陰': '晴', '雨': '雪', '雪': '雨'}   # 相剋（遊戲知識庫）
 PANEL_X, PANEL_Y = 1625, 904         # tests/baseline/tab 的打者卡小圖（b1210_*.png）左上角在 1920 畫面的位置
-# 潛能（標題列星星右邊那串字，例如「爆發力訓練」；沒有潛能的卡是空的）、名字條（卡圖下面「06 陳金鋒」）——v2.0.64 先收集看圖標，還沒讀
-TITLE_BOX = (1728, 912, 1830, 930)   # 打者卡（投手卡往上 PIT_DY）
+# 訓練種類（標題列星星右邊那串字，例如「爆發力訓練」「A系列強化訓練」；沒有的卡是空的）、潛能（下面綠色／紫色的牌子，例如
+# 「快速傳球」「飛身撲球大師」；打者卡左右兩個、投手卡常是中間一個）、名字條（卡圖下面「06 陳金鋒」）——v2.0.64
+TITLE_BOX = (1728, 912, 1830, 930)   # 打者卡（投手卡往上 PIT_DY）；右邊 8 像素是「右投」的「右」，比的時候不算
+TRAIN_BOX = (1728, 912, 1822, 930)
+POT_BOXES = {'L': (1733, 942, 1812, 960), 'R': (1817, 942, 1896, 960), 'C': (1775, 942, 1854, 960)}   # 潛能牌子
 NAMEBAR_BOX = (1626, 1040, 1724, 1058)
+TRAIN_FILE = 'tab_train.npz'
+TRAIN_MIN, TRAIN_STRIP_MIN = 0.92, 0.88      # 12/14 桌機 142 組看圖標的：對的最低 0.937／0.897，錯的（還沒樣板）最高 0.976／0.874
+_TRAIN = None
 
 
 def _crop_br(frame, box, ui_scale=1.0):
@@ -269,6 +275,89 @@ def second_weather(icon, lossy=False):
     return best[0]
 
 
+def train_templates(reload=False):
+    """{訓練種類: [樣板…]}（內建 engine/tab_train.npz＋learned 的；樣板＝TRAIN_BOX 那塊的 name_feat 四邊各裁 2／3 像素）"""
+    global _TRAIN
+    if _TRAIN is None or reload:
+        import paths
+        out = defaultdict(list)
+        for p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), TRAIN_FILE), os.path.join(paths.LEARNED, TRAIN_FILE)):
+            if not os.path.exists(p):
+                continue
+            try:
+                z = np.load(p)
+            except (OSError, ValueError):
+                continue
+            for k in z.files:
+                parts = k.split('|')
+                if len(parts) >= 2 and parts[0] == 'train':
+                    out[parts[1]].append(z[k].astype(np.float32))
+        _TRAIN = dict(out)
+    return _TRAIN
+
+
+def train_feat(crop):
+    """TRAIN_BOX 那塊 → name_feat（字的亮度，跟顏色無關）"""
+    return name_feat(crop)
+
+
+def match_train(f, templates=None):
+    """訓練種類那塊的 train_feat → (名字 或 None（認不出來）, 分數, 每段最低)；空的（沒有訓練）→ ('', 1, 1)"""
+    if f.max() < 0.3:
+        return '', 1.0, 1.0
+    best = (None, 0.0, 0.0)
+    for name, ts in (train_templates() if templates is None else templates).items():
+        for t in ts:
+            if f.shape[0] < t.shape[0] or f.shape[1] < t.shape[1]:
+                continue
+            r = cv2.matchTemplate(f, t, cv2.TM_CCOEFF_NORMED)
+            _, sc, _, (x, y) = cv2.minMaxLoc(r)
+            st = _strip_min(f[y:y + t.shape[0], x:x + t.shape[1]], t)
+            if sc + st > best[1] + best[2]:
+                best = (name, float(sc), float(st))
+    if best[0] is None or best[1] < TRAIN_MIN or best[2] < TRAIN_STRIP_MIN:
+        return None, best[1], best[2]
+    return best
+
+
+def training(frame, who='batter', ui_scale=1.0):
+    """TAB 右下那張卡（who：batter／pitcher）的訓練種類（v2.0.64）→ 名字、''（沒有）、'?'（認不出來）"""
+    box = TRAIN_BOX if who == 'batter' else _up(TRAIN_BOX)
+    c = _crop_br(frame, box, ui_scale)
+    if c is None:
+        return '?'
+    name = match_train(train_feat(c))[0]
+    return '?' if name is None else name
+
+
+POT_GAP = (1812, 945, 1817, 957)     # 左右兩個牌子中間的縫：有牌子的顏色＝只有一個、放中間
+POT_MIN = 0.4                        # 牌子那塊有幾成是牌子的顏色（綠、紫）才算有
+
+
+def _badge_frac(c):
+    if c is None or c.size == 0:
+        return 0.0
+    h = cv2.cvtColor(c, cv2.COLOR_BGR2HSV).astype(int)
+    hh = h[..., 0]
+    m = (h[..., 1] > 100) & (h[..., 2] > 80) & (((hh >= 30) & (hh <= 50)) | ((hh >= 120) & (hh <= 155)))
+    return float(m.mean())
+
+
+def pot_slots(frame, who='batter', ui_scale=1.0):
+    """潛能牌子（v2.0.64，先收集看圖標、還沒讀字）→ [(位置 L／R／C, 那塊小圖)]：中間的縫有牌子的顏色＝只有一個放中間（C），
+    不然看左右兩個各有沒有。12/10 那場：打者卡多是兩個（綠＋紫）、投手卡多是中間一個（傳說、Z大師、變化球達人）。"""
+    up = (lambda b: b) if who == 'batter' else _up
+    if _badge_frac(_crop_br(frame, up(POT_GAP), ui_scale)) > 0.5:
+        c = _crop_br(frame, up(POT_BOXES['C']), ui_scale)
+        return [('C', c)] if _badge_frac(c) >= POT_MIN else []
+    out = []
+    for k in ('L', 'R'):
+        c = _crop_br(frame, up(POT_BOXES[k]), ui_scale)
+        if _badge_frac(c) >= POT_MIN:
+            out.append((k, c))
+    return out
+
+
 def batter(frame, ui_scale=1.0, lossy=False):
     """TAB 畫面右下的打者卡：{'power','hit','speed','arm','defense'：等級, 'wx'：卡的天氣}；不是 TAB 畫面回傳 None。
     lossy：直播／jpg（藍色的天氣圖示不認，見 card_weather）"""
@@ -277,6 +366,7 @@ def batter(frame, ui_scale=1.0, lossy=False):
     out = {k: grade_of(_crop_br(frame, b, ui_scale)) for k, b in GRADE_CELLS.items()}
     out['wx'] = card_weather(_crop_br(frame, WX_BOX, ui_scale), lossy)
     out['wx2'] = second_weather(_crop_br(frame, WX2_BOX, ui_scale), lossy)
+    out['train'] = training(frame, 'batter', ui_scale)
     return out
 
 
@@ -285,7 +375,7 @@ def batter(frame, ui_scale=1.0, lossy=False):
 # 下面三行是這張卡的球種和等級（名字也是同一個顏色），哪一格是哪個球種要認字，還沒做。
 # 使用者 12/11：位移跟集氣、體力、天氣相剋、卡片等級有關 → 每一球記這張卡的天氣，配這局的天氣看轉多少。
 PIT_DY = -164
-PIT_FIELDS = ('pit_sta', 'pit_ctl', 'pit_wx')
+PIT_FIELDS = ('pit_sta', 'pit_ctl', 'pit_wx', 'pit_train')
 
 
 def _up(b):
@@ -299,11 +389,12 @@ def pitcher(frame, ui_scale=1.0, lossy=False):
         return None
     return {'sta': grade_of(_crop_br(frame, _up(GRADE_CELLS['power']), ui_scale)),
             'ctl': grade_of(_crop_br(frame, _up(GRADE_CELLS['hit']), ui_scale)),
-            'wx': card_weather(_crop_br(frame, _up(WX_BOX), ui_scale), lossy)}
+            'wx': card_weather(_crop_br(frame, _up(WX_BOX), ui_scale), lossy),
+            'train': training(frame, 'pitcher', ui_scale)}
 
 
 def pit_key(p):
-    return (p.get('sta') or '', p.get('ctl') or '', p.get('wx') or '')
+    return (p.get('sta') or '', p.get('ctl') or '', p.get('wx') or '', p.get('train') or '')
 
 
 def fill_pitchers(rows, votes):
@@ -336,14 +427,15 @@ def card_key(b):
 
 
 # 打者卡 → 每一球（這個打席的球都寫同一張卡）
-BAT_FIELDS = ('bat_power', 'bat_hit', 'bat_speed', 'bat_arm', 'bat_def', 'bat_wx', 'bat_wx2')
+BAT_FIELDS = ('bat_power', 'bat_hit', 'bat_speed', 'bat_arm', 'bat_def', 'bat_wx', 'bat_wx2', 'bat_train')
 BAT_NEXT_SEC = 60.0      # TAB 之後多久內的第一球才算同一個打席
 
 
 def bat_fields(b):
     """batter() → 每一球要寫的欄位"""
     return {'bat_power': b.get('power', ''), 'bat_hit': b.get('hit', ''), 'bat_speed': b.get('speed', ''),
-            'bat_arm': b.get('arm', ''), 'bat_def': b.get('defense', ''), 'bat_wx': b.get('wx', ''), 'bat_wx2': b.get('wx2', '')}
+            'bat_arm': b.get('arm', ''), 'bat_def': b.get('defense', ''), 'bat_wx': b.get('wx', ''), 'bat_wx2': b.get('wx2', ''),
+            'bat_train': b.get('train', '')}
 
 
 def _num(v):
@@ -428,7 +520,8 @@ def size_lines(rows, mine=None, top=8):
             continue
         m = wx_match(r.get('bat_wx'), r.get('weather'))
         if m:
-            g['/'.join(r.get(k) or '?' for k in BAT_FIELDS[:5]) + '・' + r['bat_wx']][m].append((w, h))
+            g['/'.join(r.get(k) or '?' for k in BAT_FIELDS[:5]) + '・' + r['bat_wx']
+              + ('・' + r['bat_train'] if r.get('bat_train') not in (None, '', '?') else '')][m].append((w, h))   # 訓練種類也一樣才算同一張卡（v2.0.65）
     out = []
     name = {'same': '天氣對到', 'neutral': '無關', 'against': '被剋'}
     ratio = {}
