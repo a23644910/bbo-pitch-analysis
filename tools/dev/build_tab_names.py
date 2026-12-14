@@ -7,6 +7,7 @@
 - tests/baseline/tab/names/names.csv（有的話）：一格一格的小圖（tools/dev/collect_tab_names.py 存的，
   左上角＝tabcards.slot_box(k) 的左上角）＋看圖標的球種：file,name。
 同一個球種最多留 MAX_PER_NAME 個樣板（v2.0.60 3 → 6：直播 jpg 的糊樣子也留得下；不同等級＝不同顏色的優先；亮度看的，顏色本來就差不多）。
+- v2.0.63：挑完再檢查一次，標好的小圖還認不出來就把那張也當樣板（每種最多 MAX_COVER 個）。
 - names.csv 的 src（live／video）只給測試用（tests/test_tabcards.py：比賽當下的都要認對）。加了標好的小圖就重跑、升版本。
 """
 import csv
@@ -22,6 +23,7 @@ import tabcards  # noqa: E402
 
 PANEL = (tabcards.PANEL_X, tabcards.PANEL_Y + tabcards.PIT_DY)   # 投手卡小圖的左上角（1920 畫面）
 MAX_PER_NAME = 6
+MAX_COVER = 24      # v2.0.63：標好的認不出來時再補樣板，每種最多到這麼多（四縫線每張卡都有、樣子最多）
 
 
 def _imread(p):
@@ -61,11 +63,16 @@ def samples(base=None):
     return out
 
 
+def _tp(picks):
+    return {name: [tabcards._center(tabcards.name_feat(win)).astype(np.float16).astype(np.float32) for _, win in ps]
+            for name, ps in picks.items()}
+
+
 def build(out_path=None, base=None):
     by = {}
     for name, grade, tag, win in samples(base):
         by.setdefault(name, []).append((grade, tag, win))
-    z = {}
+    picks = {}
     for name, ss in by.items():
         seen, pick = set(), []
         for g, tag, win in ss:            # 不同等級的先
@@ -74,7 +81,25 @@ def build(out_path=None, base=None):
                 pick.append((tag, win))
         got = {t for t, _ in pick}
         pick += [(tag, win) for g, tag, win in ss if tag not in got]
-        for tag, win in pick[:MAX_PER_NAME]:
+        picks[name] = pick[:MAX_PER_NAME]
+    # v2.0.63：標好的小圖用挑好的樣板還認不出來（或認成別的）→ 那張也當樣板（每種最多 MAX_COVER 個）。
+    # 直播 jpg 糊法、TAB 上的箭頭動畫讓同一個名字樣子很多，只留 6 個會有標好的認不出來
+    for _ in range(5):
+        tp, added = _tp(picks), 0
+        for name, ss in by.items():
+            have = {t for t, _ in picks[name]}
+            for g, tag, win in ss:
+                if tag in have or len(picks[name]) >= MAX_COVER:
+                    continue
+                if tabcards.match_name(tabcards.name_feat(win), tp)[0] != name:
+                    picks[name].append((tag, win))
+                    have.add(tag)
+                    added += 1
+        if not added:
+            break
+    z = {}
+    for name, ps in picks.items():
+        for tag, win in ps:
             z[f'name|{name}|{tag}'] = tabcards._center(tabcards.name_feat(win)).astype(np.float16)   # 讀的時候轉回 float32；檔小一半
     p = out_path or os.path.join(ROOT, 'engine', tabcards.NAMES_FILE)
     np.savez_compressed(p, **z)
