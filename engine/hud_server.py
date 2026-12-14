@@ -86,6 +86,7 @@ class HudServer:
     def __init__(self, db, rows, port=DEFAULT_PORT):
         self.db = db                      # PitcherDB（投手卡的名字條圖、卡色）
         self.rows = rows                  # PitchTracker.rows：這次開著記到的每一球（一直在變長）
+        self.pit_menu = None              # PitchTracker.pit_menu：這次 TAB 讀到的球種表（收集器設；v2.0.64 預測新的卡用）
         self.game_no = 1                  # 開著連打好幾場時，現在是第幾場
         self.port = port
         self.lock = threading.Lock()
@@ -172,6 +173,12 @@ class HudServer:
             self.matcher = opponents.VideoMatcher(self.db.folder, rows) or None
         except Exception as e:
             print(f'[手機] 直播資料比對沒辦法用：{e}')
+        try:   # v2.0.64：同一張卡的不同編號（以前的球已經算到組裡最小的編號）→ 比賽中出現的是別的編號也一起算
+            import store
+            for src, dst in store.card_merge(self.db.folder).items():
+                self.alias.setdefault(src, []).append(dst)
+        except Exception as e:
+            print(f'[手機] 同一張卡的編號沒合成：{e}')
         family = {}
         try:   # 同一個選手的卡（名字一樣、不看年份卡色）：預測球種時資料合在一起
             import cardfamily
@@ -364,8 +371,12 @@ class HudServer:
                     except Exception as e:
                         print(f'[手機] 找同選手的卡失敗：{e}')
             if pid and sb.get('balls') is not None and sb.get('strikes') is not None:
+                menu = None
+                if self.pit_menu and self.pit_menu.get(pid):     # 這次按 TAB 讀到的球種表（沒有就用以前紀錄裡的）
+                    import tabcards
+                    menu = tabcards.parse_menu(tabcards.menu_vote(self.pit_menu[pid])) or None
                 out['pred'] = self.pred.predict([pid] + self.alias.get(pid, []), sb.get('balls'), sb.get('strikes'),
-                                                [player] + self.alias_pl.get(player, []) if player else [])
+                                                [player] + self.alias_pl.get(player, []) if player else [], menu=menu)
                 pr = out['pred']
                 if pr and pr.get('mix') and self.mvp is not None:   # 下一球那個球種最後轉多少（這張卡＋直播別名＋同選手的卡；慢～快）
                     cards = [pid] + self.alias.get(pid, [])

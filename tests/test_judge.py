@@ -313,6 +313,40 @@ check('沒有金鑰 → 不判讀、不開背景', not gemini.Client(key='').ok 
 nokey = judge.judge_game(gd4, client=gemini.Client(key=''), log=lambda *a: None)
 check('沒有金鑰的 judge.json 寫原因', '沒有金鑰' in nokey['fatal'])
 
+# v2.0.64：TAB 球種表認不出來的名字（tab_unknown\）→ Gemini 讀兩張、一樣而且是已知的名字（或這張卡投過的）才加樣板
+import tabcards  # noqa: E402
+gd5 = os.path.join(TMP, 'captures', 'bbo_20261214_210000')
+ud = os.path.join(gd5, 'tab_unknown')
+os.makedirs(ud, exist_ok=True)
+src = os.path.join(ROOT, 'tests', 'baseline', 'tab', 'names', 'd1214_u021_13.png')
+idx5 = []
+for j, (n, hint) in enumerate([(5, ['測試魔球']), (4, []), (1, ['測試魔球']), (3, [])], 1):
+    fs = [f'u{j:03d}_a.png', f'u{j:03d}_b.png']
+    for fn in fs:
+        shutil.copy(src, os.path.join(ud, fn))
+    idx5.append({'id': f'u{j:03d}', 'files': fs, 'n': n, 'cards': {'P0001': n}, 'grade': '最上', 'hint': hint})
+json.dump(idx5, open(os.path.join(ud, 'index.json'), 'w', encoding='utf-8'), ensure_ascii=False)
+ANS = iter(['測試魔球', '測試魔球', 'DY滑球', 'DW滑球', '亂寫的球', '亂寫的球'])
+
+
+def fake_tab(url, headers, body):
+    return 200, {'candidates': [{'content': {'parts': [{'text': json.dumps({'readable': True, 'name': next(ANS)}, ensure_ascii=False)}]}}]}
+
+
+ctab = gemini.Client(key='k', transport=fake_tab, sleep=lambda s: None, min_gap=0)
+res5 = {'tab_names': [], 'applied': {'tab': 0}}
+judge.tab_names_step(gd5, ctab, lambda fn, *a: fn(*a), res5, log=lambda *a: None)
+why5 = {r['id']: r['why'] for r in res5['tab_names']}
+check('球種表名字：兩張都讀到「測試魔球」、這張卡投過 → 加樣板；讀到不一樣、不像球種名的不加；只讀到 1 次的不問',
+      why5 == {'u001': 'ok', 'u002': 'differ', 'u004': 'unknown_name'} and res5['applied']['tab'] == 1 and ctab.calls == 6, str(why5))
+tp5 = tabcards.name_templates(reload=True)
+log5 = json.load(open(os.path.join(paths.LEARNED, tabcards.NAMES_LOG), encoding='utf-8'))
+check('加的樣板在 learned（記是 Gemini 加的，可以用 add_tab_names.py --undo 拿掉）',
+      '測試魔球' in tp5 and any(e['source'] == 'gemini' and '測試魔球' in e['key'] for e in log5))
+im5 = __import__('cv2').imread(src)
+check('加了之後同一個字形認得了（測試用的圖其實是 DY滑球，只拿加的那個樣板比）',
+      tabcards.match_name(tabcards.name_feat(im5[0:tabcards.NAME_H + 4, 0:tabcards.NAME_W + 4]), {'測試魔球': tp5['測試魔球']})[0] == '測試魔球')
+
 shutil.rmtree(TMP, ignore_errors=True)
 print()
 print('全部通過' if not FAILS else f'失敗 {len(FAILS)} 項：' + '、'.join(FAILS))

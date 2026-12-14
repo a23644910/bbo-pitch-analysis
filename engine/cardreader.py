@@ -523,8 +523,9 @@ def read_speed(img, scale=1.0, lossy=False):
     k = scale
     if img.size == 0 or img.shape[0] < 16 * k:
         return None
+    import labels
     if not lossy:
-        return _read_speed_mask(_white_text(img), k, False)
+        return labels.fix_speed(_read_speed_mask(_white_text(img), k, False))
     # 影片：先用亮度分的字讀；讀不到或不合理（不在 100～175）再用原本的顏色門檻讀一次
     first = _read_speed_mask(_luma_white_text(img), k, True)
     if first is not None and 100 <= first <= LOSSY_SPEED_MAX:
@@ -532,7 +533,8 @@ def read_speed(img, scale=1.0, lossy=False):
     second = _read_speed_mask(_white_text(img), k, True)
     if second is not None and 100 <= second <= LOSSY_SPEED_MAX:
         return second
-    return first if first is not None else second
+    # v2.0.64：兩種讀法都不合理 → 開頭的「1」沒讀到（47.2）就補回來
+    return labels.fix_speed(first if first is not None else second)
 
 
 def _read_speed_mask(m, k, lossy):

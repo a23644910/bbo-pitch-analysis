@@ -11,6 +11,7 @@
 樣板 engine/tab_templates.npz（tools/dev/build_tab_templates.py 從 tests/baseline/tab 的標題列做）。
 測試 python tests/test_tabcards.py。
 """
+import json
 import os
 from collections import Counter, defaultdict
 
@@ -582,13 +583,17 @@ def menu_str(menu):
     return '|'.join(f"{s.get('name') or '?'}:{s.get('grade') or ''}" for s in (menu or ()))
 
 
+# 名字改過的（以前存的球種表照新的名字讀）：v2.0.63 12/13 標錯的「憲」其實是「豪」（Gemini 從字卡讀到兩次豪哥螺旋）
+RENAMED = {'憲哥螺旋': '豪哥螺旋', '小憲曲球': '小豪曲球'}
+
+
 def parse_menu(s):
     """「四縫線:最上|…」→ [(球種 或 '?', 等級)…]"""
     out = []
     for p in (s or '').split('|'):
         if p:
             n, _, g = p.partition(':')
-            out.append((n, g))
+            out.append((RENAMED.get(n, n), g))
     return out
 
 
@@ -792,9 +797,83 @@ def auto_label(reads, rows, game='', key='pitcher_id'):
     return out
 
 
-def slim(menu):
-    """pitch_menu(detail=True) → 留著收尾用：認得的格拿掉字形（省記憶體），認不出來的留著"""
-    return [dict(s, feat=None) if s.get('name') else s for s in (menu or ())]
+def slim(menu, frame=None, ui_scale=1.0):
+    """pitch_menu(detail=True) → 留著收尾用：認得的格拿掉字形（省記憶體），認不出來的留著。
+    frame：v2.0.64 認不出來的格也留那一格的小圖（名字＋等級，原尺寸，約 100×20；收尾存起來給 Gemini 讀）"""
+    out = []
+    for s in (menu or ()):
+        if s.get('name'):
+            out.append(dict(s, feat=None))
+        else:
+            d = dict(s)
+            if frame is not None and s.get('k') is not None:
+                try:
+                    d['img'] = _crop_br(frame, slot_box(s['k']), ui_scale)
+                except Exception:
+                    pass
+            out.append(d)
+    return out
+
+
+# 認不出來的名字存起來給 Gemini 讀（v2.0.64）：收尾把這場每次讀到的認不出來的格照字形併成一組（≥ UNK_SAME），
+# 每組存 2 張小圖（第一次、最後一次讀到的，不同的兩張才能互相印證）＋index.json（幾次、哪些卡、等級、這張卡投過但表上沒有的球種）。
+UNK_DIR, UNK_SAME, UNK_MAX = 'tab_unknown', 0.95, 30
+
+
+def save_unknown(reads, rows, out_dir, key='pitcher_id'):
+    """reads：{卡: [slim(...)…]}；rows：這場的每一球。→ 存了幾組（out_dir 的 tab_unknown 資料夾：uNNN_a.png、uNNN_b.png、index.json）"""
+    thrown = defaultdict(Counter)
+    for r in rows:
+        if r.get(key) and r.get('pitch'):
+            thrown[r[key]][r['pitch']] += 1
+    groups = []
+    for card, ms in reads.items():
+        for m in ms:
+            if not m:
+                continue
+            on = {x['name'] for x in m if x.get('name')}
+            for s in m:
+                if s.get('name') or s.get('feat') is None or s.get('img') is None:
+                    continue
+                c = _center(s['feat'])
+                for g in groups:
+                    if _ncc(g['feat'], c) >= UNK_SAME:
+                        break
+                else:
+                    g = {'feat': c, 'imgs': [], 'n': 0, 'cards': Counter(), 'grades': Counter(), 'hint': Counter()}
+                    groups.append(g)
+                g['n'] += 1
+                g['cards'][card] += 1
+                g['grades'][s.get('grade') or ''] += 1
+                g['hint'].update({p: c_ for p, c_ in thrown.get(card, {}).items() if p not in on and c_ >= 2})
+                if not g['imgs']:
+                    g['imgs'].append(s['img'])
+                elif len(g['imgs']) == 1 or g['n'] > 2:
+                    g['imgs'][1:] = [s['img']]
+    groups = sorted(groups, key=lambda g: -g['n'])[:UNK_MAX]
+    if not groups:
+        return 0
+    d = os.path.join(out_dir, UNK_DIR)
+    os.makedirs(d, exist_ok=True)
+    idx = []
+    for j, g in enumerate(groups, 1):
+        files = []
+        for t, im in zip('ab', g['imgs']):
+            fn = f'u{j:03d}_{t}.png'
+            ok, b = cv2.imencode('.png', im)
+            if ok:
+                b.tofile(os.path.join(d, fn))
+                files.append(fn)
+        idx.append({'id': f'u{j:03d}', 'files': files, 'n': g['n'], 'cards': dict(g['cards']),
+                    'grade': g['grades'].most_common(1)[0][0], 'hint': [p for p, _ in g['hint'].most_common(6)]})
+    with open(os.path.join(d, 'index.json'), 'w', encoding='utf-8') as f:
+        json.dump(idx, f, ensure_ascii=False, indent=1)
+    return len(idx)
+
+
+def unknown_feat(img):
+    """tab_unknown 的小圖（slot_box 那塊）→ 樣板（_center(name_feat)）"""
+    return _center(name_feat(img[0:NAME_H + 2 * NAME_PAD, 0:NAME_W + 2 * NAME_PAD]))
 
 
 def rematch(reads, templates=None):

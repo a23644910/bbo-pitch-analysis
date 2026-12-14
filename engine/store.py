@@ -455,6 +455,134 @@ def self_link_cards(src_folder, linked, space):
     return out
 
 
+# 平常比賽資料庫自己的重複投手卡（v2.0.64；使用者 12/14 說做）：桌機放大畫面糊、筆電清楚，同一張卡被建成好幾個編號
+# （12/14 雲端資料庫：17 史博威 P0001／P0046／P0072／P0199、P.尼克羅 黑卡 5 個…同選手同卡色 116 對）。
+# 候選只看「同一個選手」（cardfamily 的 nb）而且兩邊都是平常比賽的編號；判斷跟直播自己的重複卡一樣嚴（same_card：卡色、
+# 名字條灰階 ≥ CARD_LINK、天氣圖示、年份數字），再加：兩張卡都讀過 TAB 球種表 → 每一格的名字和等級要一樣（不一樣＝不同年份／版本）。
+# 結果存資料庫資料夾的 card_merge.json（兩台共用）：{'map': {編號: 組裡最小的編號}}；store.load 的 card、手機的預測都用合併後的。
+# 原本的紀錄不改。`python engine/store.py merge-cards [--list|--off|--on]`（--off 先不用、--on 恢復）。
+MERGE_FILE = 'card_merge.json'
+_MERGE_CACHE = {}
+
+
+def card_merge(db_folder=None):
+    """{編號: 合併到的編號}（沒有或 --off 回 {}）"""
+    p = os.path.join(db_folder or paths.DB, MERGE_FILE)
+    try:
+        mt = os.path.getmtime(p)
+    except OSError:
+        return {}
+    c = _MERGE_CACHE.get(p)
+    if c and c[0] == mt:
+        return c[1]
+    try:
+        with open(p, encoding='utf-8') as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    m = {} if d.get('off') else dict(d.get('map') or {})
+    _MERGE_CACHE[p] = (mt, m)
+    return m
+
+
+def _menus_by_card(db_folder):
+    """all_pitches.csv 每張卡的球種表（多數決）"""
+    import tabcards
+    from collections import Counter, defaultdict
+    c = defaultdict(Counter)
+    p = os.path.join(db_folder, 'all_pitches.csv')
+    if os.path.exists(p):
+        with open(p, encoding='utf-8-sig') as f:
+            for r in csv.DictReader(f):
+                if r.get('pitcher_id') and r.get(tabcards.MENU_FIELD):
+                    c[r['pitcher_id']][r[tabcards.MENU_FIELD]] += 1
+    return {k: tabcards.parse_menu(tabcards.menu_vote(v)) for k, v in c.items()}
+
+
+def menus_compatible(a, b):
+    """兩張卡的球種表：都有讀到的格名字、等級要一樣（一邊沒讀過＝不擋）"""
+    if not a or not b:
+        return True
+    if len(a) != len(b):
+        return False
+    for (na, ga), (nb, gb) in zip(a, b):
+        if na != '?' and nb != '?' and na != nb:
+            return False
+        if ga and gb and ga != gb:
+            return False
+    return True
+
+
+def update_card_merge(db_folder=None, family=None, verbose=False):
+    """重算 card_merge.json（--off 的照舊不用）。family：cardfamily 的 {卡: [同選手的卡]}（不給就讀快取）。回傳 {編號: 合併到的}"""
+    db_folder = db_folder or paths.DB
+    p = os.path.join(db_folder, MERGE_FILE)
+    try:
+        with open(p, encoding='utf-8') as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        old = {}
+    if family is None:
+        import cardfamily
+        family = cardfamily.load(db_folder)
+    pairs = sorted({tuple(sorted((a, b))) for a, nbs in family.items() for b in nbs
+                    if ':' not in a and ':' not in b and a.startswith('P') and b.startswith('P')})
+    ids = sorted({x for ab in pairs for x in ab})
+    bars = {}
+    for i in ids:
+        bar = _read_bar(os.path.join(db_folder, 'pitchers', f'{i}_bar.png'))
+        if bar is None:
+            continue
+        m, g, ic = bar_mask(bar), bar_gray(bar), bar_icon(bar)
+        if m is not None and ic is not None:
+            bars[i] = (m, g, ic)
+    menus = _menus_by_card(db_folder)
+    parent = {i: i for i in bars}
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    ok, vetoed = [], []
+    for a, b in pairs:
+        if a not in bars or b not in bars:
+            continue
+        sc = same_card(bars[a], bars[b])
+        if not sc:
+            continue
+        if not menus_compatible(menus.get(a), menus.get(b)):
+            vetoed.append([a, b, round(sc, 3)])
+            continue
+        ok.append([a, b, round(sc, 3)])
+        parent[root(b)] = root(a)
+    groups = {}
+    for i in bars:
+        groups.setdefault(root(i), []).append(i)
+    mp = {}
+    for g in groups.values():
+        if len(g) < 2:
+            continue
+        g = sorted(g)
+        # 組裡的球種表要彼此都對得上（A 像 B、B 像 C 但 A、C 的表不一樣 → 這組不合）
+        if any(not menus_compatible(menus.get(x), menus.get(y)) for k, x in enumerate(g) for y in g[k + 1:]):
+            continue
+        for x in g[1:]:
+            mp[x] = g[0]
+    out = {'v': 1, 'off': bool(old.get('off')), 'map': mp, 'pairs': ok, 'vetoed_by_menu': vetoed, 'candidates': len(pairs),
+           'at': __import__('datetime').datetime.now().isoformat(timespec='seconds')}
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(out, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+    _MERGE_CACHE.pop(p, None)
+    if verbose:
+        print(f'[資料庫] 同一張卡的不同編號：候選 {len(pairs)} 對、合併 {len(mp)} 個編號（{len(ok)} 對像）、'
+              f'球種表不一樣擋掉 {len(vetoed)} 對' + ('（現在 --off 不用）' if out['off'] else ''))
+    return {} if out['off'] else mp
+
+
 def link_players(src_folder, main_folder):
     """影片資料庫的玩家 → 平常比賽資料庫的（用認人那套比法，含模糊比法）。回傳 [(src, dst, 分數)]"""
     import cv2
@@ -605,9 +733,11 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
         k = links.get((kind, space, v))
         return k['dst'] if k else f'{space}:{v}'
 
+    merge = card_merge(db_folder)        # v2.0.64：平常比賽資料庫裡同一張卡的不同編號
     for r in rows:
         sp = r['space']
-        r['card'] = canon('P', sp, r.get('pitcher_id'))
+        c = canon('P', sp, r.get('pitcher_id'))
+        r['card'] = merge.get(c, c)
         r['pitcher_u'] = canon('U', sp, r.get('pitcher_player'))
         r['batter_u'] = canon('U', sp, r.get('batter_player'))
     try:      # 「新球種N」有正名（Gemini 判讀取的，v2.0.57）→ 用正名（原本的在 pitch_raw）
@@ -741,7 +871,7 @@ def stats(db_folder=None, include_other=False):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or argv[0] not in ('import', 'rebuild', 'link', 'stats', 'exclude', 'include'):
+    if not argv or argv[0] not in ('import', 'rebuild', 'link', 'stats', 'exclude', 'include', 'merge-cards'):
         print(__doc__)
         return 1
     cmd, rest = argv[0], argv[1:]
@@ -778,6 +908,30 @@ def main(argv=None):
             rest = rest[:i] + rest[i + 2:]
         d = set_excluded(rest, reason, remove=cmd == 'include')
         print(f'不算的場次（{len(d)}）：' + ('、'.join(f"{k}（{v.get('reason') or '沒寫原因'}）" for k, v in d.items()) or '沒有'))
+    elif cmd == 'merge-cards':          # v2.0.64：平常比賽資料庫裡同一張卡的不同編號
+        p = os.path.join(paths.DB, MERGE_FILE)
+        if '--off' in rest or '--on' in rest:
+            try:
+                d = json.load(open(p, encoding='utf-8'))
+            except (OSError, ValueError):
+                d = {}
+            d['off'] = '--off' in rest
+            with open(p, 'w', encoding='utf-8') as f:
+                json.dump(d, f, ensure_ascii=False, indent=1)
+            print('合併同一張卡：' + ('先不用（紀錄沒改，--on 恢復）' if d['off'] else '用'))
+            return 0
+        mp = update_card_merge(verbose=True)
+        if '--list' in rest:
+            meta = {}
+            try:
+                meta = json.load(open(os.path.join(paths.DB, 'pitchers.json'), encoding='utf-8'))
+            except (OSError, ValueError):
+                pass
+            groups = {}
+            for a, b in mp.items():
+                groups.setdefault(b, [b]).append(a)
+            for dst, g in sorted(groups.items()):
+                print(f"  {dst}（{(meta.get(dst) or {}).get('name') or '沒名字'}）← " + '、'.join(g[1:]))
     return 0
 
 

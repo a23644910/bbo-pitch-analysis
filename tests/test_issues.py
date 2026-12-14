@@ -56,7 +56,7 @@ assert all(c['ok'] == c['total'] for c in res['self_check'] if c['total']), res[
 # 2. 每種問題各一個
 bad = [row(1, 0, 0, 0, 0, 'BALL', pitch='新球種3'),
        row(2, 9, 1, 0, 0, 'STRIKE', speed=''),
-       row(3, 18, 1, 1, 0, 'STRIKE', speed='58.3'),                       # 少讀一個「1」
+       row(3, 18, 1, 1, 0, 'STRIKE', speed='14.3'),                       # 少讀中間的數字（v2.0.64 起 58.3 這種少讀開頭「1」的會自動補成 158.3，不再問）
        row(4, 30, 2, 2, 0, 'BALL', pitch=''),                             # 1-1 STRIKE 之後變 2-2：中間漏了一顆壞球
        row(5, 39, 3, 2, 0, 'CONTACT', pitcher_id=''),
        row(6, 41, 3, 2, 0, 'CONTACT', pitcher_slot=''),                   # 隔 2 秒球數沒變：同一球記兩次
