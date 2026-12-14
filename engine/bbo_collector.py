@@ -39,7 +39,7 @@ import numpy as np
 import bbo_core
 from bbo_core import (BASE_W, BASE_H, REGIONS, CONFIRM, IS_WIN,
                       GameSource, ScreenSource, Writer, ChangeDetector, MarkDetector, Hotkeys,
-                      color_mask, find_rings, set_dpi_aware, lower_priority, beep,
+                      color_mask, find_rings, find_xmarks, set_dpi_aware, lower_priority, beep,
                       layout, light_min_pixels, detect_ui_scale, crop, zip_dir)
 from sbreader import read_scoreboard, bo_match
 from cardreader import read_card, is_tab_screen, set_new_names_path
@@ -66,6 +66,10 @@ DUP_SEC = 4.0           # 同一張字卡（結果＋球種＋球速一樣）這
 #                         以前是 6 秒：同一球再出現都在 1.7～3.5 秒（換鏡頭、打出去之後），但真的兩球最近只隔 4.4 秒，
 #                         而很多球種球速每次都一樣（羅曼V2 169.4、AP卡特球 157.8）→ 連續兩顆一樣的被當成重複（12/8 直播 2.0.19 少 2 球）
 NEW_PITCH_GAP = 1.5     # 兩球的 ◎ 至少隔幾秒
+# 壞球的 ⊗ 補記（v2.0.64，P1-6 漏球基準）：壞球只有球在飛的時候有藍圈（落地變紅色 ⊗），桌機放大畫面每秒 5 張常常剛好沒看到 →
+# 12/5～12/10 九場比賽當下漏了 24 球（直播有、前後球數證明真的漏了），23 球是壞球。⊗ 出現、這段時間沒有開過一球 → 補開一球。
+X_LATE_GAP = 4.0        # 上一球開始後這麼久才算（⊗ 約在藍圈後 0.8 秒出現、停 2～4 秒；兩球最近隔 6 秒）
+X_BACK = 0.8            # 補開的一球時間往前推（⊗ 比藍圈晚出現）
 BURST_SEC = 1.2         # ◎ 出現後這段時間畫面讀快一點，記藍圈的移動路線
 BOX_FROM, BOX_TO, BOX_STEP = 0.2, 1.0, 0.09   # 打擊框：◎ 出現後這段時間找（打出去在 0.3～0.5 秒，框停約半秒）
 BURST_FPS = 30
@@ -216,7 +220,7 @@ class PitchTracker:
               'batter_hand', 'track_n', 'game_no',
               'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
               'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws'] + list(tabcards.BAT_FIELDS) + \
-        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS) + list(CHARGE_FIELDS) + [tabcards.MENU_FIELD]
+        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS) + list(CHARGE_FIELDS) + [tabcards.MENU_FIELD, 'trigger']
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -394,7 +398,7 @@ class PitchTracker:
         row = {k: '' for k in self.FIELDS}
         row.update(idx=self.idx, unix_time=f"{a['t0']:.3f}", game_no=a.get('game_no', self.game_no),
                    time=datetime.datetime.fromtimestamp(a['t0']).strftime('%H:%M:%S.%f')[:-3],
-                   tab_screen=int(bool(a['tab'])))
+                   tab_screen=int(bool(a['tab'])), trigger=a.get('trigger', ''))
         if sb.get('visible'):
             for k in ('inning', 'half', 'batting', 'me_row', 'balls', 'strikes', 'outs', 'score_away',
                       'score_home', 'weather', 'wind_kind', 'wind_dir', 'wind_speed'):
@@ -643,7 +647,7 @@ def run(args, source, hotkeys=None):
     period = base_period = 1.0 / max(1.0, args.fps)
     burst_fps = BURST_FPS
     regions = frame_size = None
-    light_det = mark_det = None
+    light_det = mark_det = x_det = None
     ring_scale = 1.0
     trk_stride = 1
     early_buf = collections.deque(maxlen=60)   # ◎ 出現前在大範圍看到的藍圈 (時間, [[x, y, 大小], …])
@@ -760,6 +764,7 @@ def run(args, source, hotkeys=None):
                 tracker.save_scale = save_scale
                 light_det = ChangeDetector(light_min_pixels(ui_scale))
                 mark_det = MarkDetector(3)
+                x_det = MarkDetector(3)
                 ring_scale = w / BASE_W
                 trk_stride = movement.stride_for(ring_scale)
                 print(f"[紀錄] 遊戲畫面 {w}x{h}（UI 倍率 {ui_scale:g}）")
@@ -899,6 +904,16 @@ def run(args, source, hotkeys=None):
                               pre=list(pre_buf), early=list(early_buf), charge_seen=list(charge_buf))
                 charge_buf.clear()
                 early_buf.clear()
+            xms = find_xmarks(crop(frame, regions["zone"]), ring_scale, trk_stride) if tracker.active is None else []   # 約 0.3 ms
+            if x_det.update(len(xms)) and late_x_start(tracker.active, tracker.last_start, now):
+                xx, xy, xw, xh = xms[0]
+                tracker.start(now - X_BACK, sb_state, sb_time, tab_on, ptrack.current, team_tracker.current(now), name_tracker.pid,
+                              charge_seen=list(charge_buf))
+                tracker.active['trigger'] = 'x'
+                tracker.active['ring'] = tuple(to_base(regions["zone"][0] + xx + xw / 2, regions["zone"][1] + xy + xh / 2, w, h))
+                charge_buf.clear()
+                early_buf.clear()
+                log("late_x", tracker.idx + 1, now)
             tracker.update(now, frame, regions, ring_frame, trk=trk)
             pre_buf.append((now, frame))
             if trk and tracker.active is None:
@@ -1197,6 +1212,11 @@ def run(args, source, hotkeys=None):
             args.restart = hud.restart_requested
         beep("ok")
     return out_dir
+
+
+def late_x_start(active, last_start, now):
+    """⊗ 剛出現：這時候沒有正在記的球、上一球開始已經超過 X_LATE_GAP 秒 → 這一球的藍圈沒看到，補開一球"""
+    return active is None and now - last_start >= X_LATE_GAP
 
 
 def _menu_name(namer, card, tracker, log, tab_idx, now):

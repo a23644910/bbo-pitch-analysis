@@ -384,6 +384,37 @@ def find_rings(img, s):
     return rings
 
 
+def red_mask(img):
+    b = img[..., 0].astype(np.int16)
+    g = img[..., 1].astype(np.int16)
+    r = img[..., 2].astype(np.int16)
+    return ((r > 160) & (g < 110) & (b < 110) & (r - np.maximum(g, b) > 80)).astype(np.uint8)
+
+
+def find_xmarks(img, s, stride=1):
+    """找 ⊗（壞球落地後的紅色圈＋中間的 X，v2.0.64）：紅色圓環（中間空的）＋圓環裡面也有紅色（X）。
+    s＝遊戲畫面寬 / 1920；stride＝隔幾個像素取一個（省時間，⊗ 約 46 像素，縮一半還找得到）。回傳的位置是 img 上的像素。
+    12/5 桌機 75 張畫面：有 ⊗ 的 2 張都找到、火焰特效不算；直播 195 張（出手前後）0 張誤認。"""
+    if stride > 1:
+        return [(x * stride, y * stride, w * stride, h * stride) for x, y, w, h in find_xmarks(img[::stride, ::stride], s / stride)]
+    m = red_mask(img)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if a < 60 * s * s or not (30 * s <= w <= 80 * s and 30 * s <= h <= 80 * s) or not 0.8 <= w / h <= 1.25:
+            continue
+        ys, xs = np.nonzero(lab[y:y + h, x:x + w] == i)
+        rr = np.hypot(xs + 0.5 - w / 2, ys + 0.5 - h / 2) / (max(w, h) / 2)
+        if np.mean(rr > 0.7) < 0.65 or np.mean(rr < 0.45) > 0.1:      # 圓環：點都在外圈、中間是空的
+            continue
+        cx, cy, k = x + w // 2, y + h // 2, max(2, int(w * 0.22))
+        if m[cy - k:cy + k + 1, cx - k:cx + k + 1].mean() < 0.15:       # 中間要有 X
+            continue
+        out.append((int(x), int(y), int(w), int(h)))
+    return out
+
+
 def dark_ratio(img):
     """記分板是深色底；比例低代表記分板沒顯示（過場、守備鏡頭）。"""
     v = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[..., 2]

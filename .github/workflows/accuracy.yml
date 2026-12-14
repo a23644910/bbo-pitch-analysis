@@ -53,3 +53,5 @@ jobs:
         run: python tests/test_menunames.py
       - name: 場次小包放雲端（v2.0.64）
         run: python tests/test_cloudpack.py
+      - name: 漏球：壞球的 ⊗ 補記、直播補回比賽當下漏的球（v2.0.64）
+        run: python tests/test_missed.py

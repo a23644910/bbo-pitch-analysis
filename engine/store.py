@@ -752,7 +752,40 @@ DUP_FILL = ('box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zo
             'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h')
 MOVE_FILL = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis')   # 球最後怎麼跑（v2.0.43）：直播（影片每一格）量得比比賽當下準，比賽當下沒有就補（不算揮棒來源）
 DUP_TOL = 0.7          # 對齊之後同一球兩邊差不到這麼多秒
-LAST_DUPS = []         # 最近一次 load 找到的重複：[(比賽當下的場次, 直播的場次, 時間差, 對上幾球, 拿掉幾球)]
+DUP_TOL_CONTACT = 3.0  # 被打出去的球：兩邊記的時間點不一樣（藍圈什麼時候不見），差到 3 秒都算同一球
+LAST_DUPS = []         # 最近一次 load 找到的重複：[(比賽當下的場次, 直播的場次, 時間差, 對上幾球, 拿掉幾球, 補回幾球)]
+
+
+def _count(r):
+    try:
+        return int(r.get('balls')), int(r.get('strikes'))
+    except (TypeError, ValueError):
+        return None
+
+
+def _next_count(r):
+    """這一球之後、同一個打席下一球的球數（壞球、好球才推得出來；四壞、三振、打出去 → None）"""
+    c = _count(r)
+    if c is None:
+        return None
+    b, s = c
+    if r.get('result') == 'BALL':
+        return (b + 1, s) if b < 3 else None
+    if r.get('result') == 'STRIKE':
+        return (b, s + 1) if s < 2 else None
+    return None
+
+
+def live_missed(prev_live, ball, next_live):
+    """比賽當下漏掉、直播有記到的球（v2.0.64，P1-6 漏球基準）：比賽當下前一球推出來的球數＝直播這球的球數，
+    而且直播這球推出來的球數＝比賽當下下一球的球數（同一局、同一個半局）→ 真的是比賽當下漏的，不是直播多記或讀錯"""
+    if prev_live is None or next_live is None:
+        return False
+    same = lambda a, b: a.get('inning') == b.get('inning') and a.get('half') == b.get('half') and a.get('outs') == b.get('outs')
+    if not (same(prev_live, ball) and same(ball, next_live)):
+        return False
+    e1, e2 = _next_count(prev_live), _next_count(ball)
+    return e1 is not None and e2 is not None and e1 == _count(ball) and e2 == _count(next_live)
 
 
 def _times(rs):
@@ -785,7 +818,9 @@ def _align(tl, kl, tv, kv, offs, tol):
 def drop_video_dups(rows):
     """同一場同時有比賽當下的紀錄（live）和自己直播讀出來的（video_own）→ 只留比賽當下的（不然 HUD、預測算兩次）。
     直播的時間是從影片開始時間推的，會差幾秒（12/8 差 7.6 秒）→ 用每一球的結果＋球數對齊；一半以上對得上才算同一場。
-    對上的球：比賽當下沒有的打擊框、揮棒（舊版還沒做）從直播那球補（swing_src='video'）；比賽當下那段時間裡直播的球都不算。"""
+    對上的球：比賽當下沒有的打擊框、揮棒（舊版還沒做）從直播那球補（swing_src='video'）；比賽當下那段時間裡直播的球都不算，
+    除了比賽當下漏掉的（v2.0.64：前後的球數證明真的漏了，`live_missed`）→ 留著、標 fill_src='video_miss'。
+    12/5～12/10 九場：比賽當下 1,656 球，直播多出來的 63 球裡 24 球是這種（23 球是壞球：桌機放大畫面每秒 5 張，壞球的藍圈只在飛的時候出現）。"""
     import numpy as np
     del LAST_DUPS[:]
     by = {}
@@ -809,6 +844,8 @@ def drop_video_dups(rows):
             tl = _times(rl)
             ok = ~np.isnan(tl)
             rl2, tl = [r for r, o in zip(rl, ok) if o], tl[ok]
+            o2 = np.argsort(tl, kind='stable')
+            rl2, tl = [rl2[i] for i in o2], tl[o2]
             if len(rl2) < 10 or tl.min() > tv.max() + 120 or tl.max() < tv.min() - 120:
                 continue
             kl = np.array([key(r) for r in rl2])
@@ -817,6 +854,12 @@ def drop_video_dups(rows):
             if n < max(10, 0.5 * min(len(rl2), len(rv))):
                 continue
             q = tl + off
+            seen = set()          # 直播這邊有對到比賽當下某一球的（同一球）
+            for r, t in zip(rl2, q):
+                tol = DUP_TOL_CONTACT if r.get('result') == 'CONTACT' else DUP_TOL
+                near = np.nonzero(np.abs(tv - t) < tol)[0]
+                same = [int(j) for j in near if rv[j].get('result') == r.get('result')]
+                seen.update(same or [int(j) for j in near])
             for r, t, k in zip(rl2, q, kl):
                 j = int(np.argmin(np.abs(tv - t)))
                 if abs(tv[j] - t) < DUP_TOL and kv[j] == k:
@@ -830,9 +873,20 @@ def drop_video_dups(rows):
                         if r.get(c) in (None, '') and v.get(c) not in (None, ''):
                             r[c] = v[c]
             lo, hi = q.min() - 5, q.max() + 5
-            gone = [id(v) for v, t in zip(rv, tv) if lo <= t <= hi]
+            keep = 0
+            gone = []
+            for j, (v, t) in enumerate(zip(rv, tv)):
+                if not lo <= t <= hi:
+                    continue
+                if j not in seen and v.get('result') in ('BALL', 'STRIKE'):
+                    i = int(np.searchsorted(q, t))
+                    if 0 < i < len(rl2) and live_missed(rl2[i - 1], v, rl2[i]):
+                        v['fill_src'] = 'video_miss'
+                        keep += 1
+                        continue
+                gone.append(id(v))
             drop.update(gone)
-            LAST_DUPS.append((gl, gv, round(off, 2), n, len(gone)))
+            LAST_DUPS.append((gl, gv, round(off, 2), n, len(gone), keep))
     return [r for r in rows if id(r) not in drop] if drop else rows
 
 
@@ -861,8 +915,9 @@ def stats(db_folder=None, include_other=False):
         spaces.setdefault(sp, {'P': 0, 'U': 0, 'self': 0})['self' if k.get('method') == 'self' else kind] += 1
     for sp, d in sorted(spaces.items()):
         lines.append(f'  {sp}：投手卡接上 {d["P"]} 張、玩家接上 {d["U"]} 位、影片裡重複的投手卡合併 {d["self"]} 張')
-    for gl, gv, off, n, gone in LAST_DUPS:
-        lines.append(f'同一場有比賽當下和直播兩份：{gl}／{gv}（直播晚 {off:.1f} 秒、對上 {n} 球）→ 用比賽當下的，直播的 {gone} 球不算')
+    for gl, gv, off, n, gone, keep in LAST_DUPS:
+        lines.append(f'同一場有比賽當下和直播兩份：{gl}／{gv}（直播晚 {off:.1f} 秒、對上 {n} 球）→ 用比賽當下的，直播的 {gone} 球不算'
+                     + (f'、比賽當下漏掉的 {keep} 球從直播補' if keep else ''))
     ex = excluded(db_folder)
     if ex:
         lines.append('不算的場次：' + '、'.join(f"{k}（{v.get('reason') or '沒寫原因'}）" for k, v in ex.items()))

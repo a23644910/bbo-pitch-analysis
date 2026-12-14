@@ -57,6 +57,13 @@ def check(g, log=print):
         pass
     log(f"  TAB {ev.get('tab', 0)} 次；讀到 右投／左投 {ev.get('throws', 0)} 次、投手卡等級天氣 {ev.get('pitcher', 0)} 次、"
         f"球種表 {ev.get('menu', 0)} 次、打者卡 {ev.get('batter', 0)} 次")
+    try:      # 漏球（v2.0.64）：藍圈沒看到、靠紅色 ⊗ 補開的球；同一個打席球數跳過幾球
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import missed_check
+        n_, mb, ms = missed_check.jumps(rows)
+        log(f"  漏球：靠 ⊗ 補記 {sum(1 for r in rows if r.get('trigger') == 'x')} 球；同一個打席球數跳過 壞球 {mb}、好球 {ms}（漏球或記分板讀錯）")
+    except Exception as e:
+        log(f'  漏球檢查失敗：{e}')
     cards = defaultdict(list)
     for r in rows:
         if r.get('pitcher_id'):
