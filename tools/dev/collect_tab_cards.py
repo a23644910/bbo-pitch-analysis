@@ -117,7 +117,11 @@ def main(argv=None):
     ap.add_argument('games', nargs='+')
     ap.add_argument('--out', required=True)
     a = ap.parse_args(argv)
-    collect(a.games, a.out)
+    import glob
+    games = []
+    for g in a.games:          # Windows 的 cmd 不會展開 *：這裡自己展開
+        games += [d for d in sorted(glob.glob(g)) if os.path.isdir(d)] if any(c in g for c in '*?[') else [g]
+    collect(games, a.out)
     return 0
 
 
