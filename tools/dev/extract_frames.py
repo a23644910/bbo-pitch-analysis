@@ -3,12 +3,14 @@
 
     python tools/dev/extract_frames.py 場次資料夾 [場次資料夾…] [--video 影片檔] [--n-contact 30] [--n-strike 30]
            [--n-ball 10] [--from -0.3] [--to 1.2] [--step 0.1] [--scale 0.75] [--out 輸出資料夾] [--zip-mb 9] [--side opp]
+           [--idx 2,59] [--trigger x]
 
 - 場次資料夾＝讀影片的結果（data\\video\\captures\\bbo_…），要有 meta.json（影片在哪、影片第 0 秒的時間）和 pitches.csv。
   影片不在 meta.json 記的位置就用 --video 指定（只給一個場次資料夾時）。
 - 每一球從「藍圈出現」（pitches.csv 的 unix_time）前 0.3 秒到後 1.2 秒，每 0.1 秒一張。
   被打出去的（CONTACT：看打擊框）、好球（STRIKE：看有沒有揮棒）、壞球（BALL：對照）各挑幾球，平均分散在整部直播。
   --side opp／me／mate：只挑對手投（你這隊打擊）／你投／隊友投的球。
+  --idx：另外加這幾球（pitches.csv 的 idx）；--trigger x：另外加看到 ⊗ 才補開的那幾球（v2.0.66，看火焰特效、漏掉的壞球）。
 - 只切畫面中間（好球帶、打者、打擊框那塊，1920 基準 x 480～1440、y 380～1080），**不含記分板、隊伍欄、右下名字條**
   （沒有其他玩家的 ID），再縮小（預設 0.75 倍）存 jpg。
 - 輸出：<輸出資料夾>\\<場次>\\*.jpg、index.csv（每張圖是哪一球、幾秒）；再打包成每包 --zip-mb 以內的
@@ -37,7 +39,8 @@ def pick(rows, result, n, side=None):
     return [rs[int(i * step)] for i in range(n)]
 
 
-def extract(game_dir, video=None, n=(30, 30, 10), t_from=-0.3, t_to=1.2, step=0.1, scale=0.75, out=None, log=print, side=None):
+def extract(game_dir, video=None, n=(30, 30, 10), t_from=-0.3, t_to=1.2, step=0.1, scale=0.75, out=None, log=print, side=None,
+            idx=None, trigger=None):
     with open(os.path.join(game_dir, 'meta.json'), encoding='utf-8') as f:
         meta = json.load(f)
     v = meta.get('video') or {}
@@ -49,6 +52,9 @@ def extract(game_dir, video=None, n=(30, 30, 10), t_from=-0.3, t_to=1.2, step=0.
     with open(os.path.join(game_dir, 'pitches.csv'), encoding='utf-8-sig') as f:
         rows = list(csv.DictReader(f))
     sel = pick(rows, 'CONTACT', n[0], side) + pick(rows, 'STRIKE', n[1], side) + pick(rows, 'BALL', n[2], side)
+    want = {str(i) for i in (idx or [])}
+    sel += [r for r in rows if r.get('unix_time') and r not in sel and
+            (str(r.get('idx')) in want or (trigger and r.get('trigger') == trigger))]
     sel.sort(key=lambda r: float(r['unix_time']))
     name = os.path.basename(os.path.normpath(game_dir))
     out_dir = os.path.join(out or os.path.join(game_dir, 'frames'), name)
@@ -93,7 +99,7 @@ def extract(game_dir, video=None, n=(30, 30, 10), t_from=-0.3, t_to=1.2, step=0.
             index.append({'file': fn, 'game': name, 'idx': r['idx'], 'result': r['result'], 'pitch': r.get('pitch', ''),
                           'balls': r.get('balls', ''), 'strikes': r.get('strikes', ''),
                           'pitcher_side': r.get('pitcher_side', ''), 'batter_hand': r.get('batter_hand', ''),
-                          'off': off, 'video_t': round(t, 3)})
+                          'trigger': r.get('trigger', ''), 'off': off, 'video_t': round(t, 3)})
         if i % 10 == 0:
             log(f'  {name}：{i}/{len(sel)} 球')
     cap.release()
@@ -144,11 +150,14 @@ def main(argv=None):
     ap.add_argument('--out', default=None, help='輸出資料夾（預設放在場次資料夾的 frames\\）')
     ap.add_argument('--zip-mb', type=float, default=9.0, help='每包 zip 最大幾 MB（0＝不打包）')
     ap.add_argument('--side', choices=('opp', 'me', 'mate'), default=None, help='只挑這一方投的球（opp＝你這隊打擊）')
+    ap.add_argument('--idx', default='', help='另外加這幾球（idx，逗號分開）')
+    ap.add_argument('--trigger', default=None, help='另外加 trigger 是這個的球（x＝看到 ⊗ 才補開的）')
     a = ap.parse_args(argv)
     if a.video and len(a.games) > 1:
         ap.error('--video 只能配一個場次資料夾')
     for g in a.games:
-        d, n, m = extract(g, a.video, (a.n_contact, a.n_strike, a.n_ball), a.t_from, a.t_to, a.step, a.scale, a.out, side=a.side)
+        d, n, m = extract(g, a.video, (a.n_contact, a.n_strike, a.n_ball), a.t_from, a.t_to, a.step, a.scale, a.out, side=a.side,
+                          idx=[i for i in a.idx.split(',') if i.strip()], trigger=a.trigger)
         if a.zip_mb > 0 and m:
             zs = zip_parts(d, f'frames_{os.path.basename(d)}', a.zip_mb)
             if zs:

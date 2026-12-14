@@ -100,6 +100,30 @@ for t, k, e in ((7.0, 'w', 'down'), (7.1, 'w', 'up'), (8.0, 'a', 'down'), (8.3, 
         hk._event(t, k, 'up')
 check('按住不放只記一次、按下放開都寫進 keys.jsonl', len(hk.key_events) == 4 and
       sum(1 for _ in open(os.path.join(TMP, 'keys.jsonl'), encoding='utf-8')) == 4, str(list(hk.key_events)))
+
+
+class _K:      # 假的 pynput 鍵（v2.0.66：char 是別的字或沒有時看 vk）
+    def __init__(self, char=None, vk=None):
+        self.char, self.vk = char, vk
+
+
+class _KB:
+    class Key:
+        up, down, left, right, alt, alt_l, alt_r, tab, f8, f10 = 'up', 'down', 'left', 'right', 'alt', 'alt_l', 'alt_r', 'tab', 'f8', 'f10'
+
+
+hk2 = bbo_core.Hotkeys.__new__(bbo_core.Hotkeys)
+hk2._kb, hk2.stats = _KB, collections.Counter()
+hk2.game_keys, hk2.key_events, hk2._down, hk2.log_path, hk2.alt_down = collections.deque(), collections.deque(), set(), None, False
+hk2.source = type('S', (), {'is_foreground': lambda self: True})()
+for k in (_K('a', 0x41), _K('ㄇ', 0x41), _K(None, 0x53), _K('1', 0x31), 'up'):      # 一般、中文輸入法（注音）、沒有 char、別的鍵、方向鍵
+    hk2._on_press(k)
+    hk2._on_release(k)
+hk2.source = type('S', (), {'is_foreground': lambda self: False})()
+hk2._on_press(_K('d', 0x44))
+check('收鍵：中文輸入法、沒有 char 的字母鍵看 vk；記下收到幾個（遊戲鍵／遊戲不在前面／其他）',
+      [k for _, k in hk2.game_keys] == ['a', 'a', 's', 'up'] and dict(hk2.stats) == {'game': 4, 'other': 1, 'not_fg': 1},
+      str((list(hk2.game_keys), dict(hk2.stats))))
 bcol.read_card = _card
 tk = bcol.PitchTracker(os.path.join(TMP, 'pkeys'), _NoWriter(), None, save_images=False)
 tk.keys = hk

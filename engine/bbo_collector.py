@@ -70,6 +70,11 @@ NEW_PITCH_GAP = 1.5     # 兩球的 ◎ 至少隔幾秒
 # 12/5～12/10 九場比賽當下漏了 24 球（直播有、前後球數證明真的漏了），23 球是壞球。⊗ 出現、這段時間沒有開過一球 → 補開一球。
 X_LATE_GAP = 4.0        # 上一球開始後這麼久才算（⊗ 約在藍圈後 0.8 秒出現、停 2～4 秒；兩球最近隔 6 秒）
 X_BACK = 0.8            # 補開的一球時間往前推（⊗ 比藍圈晚出現）
+# v2.0.66：12/10 直播用每秒 5 張重跑（桌機比賽當下那種速度）：⊗ 補開 12 次只有 1 次是真的壞球，11 次是打者腳邊的火焰特效
+# （技能，投手出手前 1～3.5 秒；看起來也像紅圈＋中間有東西）→ 沒讀到字卡就記成「被打出去」，還把下一球的集氣條、◎ 前的藍圈清掉。
+# 12/14 晚上桌機比賽當下 3 場（2.0.65）也一樣：補開 23 次，讀到字卡的 5 次都是真的球（壞球 4、好球 1——那顆好球的藍圈也漏了），
+# 沒字卡的 18 次是別的紅色東西（球場上固定位置的、打者腳邊的）。
+# 現在補開的球要讀到字卡才記；補開的球不擋下一球的 ◎、不清集氣條（見 PitchTracker.busy、ring_start_ok）。
 BURST_SEC = 1.2         # ◎ 出現後這段時間畫面讀快一點，記藍圈的移動路線
 BOX_FROM, BOX_TO, BOX_STEP = 0.2, 1.0, 0.09   # 打擊框：◎ 出現後這段時間找（打出去在 0.3～0.5 秒，框停約半秒）
 BURST_FPS = 30
@@ -254,6 +259,8 @@ class PitchTracker:
         self.keys = None        # bbo_core.Hotkeys（有 game_keys）：你按的遊戲鍵
         self.prev_card = None   # (時間, 結果, 球種, 球速)：同一張字卡換鏡頭後又出現，不重複記
         self.duplicates = 0
+        self.x_dropped = 0      # ⊗ 補開、但沒讀到字卡（火焰特效、球場上紅色的東西…）→ 不記（v2.0.66）
+        self.x_kept_at = 0.0    # 最後一次 ⊗ 補記到真的壞球的時間（看到 ⊗ 那一刻）：這之前的集氣條、藍圈是那一球的
         self.ui_scale = 1.0     # UI 放大倍率（即時遊戲＝1；影片由來源決定）
         self.save_scale = 1.0   # 存圖前縮放（Windows 放大過的畫面存回原本大小）
         self.heavy = False      # 截圖很吃效能（Windows 放大過的大畫面）：少存研究用的軌跡圖、少看幾次左右打
@@ -284,6 +291,15 @@ class PitchTracker:
                 self.active['my_crop'] = batbox.my_crop(pre[-1][1])
             except Exception:
                 self.active['my_crop'] = None
+
+    def x_open(self):
+        """正在記的是 ⊗ 補開的那一球（球已經落地了）"""
+        return self.active is not None and self.active.get('trigger') == 'x'
+
+    def busy(self):
+        """有一球在飛、在找字卡。⊗ 補開的不算（v2.0.66）：球已經落地，可能根本不是球（火焰特效）——
+        集氣條、◎ 前的藍圈、左右打照讀，給下一球用"""
+        return self.active is not None and not self.x_open()
 
     def _zone(self, frame):
         a = self.active
@@ -388,12 +404,17 @@ class PitchTracker:
             c2 = read_card(a['card_zone'], self.ui_scale, lossy=True, allow_new=True)   # 最清楚那格：沒看過的球種暫時命名
             if c2 is not None and c2['pitch']:
                 c['pitch'], c['name_score'] = c2['pitch'], c2['name_score']
+        if a.get('trigger') == 'x' and c is None:
+            self.x_dropped += 1      # ⊗ 補開的：沒讀到字卡＝不是漏掉的球（火焰特效、球場上紅色的東西…），不記（v2.0.66）
+            return
         if c is not None:
             key = (c['result'], c['pitch'], c['speed'])
             if self.prev_card and a['t0'] - self.prev_card[0] < DUP_SEC and self.prev_card[1:] == key:
                 self.duplicates += 1
                 return
             self.prev_card = (a['t0'],) + key
+        if a.get('trigger') == 'x':
+            self.x_kept_at = a['t0'] + X_BACK
         self.idx += 1
         row = {k: '' for k in self.FIELDS}
         row.update(idx=self.idx, unix_time=f"{a['t0']:.3f}", game_no=a.get('game_no', self.game_no),
@@ -426,9 +447,9 @@ class PitchTracker:
         if a['pid']:
             row['pitcher_id'], row['pitcher_src'] = a['pid'], 'panel'
             row['throws'] = tabcards.vote(self.throws.get(a['pid'], collections.Counter()))   # 右投／左投（TAB 讀到的；收尾再補）
-            pv = tabcards.vote(self.pit_card.get(a['pid'], collections.Counter()))
+            pv = tabcards.pit_vote(self.pit_card.get(a['pid'], collections.Counter()))
             if pv:
-                row.update(zip(tabcards.PIT_FIELDS, pv))   # 投手卡的體力、控球、天氣（TAB 讀到的；收尾再補）
+                row.update(zip(tabcards.PIT_FIELDS, pv))   # 投手卡的體力、控球、天氣、訓練、潛能（TAB 讀到的；收尾再補）
             mv = tabcards.menu_vote(self.pit_menu.get(a['pid'], collections.Counter()))
             if mv:
                 row[tabcards.MENU_FIELD] = mv              # 投手卡的球種表（TAB 讀到的；收尾再補）
@@ -805,7 +826,7 @@ def run(args, source, hotkeys=None):
                         log("pitcher", tab_idx, now, f"{ptrack.current} {'/'.join(tabcards.pit_key(pc))}")
                     if bt:
                         tracker.bat_reads.append((now, tabcards.bat_fields(bt)))
-                        log("batter", tab_idx, now, tabcards.card_key(bt))
+                        log("batter", tab_idx, now, tabcards.card_key(bt) + (f"|{bt['pot']}" if bt.get('pot') else ''))
                 # 球種表（v2.0.52）：等等級的顏色都出來才算（v2.0.54：12/11 筆電有一次 TAB 剛跳出來、顏色還沒出來就讀了）
                 if not menu_done and now - tab_start >= TAB_HAND_AFTER:
                     pm = None
@@ -869,12 +890,12 @@ def run(args, source, hotkeys=None):
                 trk = []
             if trk:
                 trk_on_since = now if trk_on_since is None else trk_on_since
-                if tracker.active is None and now - trk_on_since < EARLY_STATIC:
+                if not tracker.busy() and now - trk_on_since < EARLY_STATIC:
                     early_seen = now         # 藍圈出現了、◎ 還沒：先讀快一點
             else:
                 trk_on_since = None
             st0 = sb_state or {}
-            if tracker.active is None and not (st0.get('batting') and st0.get('me_row') and st0['batting'] == st0['me_row']):
+            if not tracker.busy() and not (st0.get('batting') and st0.get('me_row') and st0['batting'] == st0['me_row']):
                 try:      # 我們這隊在守備（或還不知道）：看投手頭上的集氣條（約 1 ms）
                     cv_ = charge.read(frame, ui_scale, trk_stride)
                     if cv_ is not None and cv_ >= CHARGE_MIN:
@@ -887,7 +908,7 @@ def run(args, source, hotkeys=None):
                 _menu_name(menu_namer, tracker.rows[-1].get('pitcher_id') if tracker.rows else None, tracker, log, tab_idx, now)
             team_tracker.update(now, frame)
             if hud is not None:
-                if tracker.active is None and now - last_hand >= 0.5:
+                if not tracker.busy() and now - last_hand >= 0.5:
                     last_hand = now
                     k, _ = batter_hand(frame)
                     if k:
@@ -899,24 +920,26 @@ def run(args, source, hotkeys=None):
                 hud.update(sb_state, ptrack.current, tm, pitcher_player_now(sb_state, tm, team_tracker, name_tracker), hand,
                            opponents_now(sb_state, tm, team_tracker, name_tracker),
                            batter_player_now(sb_state, tm, team_tracker, name_tracker))
-            if mark_det.update(len(rings)) and now - tracker.last_start >= NEW_PITCH_GAP:
+            if mark_det.update(len(rings)) and ring_start_ok(tracker, now):
+                if tracker.x_open():
+                    tracker.finish()     # ⊗ 補開的那一球先收（有字卡才記），集氣條、藍圈才知道要不要分給它
                 tracker.start(now, sb_state, sb_time, tab_on, ptrack.current, team_tracker.current(now), name_tracker.pid,
-                              pre=list(pre_buf), early=list(early_buf), charge_seen=list(charge_buf))
+                              pre=list(pre_buf), early=since(early_buf, tracker.x_kept_at),
+                              charge_seen=since(charge_buf, tracker.x_kept_at))
                 charge_buf.clear()
                 early_buf.clear()
             xms = find_xmarks(crop(frame, regions["zone"]), ring_scale, trk_stride) if tracker.active is None else []   # 約 0.3 ms
             if x_det.update(len(xms)) and late_x_start(tracker.active, tracker.last_start, now):
                 xx, xy, xw, xh = xms[0]
                 tracker.start(now - X_BACK, sb_state, sb_time, tab_on, ptrack.current, team_tracker.current(now), name_tracker.pid,
-                              charge_seen=list(charge_buf))
+                              charge_seen=since(charge_buf, tracker.x_kept_at))
                 tracker.active['trigger'] = 'x'
                 tracker.active['ring'] = tuple(to_base(regions["zone"][0] + xx + xw / 2, regions["zone"][1] + xy + xh / 2, w, h))
-                charge_buf.clear()
-                early_buf.clear()
+                # 集氣條、◎ 前的藍圈不清（v2.0.66）：可能不是球（火焰特效），那些是下一球的；真的是壞球的話下一球只拿這之後的（x_kept_at）
                 log("late_x", tracker.idx + 1, now)
             tracker.update(now, frame, regions, ring_frame, trk=trk)
             pre_buf.append((now, frame))
-            if trk and tracker.active is None:
+            if trk and not tracker.busy():
                 early_buf.append((now, trk))
 
             # ---- F8
@@ -963,7 +986,8 @@ def run(args, source, hotkeys=None):
             tot_proc += max(0.0, dt - grab_dt)
             tot_n += 1
             act = tracker.active
-            flying = (act is not None and now - act['t0'] <= BURST_SEC) or (act is None and now - early_seen <= EARLY_SEC)
+            busy = tracker.busy()      # ⊗ 補開的那一球不算在飛（球已經落地；下一球的藍圈照樣讀快一點）
+            flying = (busy and now - act['t0'] <= BURST_SEC) or (not busy and now - early_seen <= EARLY_SEC)
             p_now = (1.0 / burst_fps) if flying else period   # 球在飛：讀快一點
             if video and act is None and now - in_game_t > IDLE_AFTER:
                 p_now = IDLE_PERIOD     # 影片：大廳、選單（30 秒沒看到記分板也沒有 TAB）→ 每秒看 2 格就好
@@ -988,10 +1012,12 @@ def run(args, source, hotkeys=None):
             "capture_size": cal_size, "ui_fix": ui_fix,
             "game_admin": getattr(source, "game_admin", None), "self_admin": getattr(source, "self_admin", None),   # v2.0.54：收不收得到按鍵
             "keys_logged": _count_lines(os.path.join(out_dir, "keys.jsonl")),
+            "key_stats": dict(getattr(hotkeys, "stats", {}) or {}),     # v2.0.66：收到幾個鍵（game／not_fg／other）
             "grab_ms_avg": round(tot_grab / tot_n * 1000, 1) if tot_n else None,
             "proc_ms_avg": round(tot_proc / tot_n * 1000, 1) if tot_n else None,
             "fps_target": args.fps, "fps_actual": round(loops / elapsed, 2) if elapsed > 0 else 0,
             "minutes": round(elapsed / 60, 2), "pitches": tracker.idx, "by_result": tracker.count_by_kind, "duplicates_skipped": tracker.duplicates,
+            "x_dropped": tracker.x_dropped,      # v2.0.66：⊗ 補開但沒讀到字卡、不記的次數
             "count_events": c_idx, "tab": tab_idx, "manual": man_idx,
             "files": writer.files, "mb": round(writer.bytes / 1048576, 1), "dropped": writer.dropped,
         }
@@ -1216,6 +1242,16 @@ def run(args, source, hotkeys=None):
             args.restart = hud.restart_requested
         beep("ok")
     return out_dir
+
+
+def ring_start_ok(tracker, now):
+    """◎ 出現 → 開新的一球：上一球開始超過 NEW_PITCH_GAP 秒；正在記的是 ⊗ 補開的那一球也開（球已經落地，◎ 一定是下一球；v2.0.66）"""
+    return now - tracker.last_start >= NEW_PITCH_GAP or tracker.x_open()
+
+
+def since(buf, t):
+    """[(時間, …)] 裡 t 之後的（⊗ 補記到真的壞球：那之前的集氣條、藍圈是那一球的，不給下一球）"""
+    return [e for e in buf if e[0] > t]
 
 
 def late_x_start(active, last_start, now):
