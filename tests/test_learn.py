@@ -87,9 +87,9 @@ check('你按的鍵：第一個 A／S／D、什麼時候按、跟到達比早晚
 
 # 你投球：最後一次按下的球種鍵、按住多久（集氣）、放開的時間；按住不放的重複按下只記一次
 import bbo_core  # noqa: E402
-hk = bbo_core.Hotkeys.__new__(bbo_core.Hotkeys)
+hk = bbo_core.Hotkeys(listen=False)
 import collections  # noqa: E402
-hk.game_keys, hk.key_events, hk._down, hk.log_path, hk.source = collections.deque(), collections.deque(), set(), os.path.join(TMP, 'keys.jsonl'), None
+hk.log_path = os.path.join(TMP, 'keys.jsonl')
 for t, k, e in ((7.0, 'w', 'down'), (7.1, 'w', 'up'), (8.0, 'a', 'down'), (8.3, 'a', 'down'), (8.9, 'a', 'up')):
     if e == 'down' and k not in hk._down:
         hk._down.add(k)
@@ -98,6 +98,7 @@ for t, k, e in ((7.0, 'w', 'down'), (7.1, 'w', 'up'), (8.0, 'a', 'down'), (8.3, 
     elif e == 'up' and k in hk._down:
         hk._down.discard(k)
         hk._event(t, k, 'up')
+hk.flush()      # v2.0.67：勾子裡面不寫檔，背景（或收尾）才寫
 check('按住不放只記一次、按下放開都寫進 keys.jsonl', len(hk.key_events) == 4 and
       sum(1 for _ in open(os.path.join(TMP, 'keys.jsonl'), encoding='utf-8')) == 4, str(list(hk.key_events)))
 
@@ -112,9 +113,8 @@ class _KB:
         up, down, left, right, alt, alt_l, alt_r, tab, f8, f10 = 'up', 'down', 'left', 'right', 'alt', 'alt_l', 'alt_r', 'tab', 'f8', 'f10'
 
 
-hk2 = bbo_core.Hotkeys.__new__(bbo_core.Hotkeys)
-hk2._kb, hk2.stats = _KB, collections.Counter()
-hk2.game_keys, hk2.key_events, hk2._down, hk2.log_path, hk2.alt_down = collections.deque(), collections.deque(), set(), None, False
+hk2 = bbo_core.Hotkeys(listen=False)
+hk2._kb = _KB
 hk2.source = type('S', (), {'is_foreground': lambda self: True})()
 for k in (_K('a', 0x41), _K('ㄇ', 0x41), _K(None, 0x53), _K('1', 0x31), 'up'):      # 一般、中文輸入法（注音）、沒有 char、別的鍵、方向鍵
     hk2._on_press(k)
@@ -124,6 +124,84 @@ hk2._on_press(_K('d', 0x44))
 check('收鍵：中文輸入法、沒有 char 的字母鍵看 vk；記下收到幾個（遊戲鍵／遊戲不在前面／其他）',
       [k for _, k in hk2.game_keys] == ['a', 'a', 's', 'up'] and dict(hk2.stats) == {'game': 4, 'other': 1, 'not_fg': 1},
       str((list(hk2.game_keys), dict(hk2.stats))))
+
+# v2.0.67：勾子被 Windows 拿掉（12/14 晚上 3 場 0 行）→ 輪詢看得到：補記、重裝勾子、一直不行就改用輪詢記
+class _State:          # 假的 GetAsyncKeyState
+    def __init__(self):
+        self.on = set()
+
+    def __call__(self, vk):
+        return 0x8000 if vk in self.on else 0
+
+
+VK = bbo_core.POLL_VK
+_restarted = []
+hk3 = bbo_core.Hotkeys(listen=False)
+hk3._kb = _KB
+hk3._restart_listener = lambda: _restarted.append(1)
+hk3.source = type('S', (), {'is_foreground': lambda self: True})()
+hk3.log_path = os.path.join(TMP, 'keys3.jsonl')
+st = _State()
+tt = 100.0
+
+
+def _tick(sec):
+    global tt
+    end = tt + sec
+    while tt < end - 1e-9:
+        tt = round(tt + 0.02, 3)
+        hk3.poll_once(tt, st)
+
+
+# ① 勾子活著：勾子收到的不重複記
+st.on.add(VK['a'])
+_tick(0.02)
+hk3._hook_last['a'] = tt + 0.01
+hk3._down.add('a')
+hk3._record(tt + 0.01, 'a', 'down')
+_tick(0.3)
+st.on.discard(VK['a'])
+hk3._down.discard('a')
+hk3._record(tt, 'a', 'up')
+_tick(0.6)
+ok1 = hk3.stats['poll'] == 1 and hk3.stats.get('miss', 0) == 0 and len(hk3.game_keys) == 1
+# ② 勾子死了：輪詢補記（按下、放開的時間都有）、連續 3 次就重裝
+for k in ('s', 'd', 's'):
+    st.on.add(VK[k])
+    _tick(0.2)
+    st.on.discard(VK[k])
+    _tick(0.6)
+ev3 = [(k, e) for _, k, e in hk3.key_events]
+ok2 = (hk3.stats['miss'] == 3 and _restarted == [1] and ev3[2:] == [('s', 'down'), ('s', 'up'), ('d', 'down'), ('d', 'up'), ('s', 'down'), ('s', 'up')])
+evs = list(hk3.key_events)
+ok2 = ok2 and abs((evs[3][0] - evs[2][0]) - 0.2) < 0.03
+# ③ 重裝 3 次還是收不到 → 改用輪詢記（之後不等勾子、馬上記）
+for _r in range(3 * 3):
+    st.on.add(VK['x'])
+    _tick(0.1)
+    st.on.discard(VK['x'])
+    _tick(0.6)
+n_before = len(hk3.key_events)
+st.on.add(VK['w'])
+_tick(0.04)
+ok3 = hk3.mode == 'poll' and len(_restarted) == 3 and hk3.key_events[-1][1:] == ('w', 'down') and len(hk3.key_events) == n_before + 1
+st.on.discard(VK['w'])
+_tick(0.04)
+hk3._on_press(_K('w', 0x57))      # 勾子又活過來：改用輪詢記之後不重複記
+ok3 = ok3 and hk3.key_events[-1][1:] == ('w', 'up') and hk3.summary()['mode'] == 'poll'
+# ④ 遊戲不在前面：輪詢也不算
+hk3.source = type('S', (), {'is_foreground': lambda self: False})()
+n_before = len(hk3.key_events)
+st.on.add(VK['c'])
+_tick(0.1)
+st.on.discard(VK['c'])
+_tick(0.1)
+ok4 = len(hk3.key_events) == n_before
+hk3.flush()
+lines = [json.loads(x) for x in open(hk3.log_path, encoding='utf-8')]
+ok5 = len(lines) == len(hk3.key_events) and lines[2].get('src') == 'poll' and 'src' not in lines[0]
+check('勾子收不到（被 Windows 拿掉）：輪詢補記、重裝勾子、一直不行改用輪詢記、遊戲不在前面不算、keys.jsonl 標 src',
+      ok1 and ok2 and ok3 and ok4 and ok5, str((ok1, ok2, ok3, ok4, ok5, dict(hk3.stats), ev3[:8], _restarted)))
 bcol.read_card = _card
 tk = bcol.PitchTracker(os.path.join(TMP, 'pkeys'), _NoWriter(), None, save_images=False)
 tk.keys = hk

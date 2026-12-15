@@ -21,7 +21,7 @@ import math
 import os
 import statistics as st
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 
@@ -605,6 +605,49 @@ def grade_lines(rows, min_n=8, top=12):
     return out
 
 
+def pot_lines(rows, min_n=8, top=10):
+    """投手卡的潛能（TAB 讀到的 pit_pot，v2.0.67）：同一個球種、卡上同一個等級，有這個潛能的卡 vs 沒有的卡——球速差多少、轉彎是幾倍。
+    每一組（球種＋等級）兩邊各 ≥ min_n 球才算，用兩邊球數少的那邊當權重平均。不同的卡比（卡本身的數值也不同），只供參考"""
+    import tabcards
+    g = defaultdict(list)       # (球種, 等級) → [(潛能 set, 球速, 轉彎, 卡)]
+    for r in rows:
+        if r.get('result') not in ('STRIKE', 'BALL') or not r.get('pitch') or not r.get('pit_pot'):
+            continue
+        gr = tabcards.pitch_grade(r)
+        pots = {n for n in tabcards.pot_names(r['pit_pot']) if n and n != '?'}
+        if not gr or not pots:
+            continue
+        b = _brk(r)
+        g[(r['pitch'], gr)].append((pots, _fl(r.get('speed')), math.hypot(*b) * 3 if b is not None else None, _card(r)))
+    allp = Counter(p for v in g.values() for x in v for p in x[0])
+    res = []
+    for p in allp:
+        dsp, rbr, nb, cards = [], [], 0, set()
+        for v in g.values():
+            yes = [x for x in v if p in x[0]]
+            no = [x for x in v if p not in x[0]]
+            if len(yes) < min_n or len(no) < min_n:
+                continue
+            w = min(len(yes), len(no))
+            sy, sn = [x[1] for x in yes if x[1]], [x[1] for x in no if x[1]]
+            if len(sy) >= min_n and len(sn) >= min_n:
+                dsp.append((st.median(sy) - st.median(sn), w))
+            by_, bn = [x[2] for x in yes if x[2] is not None], [x[2] for x in no if x[2] is not None]
+            if len(by_) >= min_n and len(bn) >= min_n and st.median(bn) >= 0.5:     # 平常轉半格以上的才比轉幾倍
+                rbr.append((math.log(max(st.median(by_), 0.05) / st.median(bn)), w))
+            nb += len(yes)
+            cards |= {x[3] for x in yes if x[3]}
+        if not dsp and not rbr:
+            continue
+        t = []
+        if dsp:
+            t.append(f"球速 {sum(d * w for d, w in dsp) / sum(w for _, w in dsp):+.1f} km/h")
+        if rbr:
+            t.append(f"轉彎 {math.exp(sum(d * w for d, w in rbr) / sum(w for _, w in rbr)):.2f} 倍")
+        res.append((nb, f"{p}（{len(cards)} 張卡、{nb} 球、{max(len(dsp), len(rbr))} 組）：" + '、'.join(t)))
+    return [x for _, x in sorted(res, key=lambda x: -x[0])[:top]]
+
+
 def swing_lines(rows):
     """你打擊（出手前看得到你的框）、揮棒判得出來的球：照轉多少分，你揮了幾 %、揮了打到幾 %（看位移大的球要不要放掉）"""
     try:
@@ -781,6 +824,11 @@ def main(argv=None):
     print('\n同一個球種、卡上的等級不同（TAB 投手卡的球種表）：' if gl else
           '\n球種的等級還不夠多（2.0.52 起按 TAB 讀投手卡的球種表；以前的場次用 tools/dev/add_throws.py 補）')
     for x in gl:
+        print('  ' + x)
+    pl = pot_lines(rows)
+    print('\n投手卡的潛能（同一個球種、同一個等級，有這個潛能的卡 vs 沒有的卡）：' if pl else
+          '\n投手卡的潛能還不夠多（2.0.66 起按 TAB 讀；以前的場次用 tools/dev/add_throws.py 補）')
+    for x in pl:
         print('  ' + x)
     return 0
 

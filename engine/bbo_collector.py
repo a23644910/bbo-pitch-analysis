@@ -517,8 +517,8 @@ class PitchTracker:
                                       (row.get('pitcher_side') == 'opp' and row.get('mode') != 'multi')):
             try:
                 t0 = a['t0']
-                ks = [(t - t0, k) for t, k in list(self.keys.game_keys)
-                      if t0 - KEY_BEFORE <= t <= t0 + KEY_AFTER and k in ('a', 's', 'd')]
+                ks = sorted((t - t0, k) for t, k in list(self.keys.game_keys)     # 照時間排（v2.0.67：輪詢補記的會晚一點才放進來）
+                            if t0 - KEY_BEFORE <= t <= t0 + KEY_AFTER and k in ('a', 's', 'd'))
                 if ks:
                     kt, kk = ks[0]
                     row.update(key_swing=kk.upper(), key_t=f'{kt:.3f}', key_n=len(ks))
@@ -536,8 +536,8 @@ class PitchTracker:
         if self.keys is not None and row.get('pitcher_side') == 'me' and hasattr(self.keys, 'key_events'):
             try:
                 t0 = a['t0']
-                ev = [(t, k, e) for t, k, e in list(self.keys.key_events)
-                      if t0 - PKEY_BEFORE <= t <= t0 + PKEY_AFTER and k in PITCH_KEYS]
+                ev = sorted((t, k, e) for t, k, e in list(self.keys.key_events)
+                            if t0 - PKEY_BEFORE <= t <= t0 + PKEY_AFTER and k in PITCH_KEYS)
                 downs = [(t, k) for t, k, e in ev if e == 'down' and t <= t0]
                 if downs:
                     td, kd = downs[-1]
@@ -603,6 +603,18 @@ class PitchTracker:
         self.f.close()
         self.tf.close()
         self.tff.close()
+
+
+def _key_stats(hotkeys):
+    """meta.json 的 key_stats：收到幾個鍵、勾子／輪詢（v2.0.67 多 mode）"""
+    if hotkeys is None:
+        return {}
+    if hasattr(hotkeys, 'summary'):
+        try:
+            return hotkeys.summary()
+        except Exception:
+            pass
+    return dict(getattr(hotkeys, 'stats', {}) or {})
 
 
 def _count_lines(p):
@@ -1002,6 +1014,8 @@ def run(args, source, hotkeys=None):
         ev_file.close()
         writer.close()
         elapsed = clk.time() - start
+        if hotkeys is not None and hasattr(hotkeys, 'flush'):
+            hotkeys.flush()         # v2.0.67：按鍵背景每 0.25 秒寫一次，數 keys.jsonl 行數前先寫完
         if video and ui_fix is None and abs(ui_scale - 1.0) > 0.01:
             ui_fix = ui_scale       # 影片放大／縮小過：重新整理時字卡要用模糊比對（reprocess 看 ui_fix）
         meta = {
@@ -1012,7 +1026,7 @@ def run(args, source, hotkeys=None):
             "capture_size": cal_size, "ui_fix": ui_fix,
             "game_admin": getattr(source, "game_admin", None), "self_admin": getattr(source, "self_admin", None),   # v2.0.54：收不收得到按鍵
             "keys_logged": _count_lines(os.path.join(out_dir, "keys.jsonl")),
-            "key_stats": dict(getattr(hotkeys, "stats", {}) or {}),     # v2.0.66：收到幾個鍵（game／not_fg／other）
+            "key_stats": _key_stats(hotkeys),     # v2.0.66：收到幾個鍵（game／not_fg／other）；v2.0.67：輪詢（poll／miss／restart／mode）
             "grab_ms_avg": round(tot_grab / tot_n * 1000, 1) if tot_n else None,
             "proc_ms_avg": round(tot_proc / tot_n * 1000, 1) if tot_n else None,
             "fps_target": args.fps, "fps_actual": round(loops / elapsed, 2) if elapsed > 0 else 0,
