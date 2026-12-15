@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """以前的場次補上投手左右投（v2.0.38，P4-7）＋打者卡（v2.0.40，P4-4）：讀場次資料夾裡存下來的 TAB 畫面，不用重看影片。
 
-    python tools/dev/add_throws.py 場次資料夾 [場次資料夾…] [--no-store]
+    python tools/dev/add_throws.py 場次資料夾 [場次資料夾…] [--no-store]     （可以用 *：data\\captures\\bbo_*）
 
 - 每張 TAB 畫面（tab\\tabNNNN.png／jpg，時間在 events.csv）讀 Pitcher 卡的「右投／左投」（tabcards.hand）；
   那時候的投手卡＝TAB 之後 60 秒內的第一球（沒有就之前 30 秒內最後一球）的 pitcher_id。
@@ -172,7 +172,10 @@ def main(argv=None):
     ap.add_argument('games', nargs='+')
     ap.add_argument('--no-store', action='store_true', help='不要寫進資料庫（SQLite／all_pitches.csv）')
     a = ap.parse_args(argv)
-    for g in a.games:
+    games = []
+    for g in a.games:      # v2.0.67：自己展開 *（Windows cmd 不展開），例如 data\captures\bbo_*
+        games += [d for d in sorted(glob.glob(g)) if os.path.isdir(d)] if any(c in g for c in '*?[') else [g]
+    for g in games:
         g = g.rstrip('\\/')
         print(g)
         _, rows = add_throws(g)
