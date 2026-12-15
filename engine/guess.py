@@ -364,6 +364,14 @@ def main():
         print('框的大小 × 打者卡（TAB 讀到的；寬×高的中位數，好球帶＝1）：')
         for line in lines:
             print('  ' + line)
+    try:     # 框的大小 × 潛能（v2.0.67）
+        lines = tabcards.pot_size_lines(rows, mine=lambda r: (mybox(r) or (None, ''))[1] == 'pre' and r.get('pitcher_side') in ('opp', ''))
+    except Exception:
+        lines = []
+    print('框的大小 × 打者卡的潛能（放框的寬）：' if lines else
+          '框的大小 × 潛能：資料還不夠（2.0.66 起按 TAB 讀潛能；以前的場次用 tools/dev/add_throws.py 補）')
+    for line in lines:
+        print('  ' + line)
     line = chase_line(res)
     if line:
         print('全部紀錄 ' + line)

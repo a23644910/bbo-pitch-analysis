@@ -644,6 +644,15 @@ def report(rows, family=None, model_line=''):
         lines.append('- 注意：這是模型估的，不是真的打出來的；要在比賽當下換上去、看實際打到幾 % 才算數')
     else:
         lines.append('- 資料還不夠')
+    try:     # 框的大小 × 打者卡的潛能（v2.0.67，P4-4）
+        import tabcards
+        pl = tabcards.pot_size_lines(rows, mine=lambda r: (guess.mybox(r) or (None, ''))[1] == 'pre'
+                                     and r.get('pitcher_side') in ('opp', ''))
+    except Exception:
+        pl = []
+    if pl:
+        lines.append('- 你的框（放框的寬）× 打者卡的潛能：')
+        lines += [('  - ' + x.strip()) for x in pl]
     lines.append('')
     lines.append('## 4. 你按鍵的時機')
     lines += ['- ' + x for x in key_lines(rows)]
@@ -670,6 +679,10 @@ def report(rows, family=None, model_line=''):
         if gl:          # TAB 投手卡的球種表（v2.0.52）：同一個球種、卡上的等級不同
             lines.append('- 同一個球種、卡上的等級不同（不同的卡混在一起比）：')
             lines += ['  - ' + x for x in gl]
+        pl = movement.pot_lines(rows)
+        if pl:          # 投手卡的潛能（v2.0.67）
+            lines.append('- 投手卡的潛能：同一個球種、同一個等級，有這個潛能的卡 vs 沒有的卡（不同的卡比，只供參考）：')
+            lines += ['  - ' + x for x in pl]
     except Exception as e:
         lines.append(f'- 出手判斷沒算成：{e}')
     return lines

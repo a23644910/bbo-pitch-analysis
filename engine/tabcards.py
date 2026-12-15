@@ -689,6 +689,125 @@ def size_lines(rows, mine=None, top=8):
     return out
 
 
+# 潛能 × 框的大小（v2.0.67，P4-4）。效果是知識庫查到的（PTT 潛力總整理、官方；還沒在懷舊服驗證）→ 拿你的框驗證：
+POT_WX_BOOST = ('最佳狀態',)                    # 天氣加成 +50%（10% → 15%）→ 天氣對到時框應該大更多
+POT_WX_GUARD = ('鐵人', '調整狀態', '熱情')      # 天氣相剋效果減少 70%／50%、天氣影響減少 70% → 被剋時框應該小得少
+POT_WX_FAN = {'晴天達人': '晴', '陰天達人': '陰', '雨天達人': '雨', '雪天達人': '雪'}   # 那種天氣能力 +5%
+POT_MIN_BALLS = 2       # 一張卡在一種天氣（對到／無關／被剋）至少幾球才算
+
+
+def _bat_pots(r):
+    """這一球打者卡的潛能名字（讀不到的 ? 不算）；沒讀到潛能 None"""
+    s = r.get('bat_pot')
+    if not s:
+        return None
+    names = {n for n in pot_names(s) if n and n != '?'}
+    return names or None
+
+
+def pot_size_lines(rows, mine=None, top=8, min_cards=2):
+    """你的框（出手前量到的寬，只算放框）× 打者卡的潛能（v2.0.67）：
+    ① 天氣的潛能（同一張卡比自己，跟 size_lines 一樣）：有「最佳狀態」的卡天氣對到時大多少 vs 沒有的卡；
+       有「鐵人／調整狀態／熱情」的卡被剋時小多少 vs 沒有的卡；「晴天達人」這種：那種天氣的局（卡的天氣無關時）比其他天氣的局。
+    ② 其他潛能：天氣無關的局，有這個潛能的卡 vs 力量、打擊等級一樣、沒有這個潛能的卡（不同的卡比，只供參考）。
+    同一張卡＝五項等級＋卡的天氣＋訓練種類＋潛能都一樣。mine(r)：這球是不是你打擊"""
+    import math
+    from collections import defaultdict as dd
+
+    def f(v):
+        try:
+            return float(v) if v not in ('', None) else None
+        except (TypeError, ValueError):
+            return None
+
+    def med(xs):
+        xs = sorted(xs)
+        return xs[len(xs) // 2] if xs else None
+
+    by = dd(lambda: dd(list))        # 卡 → 天氣對到／無關／被剋 → 寬
+    fan = dd(lambda: dd(list))       # 卡 → 這局的天氣（卡的天氣無關的局）→ 寬
+    info = {}
+    for r in rows:
+        if mine is not None and not mine(r):
+            continue
+        w = f(r.get('mybox_w'))
+        pots = _bat_pots(r)
+        if not w or r.get('mybox_color') != 'white' or not pots or not r.get('bat_power') or not r.get('bat_wx'):
+            continue
+        m = wx_match(r.get('bat_wx'), r.get('weather'))
+        if not m:
+            continue
+        key = ('/'.join(r.get(k) or '?' for k in BAT_FIELDS[:5]) + '・' + r['bat_wx'] + '・' + (r.get('bat_train') or '')
+               + '・' + '、'.join(sorted(pots)))
+        by[key][m].append(w)
+        if m == 'neutral':
+            fan[key][r.get('weather')].append(w)
+        info[key] = (pots, (r.get('bat_power') or '', r.get('bat_hit') or ''))
+
+    def ratios(m):
+        """每張卡：天氣 m 比無關（寬的中位數相除）、權重（兩邊球數少的那邊）"""
+        out = {}
+        for k, v in by.items():
+            if len(v.get(m, [])) >= 1 and len(v.get('neutral', [])) >= POT_MIN_BALLS:
+                out[k] = (math.log(med(v[m]) / med(v['neutral'])), min(len(v[m]), len(v['neutral'])), len(v[m]))
+        return out
+
+    def avg(items):
+        if not items:
+            return None
+        ws = sum(x[1] for x in items)
+        return 100 * (math.exp(sum(x[0] * x[1] for x in items) / ws) - 1), len(items), sum(x[2] for x in items)
+
+    def part(label, a):
+        return f"{label} {a[0]:+.0f}%（{a[1]} 張卡、{a[2]} 球）" if a else f"{label} 還沒有"
+
+    out = []
+    for m, names, what in (('same', POT_WX_BOOST, '天氣對到比無關'), ('against', POT_WX_GUARD, '被剋比無關')):
+        rt = ratios(m)
+        yes = avg([v for k, v in rt.items() if info[k][0] & set(names)])
+        no = avg([v for k, v in rt.items() if not info[k][0] & set(names)])
+        if yes:
+            out.append(f"{'／'.join(names)}：{what} 寬 " + part('有的卡', yes) + '；' + part('沒有的卡', no))
+    for pot, wx in POT_WX_FAN.items():
+        acc = []
+        for k, v in fan.items():
+            if pot in info[k][0] and len(v.get(wx, [])) >= 1:
+                other = [x for w2, xs in v.items() if w2 != wx for x in xs]
+                if len(other) >= POT_MIN_BALLS:
+                    acc.append((math.log(med(v[wx]) / med(other)), min(len(v[wx]), len(other)), len(v[wx])))
+        a = avg(acc)
+        if a:
+            out.append(f"{pot}：{wx}天的局比其他天氣的局 寬 {a[0]:+.0f}%（{a[1]} 張卡、{a[2]} 球；卡的天氣無關的局）")
+    # ② 其他潛能：天氣無關的局，跟力量、打擊等級一樣、沒有這個潛能的卡比
+    base = {k: (med(v['neutral']), len(v['neutral'])) for k, v in by.items() if len(v.get('neutral', [])) >= POT_MIN_BALLS}
+    skip = set(POT_WX_BOOST) | set(POT_WX_GUARD) | set(POT_WX_FAN)
+    allp = Counter(p for k in base for p in info[k][0] if p not in skip)
+    res = []
+    for p, nc in allp.items():
+        if nc < min_cards:
+            continue
+        acc, ncards, nballs, others = [], 0, 0, set()
+        for k, (w, n) in base.items():
+            if p not in info[k][0]:
+                continue
+            peers = [(w2, n2) for k2, (w2, n2) in base.items() if p not in info[k2][0] and info[k2][1] == info[k][1]]
+            if not peers:
+                continue
+            others |= {k2 for k2, _ in base.items() if p not in info[k2][0] and info[k2][1] == info[k][1]}
+            pw = med([x[0] for x in peers])
+            acc.append((math.log(w / pw), min(n, sum(x[1] for x in peers)), n))
+            ncards += 1
+            nballs += n
+        if ncards >= min_cards:
+            ws = sum(x[1] for x in acc)
+            res.append((ncards, p, 100 * (math.exp(sum(x[0] * x[1] for x in acc) / ws) - 1), nballs, len(others)))
+    if res:
+        out.append('其他潛能（天氣無關的局；跟力量、打擊等級一樣、沒有這個潛能的卡比，不同的卡比只供參考）：')
+        for ncards, p, pct, nballs, no in sorted(res, key=lambda x: (-x[0], -x[3]))[:top]:
+            out.append(f"  {p}：寬 {pct:+.0f}%（有的 {ncards} 張卡 {nballs} 球 vs 沒有的 {no} 張卡）")
+    return out
+
+
 # ---------------------------------------------------------------
 # 投手卡的球種表（v2.0.52，P4-8）：體力／控球下面三行、每行左右兩格，最多 6 個球種。
 # 每一格＝球種名字（靠左）＋等級（置中在固定位置）；名字和等級同一個顏色：下 白、中 青、上 金、最上 紅、超上 黃、極上 紫。

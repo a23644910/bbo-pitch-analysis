@@ -151,6 +151,7 @@ class GameSource:
         self.hwnd = None
         self.title = None
         self.rect = None
+        self.game_pid = None       # 遊戲是哪個程式（v2.0.67：同一個程式的視窗在前面也算遊戲在前面）
         self.game_admin = None     # 遊戲是不是用系統管理員權限在跑（v2.0.54）
         self.self_admin = None     # 收集器自己是不是
         self._last_lookup = 0.0
@@ -181,7 +182,8 @@ class GameSource:
             extra = f"（Windows 顯示縮放 {self.dpi_scale:g} 倍）" if self.dpi_scale and abs(self.dpi_scale - 1) > 0.01 else ""
             print(f"[視窗] 找到「{self.title}」：遊戲畫面 {self.rect[2]}x{self.rect[3]}，位置 ({self.rect[0]},{self.rect[1]}){extra}")
             self._warned = False
-            self.game_admin = is_elevated(window_pid(self.hwnd))
+            self.game_pid = window_pid(self.hwnd)
+            self.game_admin = is_elevated(self.game_pid)
             self.self_admin = is_elevated()
             line = admin_line(self.game_admin, self.self_admin)
             if line:
@@ -251,9 +253,13 @@ class GameSource:
         return img[:, :, :3]
 
     def is_foreground(self):
+        """遊戲在不在前面。v2.0.67：前面的是遊戲同一個程式的另一個視窗也算（以前只認找到的那個視窗）"""
         if not IS_WIN or self.hwnd is None:
             return True
-        return user32.GetForegroundWindow() == self.hwnd
+        fg = user32.GetForegroundWindow()
+        if fg == self.hwnd:
+            return True
+        return bool(fg and self.game_pid and window_pid(fg) == self.game_pid)
 
     def close(self):
         try:
@@ -478,14 +484,28 @@ class MarkDetector:
 # 熱鍵
 # ---------------------------------------------------------------
 GAME_KEYS = set('wasdzxc')    # 遊戲用的鍵：打擊 A／S／D 三種揮棒、投球 W／A／S／D／X／C 選球種（使用者 12/11 截圖：下面一排是 X、C；Z 也記著）＋方向鍵
+# v2.0.67：輪詢（GetAsyncKeyState）看的鍵——不經過鍵盤勾子，勾子被 Windows 拿掉也看得到
+POLL_VK = {'w': 0x57, 'a': 0x41, 's': 0x53, 'd': 0x44, 'z': 0x5A, 'x': 0x58, 'c': 0x43,
+           'up': 0x26, 'down': 0x28, 'left': 0x25, 'right': 0x27}
+POLL_HZ = 50              # 每秒查幾次（每次 11 個鍵，約 0.1 ms）
+HOOK_GRACE = 0.5          # 輪詢看到按下後，等勾子收到同一個鍵最多幾秒（勾子慢一點也算收到）
+HOOK_MISS_RESTART = 3     # 輪詢看到、勾子沒收到，連續幾次就重裝勾子
+HOOK_MAX_RESTART = 3      # 重裝幾次還是收不到 → 這次改用輪詢記
+KEY_FLUSH_SEC = 0.25      # keys.jsonl 隔幾秒寫一次（v2.0.67：勾子裡面不寫檔）
 
 
 class Hotkeys:
-    def __init__(self, tab_delay=0.35, tab_gap=3.0):
-        import collections
+    """收你在遊戲裡按的鍵（pynput 鍵盤勾子）＋ F8 手動截圖、F10 停止。
+    v2.0.67：12/14 晚上桌機 3 場 keys.jsonl 0 行（早上那場從頭記到尾）。Windows 的鍵盤勾子回應太慢會被系統**不通知、直接拿掉**，
+    之後整場都收不到；收集器是「低於標準優先順序」、晚上又開直播（CPU 忙），以前勾子裡面每個鍵還要開檔寫一行 → 很可能是這個。
+    現在：勾子裡面只記在記憶體（背景每 0.25 秒寫 keys.jsonl）、收鍵的執行緒提高優先順序；另外每秒 50 次用 GetAsyncKeyState 直接看
+    遊戲鍵有沒有按下（不經過勾子）：看到按下、勾子 0.5 秒內沒收到，連續 3 次 → 重裝勾子；重裝 3 次還是收不到 → 這次改用輪詢記
+    （時間差最多 0.02 秒，keys.jsonl 標 "src": "poll"）。勾子漏掉的那幾下也用輪詢補上，不會少。"""
+
+    def __init__(self, tab_delay=0.35, tab_gap=3.0, listen=True):
         self.game_keys = collections.deque(maxlen=400)   # (時間, 鍵)：遊戲在前面時按下的遊戲鍵（記你什麼時候按、按哪一種揮；只記這幾個鍵）
         self.key_events = collections.deque(maxlen=800)  # (時間, 鍵, 'down'／'up')：按下、放開都記（投球按住多久＝集氣）
-        self._down = set()
+        self._down = set()                                # 勾子記成按著的鍵
         self.log_path = None                              # 收集器設：captures\<場次>\keys.jsonl（每個按下／放開一行，只有這幾個鍵）
         self.tab_at = None
         self.manual = False
@@ -496,18 +516,52 @@ class Hotkeys:
         self._last_tab = 0.0
         self.listener = None
         self.source = None
-        # v2.0.66：12/14 晚上桌機 3 場（系統管理員權限都對）一個遊戲鍵都沒記到、早上那場有 → 記下收到幾個鍵，下次看得出是哪一關擋掉的：
-        # game＝記到的遊戲鍵、not_fg＝遊戲鍵但那時候前面的視窗不是遊戲、other＝其他鍵（中文輸入法開著時字母鍵可能不是 a～z）
+        self._kb = None
+        # v2.0.66：記下收到幾個鍵（game＝勾子記到的遊戲鍵、not_fg＝遊戲鍵但那時候前面的視窗不是遊戲、other＝其他鍵）
+        # v2.0.67：poll＝輪詢看到幾次按下、miss＝其中勾子沒收到的、restart＝重裝勾子幾次、poll_mode＝改用輪詢記、late＝勾子比輪詢晚到（已補過）
         self.stats = collections.Counter()
+        self.mode = 'hook'          # 'hook'＝勾子記；'poll'＝勾子一直收不到，改用輪詢記
+        self.restarts = 0
+        self._hook_last = {}        # 鍵 → 勾子最後一次收到按下的時間
+        self._pdown = set()         # 輪詢看到按著的鍵
+        self._prec = set()          # 這一次按下是輪詢記的（放開也由輪詢記）
+        self._pending = []          # [(時間, 鍵)]：輪詢看到按下、還在等勾子
+        self._pend_up = {}          # 等勾子的鍵已經放開：鍵 → 放開的時間
+        self._miss_run = 0
+        self._out = []              # [(檔案, 一行)]：還沒寫進 keys.jsonl 的
+        self._lock = threading.Lock()
+        self._poll_stop = False
+        self._poll_thread = None
+        if not listen:
+            return
         try:
             from pynput import keyboard
             self._kb = keyboard
-            self.listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
-            self.listener.daemon = True
-            self.listener.start()
+            self._start_listener()
             print("[熱鍵] F8 手動截圖、F10 停止（遊戲在前面時可能收不到，關掉遊戲程式也會自己收尾）")
         except Exception as e:
             print(f"[熱鍵] 無法啟用（{e}），只能用 Ctrl+C 停止")
+        if IS_WIN:
+            self._poll_thread = threading.Thread(target=self._poll_loop, name='bbo-keypoll', daemon=True)
+            self._poll_thread.start()
+
+    def _start_listener(self):
+        self.listener = self._kb.Listener(on_press=self._on_press, on_release=self._on_release)
+        self.listener.daemon = True
+        self.listener.start()
+        boost_thread(self.listener)
+
+    def _restart_listener(self):
+        old = self.listener
+        try:
+            if old is not None:
+                old.stop()
+        except Exception:
+            pass
+        try:
+            self._start_listener()
+        except Exception:
+            self.stats['restart_error'] += 1
 
     def _is_alt(self, key):
         kb = self._kb
@@ -525,17 +579,24 @@ class Hotkeys:
             return chr(vk).lower()
         return {kb.Key.up: 'up', kb.Key.down: 'down', kb.Key.left: 'left', kb.Key.right: 'right'}.get(key)
 
+    def _fg(self):
+        return self.source is None or self.source.is_foreground()
+
     def _on_press(self, key):
+        """勾子收到按下（在勾子裡面：要很快，不寫檔）"""
         kb = self._kb
         now = time.time()
         try:
             name = self._name(key)
-            if name and (self.source is None or self.source.is_foreground()):
+            if name and self._fg():
                 self.stats['game'] += 1
-                if name not in self._down:            # 按住不放時 Windows 會一直重送按下：只記第一次
+                self._hook_last[name] = now
+                if self.mode == 'poll' or name in self._prec:
+                    if name in self._prec:
+                        self.stats['late'] += 1       # 輪詢已經記了這一下
+                elif name not in self._down:          # 按住不放時 Windows 會一直重送按下：只記第一次
                     self._down.add(name)
-                    self.game_keys.append((now, name))
-                    self._event(now, name, 'down')
+                    self._record(now, name, 'down')
             elif name:
                 self.stats['not_fg'] += 1
             else:
@@ -557,32 +618,161 @@ class Hotkeys:
         elif key == kb.Key.f10:
             self.stop = True
 
-    def _event(self, t, name, kind):
-        self.key_events.append((t, name, kind))
-        if self.log_path:
-            try:
-                with open(self.log_path, 'a', encoding='utf-8') as f:
-                    f.write(f'{{"t": {t:.3f}, "key": "{name}", "e": "{kind}"}}\n')
-            except OSError:
-                pass
-
     def _on_release(self, key):
         try:
             name = self._name(key)
             if name and name in self._down:
                 self._down.discard(name)
-                self._event(time.time(), name, 'up')
+                self._record(time.time(), name, 'up')
         except Exception:
             pass
         if self._is_alt(key):
             self.alt_down = False
 
+    def _record(self, t, name, kind, src=None):
+        if kind == 'down':
+            self.game_keys.append((t, name))
+        self.key_events.append((t, name, kind))
+        if self.log_path:
+            line = f'{{"t": {t:.3f}, "key": "{name}", "e": "{kind}"' + (f', "src": "{src}"' if src else '') + '}\n'
+            with self._lock:
+                self._out.append((self.log_path, line))
+
+    _event = _record     # 舊名字（測試用）
+
+    def flush(self):
+        """把還沒寫的按鍵寫進 keys.jsonl（背景每 0.25 秒；收尾、數行數前也叫一次）"""
+        with self._lock:
+            out, self._out = self._out, []
+        if not out:
+            return
+        by = {}
+        for p, line in out:
+            by.setdefault(p, []).append(line)
+        for p, lines in by.items():
+            try:
+                with open(p, 'a', encoding='utf-8') as f:
+                    f.writelines(lines)
+            except OSError:
+                pass
+
+    # ---- 輪詢（v2.0.67）
+    def poll_once(self, now, state):
+        """看一次遊戲鍵現在有沒有按著（state(vk) → GetAsyncKeyState 的值）；勾子沒收到的補上、勾子一直收不到就重裝"""
+        fg = None
+        for name, vk in POLL_VK.items():
+            down = bool((state(vk) or 0) & 0x8000)
+            if down and name not in self._pdown:
+                self._pdown.add(name)
+                if fg is None:
+                    fg = self._fg()
+                if fg:
+                    self.stats['poll'] += 1
+                    if self.mode == 'poll':
+                        self._prec.add(name)
+                        self._record(now, name, 'down', 'poll')
+                    else:
+                        self._pending.append((now, name))
+            elif not down and name in self._pdown:
+                self._pdown.discard(name)
+                if name in self._prec:
+                    self._prec.discard(name)
+                    self._record(now, name, 'up', 'poll')
+                elif any(k == name for _, k in self._pending):
+                    self._pend_up[name] = now
+        self._check_pending(now)
+
+    def _check_pending(self, now):
+        keep = []
+        for t, name in self._pending:
+            h = self._hook_last.get(name)
+            if h is not None and abs(h - t) <= HOOK_GRACE:
+                self._miss_run = 0                    # 勾子有收到
+                self._pend_up.pop(name, None)
+                continue
+            if now - t < HOOK_GRACE:
+                keep.append((t, name))
+                continue
+            self.stats['miss'] += 1                   # 勾子沒收到 → 輪詢補記
+            self._miss_run += 1
+            if name not in self._down:
+                self._record(t, name, 'down', 'poll')
+                up = self._pend_up.pop(name, None)
+                if up is not None:
+                    self._record(up, name, 'up', 'poll')
+                elif name in self._pdown:
+                    self._prec.add(name)
+        self._pending = keep
+        if self._miss_run >= HOOK_MISS_RESTART and self.mode == 'hook':
+            self._miss_run = 0
+            if self.restarts < HOOK_MAX_RESTART and self._kb is not None:
+                self.restarts += 1
+                self.stats['restart'] += 1
+                print(f"[熱鍵] 鍵盤勾子收不到你按的鍵（可能被 Windows 拿掉了）→ 重裝（第 {self.restarts} 次）")
+                self._restart_listener()
+            else:
+                self.mode = 'poll'
+                self.stats['poll_mode'] = 1
+                print("[熱鍵] 鍵盤勾子一直收不到 → 這次改用輪詢記你按的鍵（每秒 50 次）")
+
+    def _poll_loop(self):
+        gaks = user32.GetAsyncKeyState
+        last_flush = time.time()
+        while not self._poll_stop:
+            time.sleep(1.0 / POLL_HZ)
+            now = time.time()
+            try:
+                self.poll_once(now, gaks)
+            except Exception:
+                self.stats['poll_error'] += 1
+            if now - last_flush >= KEY_FLUSH_SEC:
+                last_flush = now
+                self.flush()
+
+    def summary(self):
+        """寫進 meta.json 的 key_stats"""
+        d = dict(self.stats)
+        d['mode'] = self.mode
+        return d
+
     def close(self):
+        self._poll_stop = True
         if self.listener is not None:
             try:
                 self.listener.stop()
             except Exception:
                 pass
+        self.flush()
+
+
+def boost_thread(thread, priority=2):
+    """把執行緒（收鍵的勾子）調成「最高」優先順序（THREAD_PRIORITY_HIGHEST＝2）：收集器整個是低於標準優先順序，
+    遊戲、直播忙的時候勾子回應太慢會被 Windows 拿掉（v2.0.67）"""
+    if not IS_WIN or thread is None:
+        return False
+    try:
+        tid = None
+        for _ in range(50):
+            tid = getattr(thread, 'native_id', None)
+            if tid:
+                break
+            time.sleep(0.01)
+        if not tid:
+            return False
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.OpenThread.restype = wintypes.HANDLE
+        k32.OpenThread.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.SetThreadPriority.argtypes = (wintypes.HANDLE, ctypes.c_int)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        h = k32.OpenThread(0x0020, False, int(tid))           # THREAD_SET_INFORMATION
+        if not h:
+            return False
+        try:
+            return bool(k32.SetThreadPriority(h, priority))
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------

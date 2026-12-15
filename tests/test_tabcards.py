@@ -470,6 +470,41 @@ for i in range(10):
 gl = movement.grade_lines(gr_rows)
 check('同一個球種、卡上的等級不同：球速、轉彎', gl == ['四縫線：上 150.0 km/h、轉 0.6 格（10 球、1 張卡）｜最上 160.0 km/h、轉 0.3 格（10 球、1 張卡）'], str(gl))
 
+# 潛能 × 框的大小（v2.0.67）：天氣的潛能同一張卡比自己；其他潛能跟力量、打擊等級一樣的卡比
+def _pb(grades, wx, pot, inning_wx, w, color='white'):
+    g = grades.split('/')
+    return {'bat_power': g[0], 'bat_hit': g[1], 'bat_speed': g[2], 'bat_arm': g[3], 'bat_def': g[4], 'bat_wx': wx,
+            'bat_pot': pot, 'weather': inning_wx, 'mybox_w': str(w), 'mybox_color': color}
+
+
+GA, GB = '極上/超上/極上/極上/超上', '最上/最上/上/上/上'
+prow = []
+prow += [_pb(GA, '雨', '最佳狀態:綠|安打大師:紫', x, w) for x, w in (('雨', 1.10), ('雨', 1.12), ('晴', 0.96), ('陰', 0.98))]
+prow += [_pb(GB, '晴', '鐵人:綠|快速傳球:紫', x, w) for x, w in
+         (('晴', 1.03), ('晴', 1.05), ('雨', 0.96), ('雪', 0.98), ('雨', 0.97), ('陰', 0.95), ('陰', 0.95))]
+prow += [_pb(GB, '陰', '快速傳球:綠|飛身撲球大師:紫|雨天達人:綠', x, w) for x, w in
+         (('陰', 1.0), ('雨', 0.97), ('雪', 0.99), ('雪', 1.01), ('晴', 0.88), ('晴', 0.88))]
+prow += [_pb(GA, '雪', '安打大師:綠|跳接守備:紫', x, w) for x, w in (('晴', 1.05), ('陰', 1.07))]
+prow += [_pb(GA, '晴', '快速傳球:綠', x, w) for x, w in (('雨', 0.95), ('雪', 0.97))]
+prow += [_pb(GA, '雨', '最佳狀態:綠|安打大師:紫', '雨', 0.70, 'yellow'), dict(_pb(GA, '雨', '', '雨', 1.5))]   # 縮框、沒讀到潛能：不算
+psl = T.pot_size_lines(prow)
+check('框的大小 × 潛能：最佳狀態對到大更多、鐵人被剋小得少、雨天達人、其他潛能跟同等級的卡比',
+      psl == ['最佳狀態：天氣對到比無關 寬 有的卡 +14%（1 張卡、2 球）；沒有的卡 +6%（2 張卡、3 球）',
+              '鐵人／調整狀態／熱情：被剋比無關 寬 有的卡 -2%（1 張卡、2 球）；沒有的卡 -11%（1 張卡、2 球）',
+              '雨天達人：雨天的局比其他天氣的局 寬 -4%（1 張卡、1 球；卡的天氣無關的局）',
+              '其他潛能（天氣無關的局；跟力量、打擊等級一樣、沒有這個潛能的卡比，不同的卡比只供參考）：',
+              '  安打大師：寬 +6%（有的 2 張卡 4 球 vs 沒有的 1 張卡）'], '\n'.join(psl))
+check('框的大小 × 潛能：沒有潛能的資料就不寫', T.pot_size_lines(srows) == [])
+pp = []
+for i in range(10):
+    pp.append({'result': 'STRIKE', 'pitch': '四縫線', 'speed': '162', 'pit_menu': '四縫線:最上', 'card': 'P1', 'pit_pot': '火球男:綠',
+               'mv_bu': '0.2', 'mv_bv': '0'})
+    pp.append({'result': 'BALL', 'pitch': '四縫線', 'speed': '158', 'pit_menu': '四縫線:最上', 'card': 'P2', 'pit_pot': '傳說:綠|?:紫',
+               'mv_bu': '0.2', 'mv_bv': '0'})
+pl = movement.pot_lines(pp)
+check('投手卡的潛能：同一個球種同等級，有／沒有這個潛能的卡比球速、轉彎',
+      pl == ['火球男（1 張卡、10 球、1 組）：球速 +4.0 km/h、轉彎 1.00 倍', '傳說（1 張卡、10 球、1 組）：球速 -4.0 km/h、轉彎 1.00 倍'], str(pl))
+
 # 12/13 桌機收集、看圖標的球種名字（tests/baseline/tab/names，v2.0.60）：比賽當下的小圖用內建樣板都要認對、直播 jpg 九成以上，都不能認錯
 ND = os.path.join(D, 'names')
 zb = np.load(os.path.join(ROOT, 'engine', T.NAMES_FILE))

@@ -124,7 +124,10 @@ def check(g, log=print):
             log(f"  系統管理員權限：遊戲 {yn[meta.get('game_admin')]}、收集器 {yn[meta.get('self_admin')]}；"
                 f"keys.jsonl {meta.get('keys_logged', 0)} 行"
                 + (f"；收到的鍵：遊戲鍵 {ks.get('game', 0)}、遊戲鍵但遊戲不在前面 {ks.get('not_fg', 0)}、其他鍵 {ks.get('other', 0)}"
-                   if isinstance(ks, dict) else ''))
+                   if isinstance(ks, dict) else '')
+                + (f"；輪詢看到按下 {ks.get('poll', 0)}、勾子沒收到 {ks.get('miss', 0)}、重裝勾子 {ks.get('restart', 0)} 次"
+                   + ("、改用輪詢記" if ks.get('mode') == 'poll' else '')
+                   if isinstance(ks, dict) and 'poll' in ks else ''))
     except (OSError, ValueError):
         pass
     return {'rows': len(rows), 'cards': len(cards)}
