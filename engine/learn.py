@@ -650,6 +650,14 @@ def report(rows, family=None, model_line=''):
                                      and r.get('pitcher_side') in ('opp', ''))
     except Exception:
         pl = []
+    try:     # 框的大小 × 打者卡的力量、打擊等級（v2.0.68）
+        gl = tabcards.grade_size_lines(rows, mine=lambda r: (guess.mybox(r) or (None, ''))[1] == 'pre'
+                                       and r.get('pitcher_side') in ('opp', ''))
+    except Exception:
+        gl = []
+    if gl:
+        lines.append('- 你的框 × 打者卡的力量、打擊等級：')
+        lines += [('  - ' + x.strip()) for x in gl]
     if pl:
         lines.append('- 你的框（放框的寬）× 打者卡的潛能：')
         lines += [('  - ' + x.strip()) for x in pl]

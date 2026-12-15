@@ -808,6 +808,86 @@ def pot_size_lines(rows, mine=None, top=8, min_cards=2):
     return out
 
 
+GRADE_SEQ = ('下', '中', '上', '最上', '超上', '極上')
+
+
+def grade_size_lines(rows, mine=None, min_balls=2):
+    """你的框（出手前量到的寬×高）× 打者卡的力量、打擊等級（v2.0.68，P4-4）：只算天氣無關的局（天氣對到／被剋會差 ±5%），
+    每張卡先取中位數，再照「力量 × 打擊」分格（每格＝那幾張卡的中位數）；放框、縮框分開。
+    第一行：力量一樣、打擊高一級 vs 打擊一樣、力量高一級，寬差多少（相鄰兩格比、用兩邊卡數少的當權重）。
+    12/15 桌機：列出的 8 張卡打擊 超上 0.98～1.01、打擊 最上（力量 超上）0.86～0.88 → 看是打擊還是力量在決定框的大小"""
+    import math
+    from collections import defaultdict as dd
+
+    def f(v):
+        try:
+            return float(v) if v not in ('', None) else None
+        except (TypeError, ValueError):
+            return None
+
+    def med(xs):
+        xs = sorted(x for x in xs if x is not None)
+        return xs[len(xs) // 2] if xs else None
+
+    def rank(g):
+        return GRADE_SEQ.index(g) if g in GRADE_SEQ else -1
+
+    cards = dd(lambda: {'white': [], 'yellow': []})
+    info = {}
+    for r in rows:
+        if mine is not None and not mine(r):
+            continue
+        col, w = r.get('mybox_color'), f(r.get('mybox_w'))
+        if col not in ('white', 'yellow') or not w or not r.get('bat_power') or not r.get('bat_hit'):
+            continue
+        if wx_match(r.get('bat_wx'), r.get('weather')) != 'neutral':
+            continue
+        pots = _bat_pots(r) or set()
+        key = ('/'.join(r.get(k) or '?' for k in BAT_FIELDS[:5]) + '・' + r['bat_wx'] + '・' + (r.get('bat_train') or '')
+               + '・' + '、'.join(sorted(pots)))
+        cards[key][col].append((w, f(r.get('mybox_h'))))
+        info[key] = (r['bat_power'], r['bat_hit'])
+    out = []
+    for col, label in (('white', '放框'), ('yellow', '縮框')):
+        cell = dd(list)            # (力量, 打擊) → [(寬, 高, 球數)]
+        for k, v in cards.items():
+            xs = v[col]
+            if len(xs) >= min_balls:
+                cell[info[k]].append((med([x[0] for x in xs]), med([x[1] for x in xs]), len(xs)))
+        if not cell:
+            continue
+        cw = {k: med([x[0] for x in v]) for k, v in cell.items()}
+
+        def step(axis):
+            acc = []
+            for (p, h), w in cw.items():
+                for (p2, h2), w2 in cw.items():
+                    same, a, b = (p == p2, rank(h), rank(h2)) if axis == 'hit' else (h == h2, rank(p), rank(p2))
+                    if same and a >= 0 and b == a + 1:
+                        acc.append((math.log(w2 / w), min(len(cell[(p, h)]), len(cell[(p2, h2)]))))
+            if not acc:
+                return None
+            ws = sum(x[1] for x in acc)
+            return 100 * (math.exp(sum(x[0] * x[1] for x in acc) / ws) - 1), len(acc)
+
+        sh, sp = step('hit'), step('power')
+        head = f'{label}（天氣無關的局；每格＝那幾張卡的中位數，括號＝幾張卡、幾球）'
+        tail = []
+        if sh:
+            tail.append(f"力量一樣、打擊高一級 寬 {sh[0]:+.0f}%（{sh[1]} 組）")
+        if sp:
+            tail.append(f"打擊一樣、力量高一級 寬 {sp[0]:+.0f}%（{sp[1]} 組）")
+        out.append(head + ('：' + '；'.join(tail) if tail else '：'))
+        for p in sorted({p for p, _ in cell}, key=rank):
+            parts = []
+            for h in sorted({h for pp, h in cell if pp == p}, key=rank):
+                v = cell[(p, h)]
+                hh = med([x[1] for x in v])
+                parts.append(f"打擊 {h} {cw[(p, h)]:.2f}" + (f"×{hh:.2f}" if hh else '') + f"（{len(v)} 張、{sum(x[2] for x in v)} 球）")
+            out.append(f"  力量 {p}：" + '｜'.join(parts))
+    return out
+
+
 # ---------------------------------------------------------------
 # 投手卡的球種表（v2.0.52，P4-8）：體力／控球下面三行、每行左右兩格，最多 6 個球種。
 # 每一格＝球種名字（靠左）＋等級（置中在固定位置）；名字和等級同一個顏色：下 白、中 青、上 金、最上 紅、超上 黃、極上 紫。

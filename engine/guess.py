@@ -364,6 +364,14 @@ def main():
         print('框的大小 × 打者卡（TAB 讀到的；寬×高的中位數，好球帶＝1）：')
         for line in lines:
             print('  ' + line)
+    try:     # 框的大小 × 打者卡的力量、打擊等級（v2.0.68）
+        lines = tabcards.grade_size_lines(rows, mine=lambda r: (mybox(r) or (None, ''))[1] == 'pre' and r.get('pitcher_side') in ('opp', ''))
+    except Exception:
+        lines = []
+    if lines:
+        print('框的大小 × 打者卡的力量、打擊等級（寬×高，好球帶＝1）：')
+        for line in lines:
+            print('  ' + line)
     try:     # 框的大小 × 潛能（v2.0.67）
         lines = tabcards.pot_size_lines(rows, mine=lambda r: (mybox(r) or (None, ''))[1] == 'pre' and r.get('pitcher_side') in ('opp', ''))
     except Exception:
