@@ -573,6 +573,73 @@ def weather_line(rows, min_n=10):
     return ('投手卡的天氣 vs 這局：轉彎是平常的 ' + '｜'.join(parts)) if parts else ''
 
 
+def pot_weather_lines(rows, min_base=5, min_cond=3):
+    """投手卡的天氣潛能（v2.0.69；使用者 12/15：最佳狀態只有投手有）：同一張卡同一個球種比自己——
+    天氣對到／被剋的局比無關的局，球速差多少、轉彎是幾倍（平常轉半格以上的才比轉彎）；
+    ① 最佳狀態（天氣加成 +50%）：天氣對到時，有的卡 vs 沒有的卡；② 調整狀態／鐵人／熱情（相剋效果減少）：被剋時，有的卡 vs 沒有的卡；
+    ③ 晴天達人／陰天達人…：那種天氣的局（卡的天氣無關時）比其他天氣的局。
+    潛能讀不到（pit_pot 空的或有 ?）的球不算（分不出有沒有）。每組：比的那邊 ≥ min_cond 球、無關 ≥ min_base 球，用兩邊少的當權重"""
+    import tabcards
+    g = defaultdict(lambda: defaultdict(list))      # (卡, 球種) → same／neutral／against → [(球速, 轉彎格)]
+    fan = defaultdict(lambda: defaultdict(list))    # (卡, 球種) → 這局的天氣（卡的天氣無關的局）→ [...]
+    pots = {}
+    for r in rows:
+        s_pot = r.get('pit_pot') or ''
+        if r.get('result') not in ('STRIKE', 'BALL') or not r.get('pitch') or not _card(r) or not s_pot or '?' in s_pot:
+            continue
+        m = tabcards.wx_match(r.get('pit_wx'), r.get('weather'))
+        if not m:
+            continue
+        b = _brk(r)
+        x = (_fl(r.get('speed')), math.hypot(*b) * 3 if b is not None else None)
+        k = (_card(r), r['pitch'])
+        g[k][m].append(x)
+        pots[k] = {n for n in tabcards.pot_names(s_pot) if n}
+        if m == 'neutral':
+            fan[k][r.get('weather')].append(x)
+
+    def eff(cond, base):
+        """(球速差, 轉彎 log 倍數 or None, 權重)；不夠球回 None"""
+        if len(cond) < min_cond or len(base) < min_base:
+            return None
+        w = min(len(cond), len(base))
+        sc, sb = [x[0] for x in cond if x[0]], [x[0] for x in base if x[0]]
+        ds = st.median(sc) - st.median(sb) if len(sc) >= min_cond and len(sb) >= min_base else None
+        bc, bb = [x[1] for x in cond if x[1] is not None], [x[1] for x in base if x[1] is not None]
+        lr = (math.log(max(st.median(bc), 0.05) / st.median(bb))
+              if len(bc) >= min_cond and len(bb) >= min_base and st.median(bb) >= 0.5 else None)
+        return (ds, lr, w, len(cond)) if (ds is not None or lr is not None) else None
+
+    def avg(es):
+        es = [e for e in es if e]
+        if not es:
+            return None
+        sp = [(e[0], e[2]) for e in es if e[0] is not None]
+        br = [(e[1], e[2]) for e in es if e[1] is not None]
+        t = []
+        if sp:
+            t.append(f"球速 {sum(d * w for d, w in sp) / sum(w for _, w in sp):+.1f} km/h")
+        if br:
+            t.append(f"轉彎 {math.exp(sum(d * w for d, w in br) / sum(w for _, w in br)):.2f} 倍")
+        return '、'.join(t) + f"（{len(es)} 組、{sum(e[3] for e in es)} 球）"
+
+    out = []
+    for m, names, what in (('same', tabcards.POT_WX_BOOST, '天氣對到比無關'), ('against', tabcards.POT_WX_GUARD, '被剋比無關')):
+        yes = avg([eff(v.get(m, []), v.get('neutral', [])) for k, v in g.items() if pots[k] & set(names)])
+        no = avg([eff(v.get(m, []), v.get('neutral', [])) for k, v in g.items() if not pots[k] & set(names)])
+        if yes:
+            out.append(f"{'／'.join(names)}：{what} 有的卡 {yes}；沒有的卡 {no or '還沒有'}")
+    for pot, wx in tabcards.POT_WX_FAN.items():
+        es = []
+        for k, v in fan.items():
+            if pot in pots[k]:
+                es.append(eff(v.get(wx, []), [x for w2, xs in v.items() if w2 != wx for x in xs]))
+        a = avg(es)
+        if a:
+            out.append(f"{pot}：{wx}天的局比其他天氣的局（卡的天氣無關的局）{a}")
+    return out
+
+
 GRADE_ORDER = ('下', '中', '上', '最上', '超上', '極上')
 
 
@@ -824,6 +891,11 @@ def main(argv=None):
     print('\n同一個球種、卡上的等級不同（TAB 投手卡的球種表）：' if gl else
           '\n球種的等級還不夠多（2.0.52 起按 TAB 讀投手卡的球種表；以前的場次用 tools/dev/add_throws.py 補）')
     for x in gl:
+        print('  ' + x)
+    wl = pot_weather_lines(rows)
+    print('\n投手卡的天氣潛能（同一張卡同一個球種比自己）：' if wl else
+          '\n投手卡的天氣潛能還不夠多（最佳狀態、調整狀態、晴／陰天達人；2.0.66 起按 TAB 讀）')
+    for x in wl:
         print('  ' + x)
     pl = pot_lines(rows)
     print('\n投手卡的潛能（同一個球種、同一個等級，有這個潛能的卡 vs 沒有的卡）：' if pl else

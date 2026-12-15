@@ -689,10 +689,14 @@ def size_lines(rows, mine=None, top=8):
     return out
 
 
-# 潛能 × 框的大小（v2.0.67，P4-4）。效果是知識庫查到的（PTT 潛力總整理、官方；還沒在懷舊服驗證）→ 拿你的框驗證：
-POT_WX_BOOST = ('最佳狀態',)                    # 天氣加成 +50%（10% → 15%）→ 天氣對到時框應該大更多
-POT_WX_GUARD = ('鐵人', '調整狀態', '熱情')      # 天氣相剋效果減少 70%／50%、天氣影響減少 70% → 被剋時框應該小得少
-POT_WX_FAN = {'晴天達人': '晴', '陰天達人': '陰', '雨天達人': '雨', '雪天達人': '雪'}   # 那種天氣能力 +5%
+# 潛能 × 框的大小（v2.0.67，P4-4）。效果是知識庫查到的（PTT 潛力總整理、官方；還沒在懷舊服驗證）→ 拿你的框驗證。
+# 哪些潛能在哪種卡（v2.0.69；使用者 12/15：最佳狀態只有投手有，有些潛能只有投手或只有打者會有）：12/14 桌機標好的牌子
+# （tests/baseline/tab/pots/labels.csv，1,013 組）最佳狀態（讀到 1,151 次）、晴天達人（48）、陰天達人（18）都只在投手卡；
+# 調整狀態 投手卡 278、打者卡 28；傳說兩種都有；鐵人、熱情、雨天達人、雪天達人沒看過。
+# → 打者（框的大小）只驗證相剋那幾個；最佳狀態、X天達人改在投手卡驗證（movement.pot_weather_lines）
+POT_WX_BOOST = ('最佳狀態',)                    # 投手卡：天氣加成 +50%（10% → 15%）
+POT_WX_GUARD = ('調整狀態', '鐵人', '熱情')      # 天氣相剋效果減少 50%／70%、天氣影響減少 70% → 被剋時影響應該小一點
+POT_WX_FAN = {'晴天達人': '晴', '陰天達人': '陰', '雨天達人': '雨', '雪天達人': '雪'}   # 那種天氣能力 +5%（懷舊服看到的都在投手卡）
 POT_MIN_BALLS = 2       # 一張卡在一種天氣（對到／無關／被剋）至少幾球才算
 
 
@@ -707,8 +711,9 @@ def _bat_pots(r):
 
 def pot_size_lines(rows, mine=None, top=8, min_cards=2):
     """你的框（出手前量到的寬，只算放框）× 打者卡的潛能（v2.0.67）：
-    ① 天氣的潛能（同一張卡比自己，跟 size_lines 一樣）：有「最佳狀態」的卡天氣對到時大多少 vs 沒有的卡；
-       有「鐵人／調整狀態／熱情」的卡被剋時小多少 vs 沒有的卡；「晴天達人」這種：那種天氣的局（卡的天氣無關時）比其他天氣的局。
+    ① 天氣的潛能（同一張卡比自己，跟 size_lines 一樣）：有「調整狀態／鐵人／熱情」的卡被剋時小多少 vs 沒有的卡；
+       「晴天達人」這種：那種天氣的局（卡的天氣無關時）比其他天氣的局（懷舊服看到的都在投手卡，打者卡有才會列）。
+       最佳狀態只有投手卡有（v2.0.69，使用者 12/15），改在投手卡驗證（movement.pot_weather_lines）。
     ② 其他潛能：天氣無關的局，有這個潛能的卡 vs 力量、打擊等級一樣、沒有這個潛能的卡（不同的卡比，只供參考）。
     同一張卡＝五項等級＋卡的天氣＋訓練種類＋潛能都一樣。mine(r)：這球是不是你打擊"""
     import math
@@ -762,7 +767,7 @@ def pot_size_lines(rows, mine=None, top=8, min_cards=2):
         return f"{label} {a[0]:+.0f}%（{a[1]} 張卡、{a[2]} 球）" if a else f"{label} 還沒有"
 
     out = []
-    for m, names, what in (('same', POT_WX_BOOST, '天氣對到比無關'), ('against', POT_WX_GUARD, '被剋比無關')):
+    for m, names, what in (('against', POT_WX_GUARD, '被剋比無關'),):      # 最佳狀態只有投手卡有（v2.0.69），打者不比
         rt = ratios(m)
         yes = avg([v for k, v in rt.items() if info[k][0] & set(names)])
         no = avg([v for k, v in rt.items() if not info[k][0] & set(names)])
@@ -780,7 +785,7 @@ def pot_size_lines(rows, mine=None, top=8, min_cards=2):
             out.append(f"{pot}：{wx}天的局比其他天氣的局 寬 {a[0]:+.0f}%（{a[1]} 張卡、{a[2]} 球；卡的天氣無關的局）")
     # ② 其他潛能：天氣無關的局，跟力量、打擊等級一樣、沒有這個潛能的卡比
     base = {k: (med(v['neutral']), len(v['neutral'])) for k, v in by.items() if len(v.get('neutral', [])) >= POT_MIN_BALLS}
-    skip = set(POT_WX_BOOST) | set(POT_WX_GUARD) | set(POT_WX_FAN)
+    skip = set(POT_WX_GUARD) | set(POT_WX_FAN)
     allp = Counter(p for k in base for p in info[k][0] if p not in skip)
     res = []
     for p, nc in allp.items():

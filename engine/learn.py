@@ -687,6 +687,10 @@ def report(rows, family=None, model_line=''):
         if gl:          # TAB 投手卡的球種表（v2.0.52）：同一個球種、卡上的等級不同
             lines.append('- 同一個球種、卡上的等級不同（不同的卡混在一起比）：')
             lines += ['  - ' + x for x in gl]
+        wl = movement.pot_weather_lines(rows)
+        if wl:          # 投手卡的天氣潛能（v2.0.69：最佳狀態只有投手有）
+            lines.append('- 投手卡的天氣潛能（同一張卡同一個球種比自己）：')
+            lines += ['  - ' + x for x in wl]
         pl = movement.pot_lines(rows)
         if pl:          # 投手卡的潛能（v2.0.67）
             lines.append('- 投手卡的潛能：同一個球種、同一個等級，有這個潛能的卡 vs 沒有的卡（不同的卡比，只供參考）：')
