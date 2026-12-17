@@ -59,3 +59,5 @@ jobs:
         run: python tests/test_perf.py
       - name: 即時效能監看（幀數、網路、揮棒順不順、資源讓路；v2.0.70）
         run: python tests/test_perfmon.py
+      - name: 開始前等雲端硬碟（v2.0.71）
+        run: python tests/test_clouddrive.py

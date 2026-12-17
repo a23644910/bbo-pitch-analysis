@@ -27,6 +27,8 @@ def candidates():
 
 
 def needed():
+    if paths.CLOUD:      # v2.0.71：資料庫在雲端 → 一定不搬（雲端硬碟剛好還沒出來時會以為是空的，舊紀錄會蓋掉雲端的）
+        return False
     return not os.path.exists(os.path.join(paths.DB, 'all_pitches.csv'))
 
 
