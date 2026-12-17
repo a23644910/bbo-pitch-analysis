@@ -170,5 +170,17 @@ while time.perf_counter() - t0 < 110:
     ck('沒有留下 PresentMon 程式', not any('presentmon' in n.lower() for _, _, n in W.processes()))
     game.kill()
 
+# 真的收集器跑 20 秒（截整個螢幕、沒有遊戲）：監看程式接得上、收得了尾、優先順序和設定不出錯
+print('收集器＋監看')
+e = dict(os.environ, BBO_DATA=tempfile.mkdtemp(), BBO_NO_ADMIN='1')
+x = subprocess.run([sys.executable, os.path.join(ROOT, 'engine', 'bbo_collector.py'), '--whole-screen', '--minutes', '0.35', '--no-open', '--no-zip', '--port', '8790'],
+                   capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150, env=e)
+print('     ' + '\n     '.join((x.stdout + x.stderr).splitlines()[-22:]))
+import glob
+ms = glob.glob(os.path.join(e['BBO_DATA'], 'captures', '*', 'meta.json'))
+mt = json.load(open(ms[0], encoding='utf-8')) if ms else {}
+ck('收集器跑完、meta.json 有效能', x.returncode == 0 and mt.get('perfmon') is not None and mt.get('perf_ms'), {k: mt.get(k) for k in ('perfmon', 'perf_ms', 'cpu_pct')})
+ck('perf.json 在場次資料夾', bool(glob.glob(os.path.join(e['BBO_DATA'], 'captures', '*', 'perf.json'))))
+
 print('有錯：' + '、'.join(bad) if bad else '全部通過')
 sys.exit(1 if bad else 0)

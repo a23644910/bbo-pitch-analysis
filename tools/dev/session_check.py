@@ -118,6 +118,17 @@ def check(g, log=print):
             meta = json.load(f)
         log(f"  效能：抓圖 {meta.get('grab_ms_avg')} ms、處理 {meta.get('proc_ms_avg')} ms、每秒 {meta.get('fps_actual')} 次、"
             f"畫面 {meta.get('capture_size')}、版本 {meta.get('version', '?')}")
+        if meta.get('perf_ms'):          # v2.0.70：每圈各段幾 ms、收集器用了一個核心的幾 %
+            log('  每圈 ms：' + '、'.join(f'{k} {v}' for k, v in meta['perf_ms'].items() if v >= 0.1) + f"；收集器 CPU {meta.get('cpu_pct')}%")
+        try:      # v2.0.70：即時效能監看（幀數、網路、每次揮棒順不順）
+            with open(os.path.join(g, 'perf.json'), encoding='utf-8') as f2:
+                pf = json.load(f2)
+            for x in pf.get('lines', ()):
+                log(f'  {x}')
+            if pf.get('warn'):
+                log('  電腦提醒：' + '、'.join(pf['warn']))
+        except (OSError, ValueError):
+            pass
         if 'self_admin' in meta:
             yn = {True: '是', False: '不是', None: '不知道'}
             ks = meta.get('key_stats')

@@ -3,7 +3,7 @@
 
 做法：遊戲開著時，把「其他你自己開的程式」降到最低優先順序（CPU Idle＋讀寫 Low＋Windows 效率模式）：
 遊戲要用 CPU 時一定先拿到，別的程式只能用剩下的。**不關任何程式、不會掉資料**，遊戲關掉或收集器結束就改回原本的。
-- 不碰：遊戲（連優先順序都不改，免得被防外掛誤會）、Discord、分析程式自己、OBS（有開就當作在直播）、
+- 不碰：遊戲（連優先順序都不改，免得被防外掛誤會）、Discord、分析程式自己（含放資料庫的 Google 雲端硬碟）、OBS（有開就當作在直播）、
   Windows 本身（C:\\Windows 底下的、系統服務）、顯示卡／音效／滑鼠鍵盤的驅動程式。
 - 原本的優先順序寫在 data\\perf\\guard_state.json：收集器被強制關掉的話，下次開會先改回來。
 """
@@ -12,7 +12,8 @@ import os
 
 import perf_win as W
 
-KEEP = ('discord.exe', 'discordptb.exe', 'discordcanary.exe', 'obs64.exe', 'obs32.exe', 'obs.exe', 'presentmon.exe')
+KEEP = ('discord.exe', 'discordptb.exe', 'discordcanary.exe', 'obs64.exe', 'obs32.exe', 'obs.exe', 'presentmon.exe',
+        'googledrivefs.exe')       # 投手卡資料庫在 Google 雲端硬碟上：它慢了，分析程式讀寫也會跟著等
 # 驅動程式、音效、滑鼠鍵盤、螢幕顯示幀數的工具：降了可能破音、掉鍵
 SKIP_WORDS = ('\\nvidia corporation\\', '\\intel\\', '\\amd\\', '\\realtek\\', '\\nahimic', '\\dolby', '\\dts', '\\lghub\\', '\\logi',
               '\\razer\\', '\\steelseries\\', '\\corsair\\', '\\hyperx', '\\rivatuner', '\\msi afterburner\\', '\\voicemeeter',

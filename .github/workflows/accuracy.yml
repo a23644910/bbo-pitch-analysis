@@ -55,3 +55,7 @@ jobs:
         run: python tests/test_cloudpack.py
       - name: 漏球：壞球的 ⊗ 補記、直播補回比賽當下漏的球（v2.0.64）
         run: python tests/test_missed.py
+      - name: 效能（每圈隔多久、各段計時、掉幀測試工具；v2.0.61）
+        run: python tests/test_perf.py
+      - name: 即時效能監看（幀數、網路、揮棒順不順、資源讓路；v2.0.70）
+        run: python tests/test_perfmon.py

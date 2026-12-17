@@ -613,7 +613,7 @@ class Monitor:
                 p.append(one('遊戲伺服器', n['game'], f'、重傳 {self.retr} 次' if self.retr else ''))
             who = {'wifi': '你這邊（Wi‑Fi／路由器）', 'isp': '外線', 'server': '遊戲伺服器'}
             bad = [f'{who[k]} {v:.0f} 秒' for k, v in self.nv.most_common() if v >= 3]
-            out.append('網路：' + '；'.join(p) + (' → 不穩的時間：' + '、'.join(bad) if bad else ' → 全程正常'))
+            out.append('網路：' + '；'.join(p) + (' → 不穩的時間：' + '、'.join(bad) if bad else ' → 全程正常' if n['inet']['med'] is not None or n['game'] else '，這場看不出網路好壞'))
         s = self.swing_stats()
         if s['n']:
             t = f"揮棒 {s['n']} 次：順 {s['ok']}、畫面卡 {s['frame']}、網路卡 {s['net']}"
@@ -985,6 +985,11 @@ class Service:
                 self.guard.restore()
             self.mon.guard = {'on': on, 'n': len(self.guard.low), 'names': self.guard.names()[:8]}
 
+    def _drop_pm(self, now):
+        """關掉現在的 PresentMon（另一個執行緒等它結束，這裡拿著鎖不能等）；8 秒後才開新的，免得收掉的是新的那個"""
+        pm, self.pm, self.pm_next = self.pm, None, now + 8
+        threading.Thread(target=pm.stop, daemon=True).start()
+
     def _pm_step(self, now):
         """PresentMon 該開就開、掛了就再開（最多 3 次）"""
         m = self.mon
@@ -995,16 +1000,14 @@ class Service:
             self.pm, self.pm_next = None, now + 5
         if not self.game_pid:
             if self.pm:
-                self.pm.stop()
-                self.pm = None
+                self._drop_pm(now)
             m.fstate = 'wait'
             return
         if self.pm:
             if not self.pm.count and not self.pm_simple and now - self.pm.t0 > PmProc.SIMPLE_AFTER and m.in_match:
                 log('20 秒一幀都沒有 → 改用簡單模式')
                 self.pm_simple = True
-                self.pm.stop()
-                self.pm, self.pm_next = None, now
+                self._drop_pm(now)
                 return
             m.fstate = 'run'
             if m.fr and self.pm.count:

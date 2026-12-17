@@ -2,7 +2,7 @@
 name: Windows 效能監看
 on:
   push:
-    paths: ['engine/perf*.py', 'engine/hud_server.py', 'tests/win_perf_check.py', '.github/workflows/windows.yml']
+    paths: ['engine/perf*.py', 'engine/hud_server.py', 'engine/bbo_collector.py', 'tests/win_perf_check.py', '.github/workflows/windows.yml']
   workflow_dispatch:
 jobs:
   perf:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: pip install "numpy>=2.0" opencv-python-headless mss pynput pygame
+      - run: pip install "numpy>=2.0" opencv-python-headless mss pynput dxcam pygame
       - name: PresentMon 官方發佈的檔案指紋
         shell: bash
         env:
