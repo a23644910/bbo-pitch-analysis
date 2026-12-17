@@ -1455,6 +1455,14 @@ def main(argv=None):
     if args.after_update:
         print("[更新] 已更新到這個版本")
     if args.db is None:
+        import clouddrive
+        try:            # v2.0.71：資料庫在雲端硬碟上、雲端硬碟還沒開 → 幫忙打開、等它（以前直接停掉）
+            if not clouddrive.ensure():
+                import subprocess
+                sys.exit(subprocess.call([sys.executable] + sys.argv))      # 磁碟機代號換了：設定改好，重開一次
+        except KeyboardInterrupt:
+            print("[資料庫] 不等了，先關掉。雲端硬碟開好之後再按 2_啟動.bat")
+            return
         import import_old
         import_old.auto()
         st = paths.read_stamp()
