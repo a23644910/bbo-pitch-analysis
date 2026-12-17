@@ -120,13 +120,13 @@ for n in ("direct3d", "direct3d11", "direct3d12", "opengl", "software"):
             print("driver", n, e, flush=True)
 print("fake game:", names, "->", n, flush=True)
 t0 = time.perf_counter(); n = 0
-while time.perf_counter() - t0 < 40:
+while time.perf_counter() - t0 < 110:
     pygame.event.pump(); r.draw_color = (n % 255, 0, 0, 255); r.clear(); r.present(); n += 1
     time.sleep(0.120 if n % 200 == 0 else 0.010)
 '''])
     time.sleep(4)
     print('     假遊戲還在嗎', game.poll() is None)
-    x = subprocess.run([exe, '--output_stdout', '--no_console_stats', '--qpc_time', '--timed', '4', '--terminate_after_timed', '--stop_existing_session',
+    x = subprocess.run([exe, '--output_stdout', '--no_console_stats', '--qpc_time', '--no_track_display', '--no_track_gpu', '--no_track_input', '--timed', '4', '--terminate_after_timed', '--stop_existing_session',
                         '--session_name', 'bbo_test'], capture_output=True, text=True, errors='replace', timeout=40)
     ls = x.stdout.splitlines()
     import collections
@@ -141,11 +141,11 @@ while time.perf_counter() - t0 < 40:
     os.makedirs(out, exist_ok=True)
     link = perfmon.Link(out)
     t0 = time.perf_counter()
-    while time.perf_counter() - t0 < 22:
+    while time.perf_counter() - t0 < 45:
         t = time.perf_counter()
         link.loop(t, 0.004, 0.010, 0.1, True, False, pid)
         time.sleep(0.1)
-        if abs(t - t0 - 12) < 0.05:
+        if abs(t - t0 - 36) < 0.05:
             link.pitch({'unix_time': time.time() - 2.5, 'idx': 1, 'pitch': 'AP卡特球', 'speed': '170', 'result': 'STRIKE', 'pitcher_side': 'opp',
                         'swing': '1', 'key_swing': 'S', 'key_t': '0.2'})
     snap = json.loads(link.state())

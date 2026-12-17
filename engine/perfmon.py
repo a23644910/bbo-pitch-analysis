@@ -681,10 +681,15 @@ class PmProc:
     """開著 PresentMon 讀它印出來的每一幀"""
     SESSION = 'bbo_perf'
 
-    def __init__(self, exe, name, on_frame):
+    # 簡單模式：只看遊戲什麼時候交出一幀，不追到螢幕（沒有顯示卡忙多久、按鍵到畫面）。有些畫面模式完整的追不到，就一幀都不會印
+    SIMPLE = ['--no_track_display', '--no_track_gpu', '--no_track_input']
+    SIMPLE_AFTER = 20.0
+
+    def __init__(self, exe, name, on_frame, simple=False):
         self.exe, self.on_frame, self.err, self.count = exe, on_frame, '', 0
+        self.simple, self.t0 = simple, time.perf_counter()
         self.p = subprocess.Popen([exe, '--process_name', name, '--output_stdout', '--no_console_stats', '--qpc_time',
-                                   '--stop_existing_session', '--session_name', self.SESSION],
+                                   '--stop_existing_session', '--session_name', self.SESSION] + (self.SIMPLE if simple else []),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
         self.parser = PmParser(W.qpc_freq())
         threading.Thread(target=self._read, daemon=True).start()
@@ -790,7 +795,7 @@ class Service:
         self.settings = settings if settings is not None else self._load_settings()
         self.game_pid, self.game_exe = None, GAME_EXE
         self.guard = Guard(os.path.join(self.dir, 'guard_state.json'))
-        self.pm, self.pm_fail, self.pm_next = None, 0, 0.0
+        self.pm, self.pm_fail, self.pm_next, self.pm_simple = None, 0, 0.0, False
         self.parent = parent or os.getppid()      # 收集器（不要讓路的：它和它開的程式）
         self.admin = None
 
@@ -995,6 +1000,12 @@ class Service:
             m.fstate = 'wait'
             return
         if self.pm:
+            if not self.pm.count and not self.pm_simple and now - self.pm.t0 > PmProc.SIMPLE_AFTER and m.in_match:
+                log('20 秒一幀都沒有 → 改用簡單模式')
+                self.pm_simple = True
+                self.pm.stop()
+                self.pm, self.pm_next = None, now
+                return
             m.fstate = 'run'
             if m.fr and self.pm.count:
                 m.fmsg = ''
@@ -1008,7 +1019,7 @@ class Service:
             m.fstate, m.fmsg = 'no_admin', '要用系統管理員開分析程式才量得到幀數'
         else:
             try:
-                self.pm = PmProc(exe, self.game_exe, self._frame)
+                self.pm = PmProc(exe, self.game_exe, self._frame, self.pm_simple)
                 m.fstate = 'run'
             except OSError as e:
                 self.pm_fail += 1
