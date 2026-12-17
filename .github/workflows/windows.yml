@@ -1,0 +1,25 @@
+# 真的 Windows 上檢查效能監看（幀數、網路、優先順序、按鍵延遲）。只在改到這些檔案時跑
+name: Windows 效能監看
+on:
+  push:
+    paths: ['engine/perf*.py', 'engine/hud_server.py', 'engine/bbo_collector.py', 'tests/win_perf_check.py', '.github/workflows/windows.yml']
+  workflow_dispatch:
+jobs:
+  perf:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install "numpy>=2.0" opencv-python-headless mss pynput dxcam pygame
+      - name: PresentMon 官方發佈的檔案指紋
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api repos/GameTechDev/PresentMon/releases/tags/v2.6.0 --jq '.assets[] | .name + " " + (.size|tostring) + " " + (.digest // "")'
+      - name: 系統功能＋PresentMon 整個流程
+        run: python tests/win_perf_check.py --presentmon
