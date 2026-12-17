@@ -118,6 +118,7 @@ class HudServer:
         self.restart_requested = False    # 手機按了更新：收集器收尾後自動重開
         self.updating = False
         self._upd = (0.0, None)           # (什麼時候查的, 結果)
+        self.perf = None                  # 即時效能監看（perfmon.Link，收集器設；v2.0.70「效能」頁）
 
     # ---- 一鍵更新（tools\\updater.py，從 GitHub 下載，data\\ 不會動）
     def _updater(self):
@@ -422,6 +423,10 @@ class HudServer:
                     if path == '/update':
                         body = json.dumps(hud.update_info(), ensure_ascii=False).encode('utf-8')
                         return self._send(200, body, 'application/json; charset=utf-8')
+                    if path == '/perf':        # 幀數、網路、揮棒順不順（監看程式每秒一份，這裡只是轉交）
+                        body = hud.perf.state() if hud.perf is not None else \
+                            '{"off":1,"why":"這台沒有開效能監看"}'.encode('utf-8')
+                        return self._send(200, body, 'application/json; charset=utf-8')
                     if path == '/state':
                         have = dict(x.split('=', 1) for x in q.split('&') if '=' in x).get('v')
                         if have is not None and have == f'{hud.boot}.{hud.v}':
@@ -458,6 +463,16 @@ class HudServer:
                     if self.path == '/update/apply':
                         body = json.dumps(hud.apply_update(), ensure_ascii=False).encode('utf-8')
                         return self._send(200, body, 'application/json; charset=utf-8')
+                    if self.path == '/perf/cmd':
+                        ok = False           # 要有自己的標頭：別的網頁沒辦法偷偷叫你的手機按（瀏覽器會先擋）
+                        n = int(self.headers.get('Content-Length') or 0)
+                        raw = self.rfile.read(n) if 0 < n <= 200 else b''
+                        if self.headers.get('X-BBO') == '1' and hud.perf is not None:
+                            try:
+                                ok = hud.perf.command(json.loads(raw))
+                            except ValueError:
+                                pass
+                        return self._send(200, json.dumps({'ok': ok}).encode(), 'application/json')
                     self._send(404, b'not found', 'text/plain')
                 except (BrokenPipeError, ConnectionResetError):
                     pass

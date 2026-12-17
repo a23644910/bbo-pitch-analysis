@@ -81,7 +81,7 @@ print('     插電', W.on_ac(), '螢幕 Hz', W.screen_hz(), '背景錄製', W.ba
 dummy = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
 time.sleep(0.7)
 a = W.get_priority(dummy.pid)
-ck('讀優先順序', a and a[0] == W.NORMAL, a)
+ck('讀優先順序', a and a[0] in (W.NORMAL, W.BELOW_NORMAL) and a[3], a)
 gd = perf_guard.Guard(os.path.join(os.environ['BBO_DATA'], 'perf', 'guard_state.json'))
 gsess = W.session_of(os.getpid())
 procs = [(dummy.pid, os.getpid(), 'chrome.exe')]

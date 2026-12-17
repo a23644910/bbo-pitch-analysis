@@ -740,6 +740,19 @@ def run(args, source, hotkeys=None):
             print(f"[手機] 手機提示啟動失敗：{e}（照常記錄）")
             hud = None
 
+    # 即時效能監看（v2.0.70）：另外一個小程式量幀數、網路、每次揮棒順不順，別的程式讓路；手機「效能」頁看
+    link = None
+    if not video and IS_WIN and not getattr(args, 'no_perfmon', False):
+        try:
+            import perfmon
+            link = perfmon.Link(out_dir)
+            if hud is not None:
+                hud.perf = link
+            print("[效能] 開始監看幀數、網路（手機「效能」頁）；遊戲開著時別的程式先讓路，Discord、分析程式不動，關遊戲就改回來")
+        except Exception as e:
+            print(f"[效能] 監看開不起來：{e}（照常記錄）")
+            link = None
+
     period = base_period = 1.0 / max(1.0, args.fps)
     burst_fps = BURST_FPS
     regions = frame_size = None
@@ -775,6 +788,9 @@ def run(args, source, hotkeys=None):
     gone_since = None
     in_game_t = start          # 最後一次看到記分板或 TAB 的時間（大廳、選單看少一點）
     perf = StagePerf()         # 每一圈各段花多久（v2.0.61）
+    last_loop = None           # 上一圈：(開始, 抓圖幾秒, 整圈幾秒)，給效能監看比「分析程式忙的時候遊戲有沒有變慢」
+    perf_rows = 0
+    slowed = False
     cpu0 = os.times()
     cpu_last, wall_last = cpu0, time.perf_counter()
     wall0 = wall_last
@@ -799,6 +815,14 @@ def run(args, source, hotkeys=None):
         while True:
             t0 = time.perf_counter()
             perf.start()
+            if link is not None and last_loop is not None:
+                link.loop(*last_loop, t0 - last_loop[0], now - in_game_t <= IN_MATCH, flying, getattr(source, 'game_pid', None))
+                if link.yielded and not slowed:       # 量到分析程式真的拖慢遊戲 → 自己慢下來（這次開著的期間）
+                    slowed = True
+                    period, burst_fps = max(period, 0.2), min(burst_fps, 15)
+                    tracker.burst_fps = burst_fps
+                    print("[效能] 量到截圖會拖慢遊戲 → 這次改成平常每秒 5 次、球在飛每秒 15 次")
+                    log("yield", 0, now)
             if hotkeys is not None and hotkeys.stop:
                 print("[紀錄] 收到 F10，停止")
                 break
@@ -821,6 +845,9 @@ def run(args, source, hotkeys=None):
                         break
                 else:
                     gone_since = None
+                last_loop = None
+                if link is not None:
+                    link.loop(t0, 0.0, 0.0, 0.5, False, False, getattr(source, 'game_pid', None) if getattr(source, 'hwnd', None) else None)
                 clk.sleep(0.5)
                 continue
             seen_game = True
@@ -833,7 +860,7 @@ def run(args, source, hotkeys=None):
                     cal_size, cal_done, ui_fix = (raw_w, raw_h), False, None
                     ui_scale = 1.0
                     tracker.ui_scale = team_tracker.ui_scale = ui_scale
-                    period, burst_fps, tracker.heavy = base_period, BURST_FPS, False
+                    period, burst_fps, tracker.heavy = (max(base_period, 0.2), 15, False) if slowed else (base_period, BURST_FPS, False)
                     tracker.burst_fps = burst_fps
                     if hasattr(source, "set_fast"):
                         source.set_fast(False)
@@ -1080,7 +1107,12 @@ def run(args, source, hotkeys=None):
                 break
 
             perf.end()
+            if link is not None and len(tracker.rows) != perf_rows:
+                for r in tracker.rows[perf_rows:]:
+                    link.pitch(r)
+                perf_rows = len(tracker.rows)
             dt = time.perf_counter() - t0
+            last_loop = (t0, grab_dt, dt)
             t_grab += grab_dt
             t_proc += max(0.0, dt - grab_dt)
             n_timed += 1
@@ -1100,6 +1132,13 @@ def run(args, source, hotkeys=None):
         print("[紀錄] Ctrl+C，停止")
     finally:
         tracker.close()
+        perf_fin = None
+        if link is not None:
+            for r in tracker.rows[perf_rows:]:
+                link.pitch(r)
+            perf_fin = link.stop()          # 寫這場的 perf.json、把別的程式的優先順序改回來
+            for x in (perf_fin or {}).get('lines', ()):
+                print(f"[效能] {x}")
         ev_file.close()
         writer.close()
         elapsed = clk.time() - start
@@ -1121,6 +1160,7 @@ def run(args, source, hotkeys=None):
             "fps_target": args.fps, "fps_actual": round(loops / elapsed, 2) if elapsed > 0 else 0,
             "perf_ms": perf.total(),      # v2.0.61：每圈各段平均幾 ms（grab 抓圖、tab、scoreboard 記分板、marker ◎、track 藍圈、charge 集氣條、
             #                               players 投手卡、teams 隊伍欄、hud 手機、pitch 這一球、other）
+            "perfmon": {k: (perf_fin or {}).get(k) for k in ('frames', 'swings', 'capture', 'net_bad_sec', 'yielded', 'frame_state')} if perf_fin else None,
             "cpu_pct": _cpu_pct(cpu0, wall0),   # 收集器整場用了一個核心的幾 %（含背景存圖）
             "minutes": round(elapsed / 60, 2), "pitches": tracker.idx, "by_result": tracker.count_by_kind, "duplicates_skipped": tracker.duplicates,
             "x_dropped": tracker.x_dropped,      # v2.0.66：⊗ 補開但沒讀到字卡、不記的次數
@@ -1307,11 +1347,12 @@ def run(args, source, hotkeys=None):
                 html_txt = html_txt.replace("</h1>", "</h1><p>這次開著打了 %d 場（下面是全部合在一起）：%s</p>" % (len(games), "　".join(links)), 1)
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt)
-            if exam_line or guess_line or move_line or rel_line:
+            perf_lines = ['電腦、網路｜' + x for x in (perf_fin or {}).get('lines', ())]
+            if exam_line or guess_line or move_line or rel_line or perf_lines:
                 import html as _html
                 with open(rp, encoding="utf-8") as f:
                     html_txt = f.read()
-                extra = ''.join(f"<p>{_html.escape(x)}</p>" for x in (exam_line, guess_line, chase_line, move_line, rel_line) if x)
+                extra = ''.join(f"<p>{_html.escape(x)}</p>" for x in (*perf_lines, exam_line, guess_line, chase_line, move_line, rel_line) if x)
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt.replace("</h1>", f"</h1>{extra}", 1))
             print(f"[紀錄] 賽後摘要：{rp}")
@@ -1423,6 +1464,7 @@ def main(argv=None):
     check_update_async()
     set_dpi_aware()
     lower_priority()
+    cv2.setNumThreads(1)        # v2.0.70：影像運算只用一個核心，不把每個核心都吵醒跟遊戲搶（每次只看小區域，多核心也不會比較快）
     source = ScreenSource(args.monitor) if args.whole_screen else GameSource(args.title, use_dxcam=not args.no_dxcam)
     hotkeys = Hotkeys(hook=args.key_hook)
     hotkeys.source = source

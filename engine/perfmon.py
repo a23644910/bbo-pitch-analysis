@@ -43,7 +43,7 @@ INET = ('8.8.8.8', '1.1.1.1')
 
 # PresentMon 2.6.0（GameTechDev/PresentMon 的 GitHub 官方發佈、MIT 授權）：手機按「安裝」才下載，檔案指紋不一樣就不用
 PM_URL = 'https://github.com/GameTechDev/PresentMon/releases/download/v2.6.0/PresentMon-2.6.0-x64.exe'
-PM_SHA256 = ''
+PM_SHA256 = 'b2a706bc6ad475749e3b7e3409263aa1e6906d45bdcf993f6dbc0f660188f1af'
 PM_NAME = 'PresentMon-2.6.0-x64.exe'
 
 CAUSES = {'gpu': '顯示卡來不及畫', 'hot': '過熱降頻', 'bg': '背景程式搶 CPU', 'cpu': 'CPU 滿載', 'net': '跟網路跳高同時',

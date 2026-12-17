@@ -4,6 +4,7 @@
 鍵盤勾子（pynput，2.0.45～2.0.69 用的）：你每按一個鍵，Windows 先叫勾子、等它回來，才把按鍵交給遊戲。
 勾子跟辨識在同一個 Python 裡，球在飛的時候辨識最忙（每秒 30 次），勾子就要排隊 → 按鍵晚到，遊戲幀數卻完全正常。
 這支量「送一個沒有作用的鍵（F24）出去，多久才送到」：沒有勾子／有勾子但程式閒著／有勾子而且正在辨識／輪詢（2.0.70 改用的）。
+--busy N：另外開 N 個標準優先順序、一直算的程式，模擬「遊戲把 CPU 吃滿」（收集器是低於標準，搶不到 CPU 時勾子最容易慢）。
 
 用法：.venv\\Scripts\\python.exe tools\\dev\\key_latency.py [--n 400]
 （不用開遊戲；一般權限也能量。數字是「多等幾毫秒」，1 幀在 60 fps 是 16.7 ms）
@@ -103,7 +104,15 @@ def measure(n):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--n', type=int, default=400)
+    ap.add_argument('--busy', type=int, default=0)
     a = ap.parse_args()
+    import subprocess
+    sp = [subprocess.Popen([sys.executable, '-c', 'import ctypes\nctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x20)\nwhile 1: pass'])
+          for _ in range(a.busy)]
+    bbo_core.lower_priority()
+    sender = threading.current_thread()          # 送鍵的這條要快（模擬鍵盤），不能跟著慢
+    bbo_core.boost_thread(sender, 15)
+    print(f'CPU {os.cpu_count()} 核、模擬遊戲 {a.busy} 個')
     res = {}
 
     def step(name, hook, load):
@@ -127,6 +136,8 @@ def main():
     step('勾子＋閒著', True, False)
     step('勾子＋辨識（2.0.69）', True, True)
     step('輪詢＋辨識（2.0.70）', False, True)
+    for q in sp:
+        q.kill()
     print(json.dumps(res, ensure_ascii=False))
     return res
 
