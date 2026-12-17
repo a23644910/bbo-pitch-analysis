@@ -122,9 +122,30 @@ class Series:
         self.d, self.keep = collections.deque(), keep
         self.n = self.lost = self.spikes = 0          # 整場
         self.hist = collections.Counter()
+        self.all, self._base = collections.Counter(), (0, None)     # 開機到現在每一次：平常的來回時間從這裡算
+
+    def base(self):
+        """平常的來回時間：開到現在較快的那四分之一（不用最近 20 秒的中位數——一直不穩的時候中位數自己也變大，就看不出跳高）"""
+        n = sum(self.all.values())
+        if not n:
+            return None
+        if self._base[1] is None or n >= self._base[0] + 10:
+            c = 0
+            for v in sorted(self.all):
+                c += self.all[v]
+                if c * 4 >= n:
+                    self._base = (n, v + 0.5)
+                    break
+        return self._base[1]
+
+    def reset(self):
+        self.d.clear()
+        self.all, self._base = collections.Counter(), (0, None)
 
     def add(self, t, rtt, match=False):
         self.d.append((t, rtt))
+        if rtt is not None:
+            self.all[int(rtt)] += 1
         while self.d and self.d[0][0] < t - self.keep:
             self.d.popleft()
         if match:
@@ -133,8 +154,7 @@ class Series:
                 self.lost += 1
             else:
                 self.hist[int(rtt)] += 1
-                m = self.med(t)
-                self.spikes += m is not None and is_spike(rtt, m)
+                self.spikes += is_spike(rtt, self.base())
 
     def med(self, now, span=SPAN):
         v = [r for t, r in self.d if r is not None and t >= now - span]
@@ -152,7 +172,7 @@ class Series:
         m = statistics.median(ok)
         jit = sum(abs(b - a) for a, b in zip(seq, seq[1:])) / max(1, len(seq) - 1)
         return {'n': len(v), 'loss': round(lost * 100 / len(v), 1), 'lost': lost, 'med': round(m, 1), 'p95': round(pctl(ok, .95), 1),
-                'jit': round(jit, 1), 'spikes': sum(is_spike(r, m) for r in ok), 'last': _r(v[-1][1])}
+                'jit': round(jit, 1), 'spikes': sum(is_spike(r, self.base()) for r in ok), 'last': _r(v[-1][1])}
 
     def whole(self):
         """整場：中位數、掉幾 %、跳高幾次"""
@@ -201,6 +221,7 @@ class Monitor:
         self.hit_n, self.hit_by, self.hit_max = 0, collections.Counter(), 0.0
         self.hist = collections.Counter()  # 比賽中每一幀（0.1 ms 一格）
         self.net = {'gw': Series(), 'inet': Series(), 'game': Series()}
+        self.game_ip = None
         self.game_kind, self.retr, self.retr_win = None, 0, collections.deque()
         self.iface, self.speed = {}, None
         self.res, self.best_perf = {}, None
@@ -259,7 +280,7 @@ class Monitor:
         """這段時間網路有沒有掉包、跳高 → 'gw'／'inet'／'game'／None"""
         for k in ('game', 'inet', 'gw'):
             s = self.net[k]
-            m = s.med(b)
+            m = s.base()
             if m is None:
                 continue
             if any(a <= t <= b and (r is None or is_spike(r, m)) for t, r in s.d):
@@ -274,6 +295,9 @@ class Monitor:
             self.game_kind = 'udp' if udp else None
             return
         self.game_kind = 'tcp'
+        if row.get('ip') != self.game_ip:       # 換伺服器：平常多快要重新算
+            self.game_ip = row.get('ip')
+            self.net['game'].reset()
         if row.get('retr'):
             self.retr_win.append((t, row['retr']))
             if self.in_match:
@@ -293,7 +317,7 @@ class Monitor:
     def on_state(self, m):
         self.in_match = bool(m.get('in'))
         self.flying = bool(m.get('fly'))
-        if m.get('ut') and m.get('pc'):
+        if m.get('ut') is not None and m.get('pc') is not None:
             self.off = m['ut'] - m['pc']
 
     def on_loop(self, t0, grab, busy, nxt):
@@ -387,7 +411,7 @@ class Monitor:
 
     def net_event_of(self, k, a, b):
         s = self.net[k]
-        m = s.med(b)
+        m = s.base()
         return m is not None and any(a <= t <= b and (r is None or is_spike(r, m)) for t, r in s.d)
 
     # ---- 每秒一次
@@ -455,6 +479,8 @@ class Monitor:
         g, i, s = (self.net[k].stats(now) for k in ('gw', 'inet', 'game'))
         wl = 'Wi‑Fi' if self.iface.get('wifi') else '網路線／路由器'
         gone = bool(g) and g['med'] is None       # 路由器完全不回 ping
+        if i and not self.net['inet'].all:
+            return 0, None, '外網不回 ping（被擋），只能看遊戲連線' if s else '外網不回 ping（被擋），量不到'
         if i and i['med'] is None and (not g or gone):
             return 2, 'wifi', f'連不到外網（{wl}）'
         if bad_net(i):
@@ -578,6 +604,8 @@ class Monitor:
         n = {k: s.whole() for k, s in self.net.items()}
         if n['inet']:
             def one(name, x, extra=''):
+                if x['med'] is None:
+                    return f'{name} 不回 ping'
                 return f"{name} {x['med']} ms" + (f"、掉 {x['loss']:g}%" if x['lost'] else '') + (f"、跳高 {x['spikes']} 次" if x['spikes'] else '') + extra
             p = [one('路由器', n['gw'])] if n['gw'] and n['gw']['med'] is not None else []
             p.append(one('外網', n['inet']))

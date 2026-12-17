@@ -202,10 +202,72 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
   <p class="oneline" id="bat-eye" style="font-size:15px;font-weight:700"></p>
   <p class="muted oneline" id="bat-note"></p>
 </section>
+
+<style>
+#p-perf{padding-top:8px;gap:7px}
+#p-perf [hidden]{display:none!important}
+.pfv{display:flex;align-items:center;gap:10px;border:2px solid var(--line);border-radius:12px;padding:6px 12px;flex:none;background:var(--panel)}
+.pfv .ic{flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:900;font-size:18px;color:#fff;background:var(--dim)}
+.pfv b{display:block;font-size:20px;line-height:1.2}
+.pfv small{display:block;font-size:13px;color:var(--dim);line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pfv.l0{border-color:var(--keep)}.pfv.l0 .ic{background:#1f9d55}
+.pfv.l1{border-color:var(--s)}.pfv.l1 .ic{background:var(--s);color:#111}
+.pfv.l2{border-color:var(--warn)}.pfv.l2 .ic{background:#d62f2f}
+.pfg{display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:none}
+.pfg>div{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px 8px 5px;text-align:center;position:relative}
+.pfg svg{display:block;width:100%;height:64px}
+.pfg .v{position:absolute;left:0;right:0;top:27px;font-size:34px;font-weight:700;line-height:1}
+.pfg .u{font-size:13px;color:var(--dim);margin-left:2px}
+.pfg .l{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.pfg .l b{font-size:19px}
+.pfg .l.hot{color:var(--warn)}
+.pfg .k{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pfc{flex:1 1 0;min-height:96px;display:flex;flex-direction:column;gap:2px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:5px 10px}
+.pfc .h{display:flex;justify-content:space-between;font-size:12px;color:var(--dim);flex:none;white-space:nowrap}
+.pfc .h b{color:var(--ink);font-weight:700}
+.pfc svg{display:block;width:100%;flex:1 1 0;min-height:22px}
+.hops{display:grid;grid-template-columns:auto 1.5fr auto 1fr auto 1fr auto;align-items:center;flex:none;font-size:13px;font-weight:700;padding:0 2px}
+.hops i{font-style:normal;display:block;height:20px;position:relative;text-align:center;font-size:13px;margin:0 4px;border-bottom:4px solid var(--keep)}
+.hops i.bad{border-bottom:4px dashed var(--warn);color:var(--warn)}
+.hops i.na{border-bottom:4px dotted var(--line);color:var(--dim)}
+.hops span{white-space:nowrap}
+.pfs{flex:none;display:flex;align-items:center;gap:10px;font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden}
+.pfs svg{height:18px;flex:none}
+.pfs span{overflow:hidden;text-overflow:ellipsis}
+.pfr{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;flex:none}
+.pfr div{font-size:12px;color:var(--dim);white-space:nowrap}
+.pfr b{font-size:17px;color:var(--ink)}
+.pfr u{display:block;height:5px;border-radius:3px;background:var(--line);overflow:hidden;text-decoration:none;margin-top:1px}
+.pfr u i{display:block;height:100%;background:rgb(var(--hot));border-radius:3px}
+.pfr .hot b{color:var(--warn)}.pfr .hot u i{background:var(--warn)}
+.pfw{flex:none;font-size:13px;line-height:1.35;font-weight:700;border-left:4px solid var(--s);padding-left:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pfb{display:flex;gap:8px;flex:none}
+.pfb button{flex:1;min-height:40px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:700 13px/1.2 "Noto Sans TC",system-ui,sans-serif;cursor:pointer;padding:2px 6px;overflow:hidden}
+.pfb button small{display:block;font-size:11px;color:var(--dim);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pfb button[aria-pressed=true]{border-color:rgb(var(--hot));box-shadow:inset 0 0 0 1px rgb(var(--hot))}
+.pfb button.go{background:rgb(var(--hot));border-color:rgb(var(--hot));color:#fff}.pfb button.go small{color:#fff}
+.pfb button:disabled{opacity:.5}
+.tabs button{position:relative;padding:0 2px;white-space:nowrap}
+.tabs .td{position:absolute;right:2px;top:6px;width:9px;height:9px;border-radius:50%;background:transparent}
+.tabs .td.l0{background:var(--keep)}.tabs .td.l1{background:var(--s)}
+.tabs .td.l2{background:var(--warn);width:16px;height:16px;top:3px;right:-1px}
+.tabs .td.l2::after{content:"!";color:#fff;font:900 12px/16px system-ui;display:block;text-align:center}
+</style>
+<section class="page" id="p-perf" aria-label="效能">
+  <div class="pfv" id="pf-v"><span class="ic" id="pf-ic">…</span><span><b id="pf-t">等筆電的資料</b><small id="pf-s"></small></span></div>
+  <div class="pfg"><div id="pf-g1"></div><div id="pf-g2"></div></div>
+  <div class="pfc"><div class="h"><span>每一幀花多久<b id="pf-h1"></b></span><span id="pf-h2"></span></div><svg id="pf-c1" preserveAspectRatio="none"></svg>
+    <div class="h"><span id="pf-h3"></span><span>┊你揮棒　60 秒 → 現在</span></div><svg id="pf-c2" preserveAspectRatio="none"></svg></div>
+  <div class="hops" id="pf-hops"></div>
+  <div class="pfs" id="pf-sw"></div>
+  <div class="pfr" id="pf-res"></div>
+  <div class="pfw" id="pf-warn" hidden></div>
+  <div class="pfb" id="pf-btn"></div>
+</section>
 </main>
 
 <style>
-.off .page:not(#p-opp):not(#p-bat){opacity:.35}
+.off .page:not(#p-opp):not(#p-bat):not(#p-perf){opacity:.35}
 .offmsg{display:none;position:fixed;left:16px;right:16px;top:45%;text-align:center;font-size:20px;font-weight:900}
 .off:not(.onopp) .offmsg{display:block}
 </style>
@@ -214,7 +276,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 <script>
 {
 let DATA = {pitches:[],recent:[],chase:[],sp:[]};
-const PAGES = [['p-loc','位置'],['p-mix','配球'],['p-eye','選球'],['p-game','這場'],['p-opp','對手'],['p-bat','打者']];
+const PAGES = [['p-loc','位置'],['p-mix','配球'],['p-eye','選球'],['p-game','這場'],['p-opp','對手'],['p-bat','打者'],['p-perf','效能']];
 const GROUPS = ['第一球','投手領先','平手','投手落後','兩好球','滿球數'];
 const COUNTS = [[0,0],[1,0],[0,1],[1,1],[2,1],[1,2],[2,2],[3,1],[3,2]];
 const st = {balls:0,strikes:0,outs:0,inning:null,half:'',defense:false,filter:'全部',page:0,v:null,ok:true,fails:0,d:null,scope:'auto',who:'',handMode:'auto',handOn:false};
@@ -381,18 +443,104 @@ window.refitOpp=()=>{ cancelAnimationFrame(refitT); refitT=requestAnimationFrame
 if(document.fonts&&document.fonts.ready) document.fonts.ready.then(()=>{ renderMix(); renderEye(); renderGame(); renderOpp(); renderBat(); });
 function render(){ renderScope(); renderTop(); renderLoc(); renderMix(); renderEye(); renderGame(); renderOpp(); renderBat(); }
 
-$('tabs').innerHTML=PAGES.map(([id,t],i)=>`<button data-i="${i}" aria-current="${i===0}">${t}</button>`).join('');
+$('tabs').innerHTML=PAGES.map(([id,t],i)=>`<button data-i="${i}" aria-current="${i===0}">${t}${id==='p-perf'?'<i class="td" id="pf-dot"></i>':''}</button>`).join('');
 const pager=$('pager');
 const go=i=>{i=Math.max(0,Math.min(PAGES.length-1,i)); pager.scrollTo({left:i*pager.clientWidth,behavior:'smooth'});};
 $('tabs').addEventListener('click',e=>{const b=e.target.closest('button'); if(b) go(+b.dataset.i);});
 pager.addEventListener('scroll',()=>{const i=Math.round(pager.scrollLeft/pager.clientWidth); if(i!==st.page){st.page=i;
   for(const b of $('tabs').children) b.setAttribute('aria-current', +b.dataset.i===i);
-  document.body.classList.toggle('onopp', !!PAGES[i]&&(PAGES[i][0]==='p-opp'||PAGES[i][0]==='p-bat'));}},{passive:true});
+  document.body.classList.toggle('onopp', !!PAGES[i]&&(PAGES[i][0]==='p-opp'||PAGES[i][0]==='p-bat'||PAGES[i][0]==='p-perf')); if(PAGES[i]&&PAGES[i][0]==='p-perf') renderPerf();}},{passive:true});
 document.addEventListener('keydown',e=>{if(e.key==='ArrowRight') go(st.page+1); if(e.key==='ArrowLeft') go(st.page-1);});
 $('hand').addEventListener('click',()=>{st.handMode=st.handOn?'off':'on'; render();});
 $('scope').addEventListener('click',e=>{const b=e.target.closest('button'); if(b&&!b.disabled){st.scope=b.dataset.sc; render();}});
 $('filt').addEventListener('click',e=>{const b=e.target.closest('button'); if(b){st.filter=b.dataset.f; renderLoc();}});
 
+// ---- 效能（v2.0.70）：幀數、網路、每次揮棒順不順。監看程式每秒一份（/perf），在這一頁每秒問，別頁每 3 秒只更新分頁上的小點
+let PF=null, pfErr=0;
+const onPerf=()=>PAGES[st.page]&&PAGES[st.page][0]==='p-perf';
+const nn=(v,d=0)=>v==null?'–':(+v).toFixed(d);
+function arc(f,mark,cls){ // 半圓儀表：f＝填到幾成、mark＝1% low 的刻度
+  const P=a=>[60+46*Math.cos(Math.PI*(1-a)),56-46*Math.sin(Math.PI*(1-a))].map(x=>x.toFixed(1)).join(' ');
+  const A=(a,b,c,w)=>b-a<.004?'':`<path d="M${P(a)}A46 46 0 0 1 ${P(b)}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round"/>`;
+  f=Math.max(0,Math.min(1,f||0));
+  let s=A(0,1,'var(--line)',9)+A(0,f,cls,9);
+  if(mark!=null){ const m=Math.max(0,Math.min(1,mark)), c=Math.cos(Math.PI*(1-m)), d=Math.sin(Math.PI*(1-m));
+    s+=`<line x1="${60+38*c}" y1="${56-38*d}" x2="${60+54*c}" y2="${56-54*d}" stroke="var(--ink)" stroke-width="3" stroke-linecap="round"/>`; }
+  return `<svg viewBox="0 0 120 62" aria-hidden="true">${s}</svg>`; }
+const LV=['var(--keep)','var(--s)','var(--warn)'];
+function swShape(lv,bad,x){ // 圓＝順、方＝畫面卡、三角＝網路卡（不只靠顏色）
+  if(lv==null) return `<circle cx="${x}" cy="9" r="5" fill="none" stroke="var(--dim)" stroke-width="2"/>`;
+  if(lv===2) return `<rect x="${x-6}" y="3" width="12" height="12" rx="2" fill="var(--warn)"/>`;
+  if(lv===1) return `<path d="M${x} 2L${x+7} 15H${x-7}Z" fill="var(--s)"/>`;
+  return `<circle cx="${x}" cy="9" r="5.5" fill="var(--keep)"/>`; }
+function renderPerf(){
+  const d=PF, dot=$('pf-dot'), off=!d||d.off, v=d&&d.v||{};
+  dot.className='td'+(off||v.lv==null?'':' l'+v.lv);
+  if(!onPerf()) return;
+  const box=$('pf-v'); box.className='pfv'+(off||v.lv==null?'':' l'+v.lv);
+  $('pf-ic').textContent=off||v.lv==null?'…':['✓','!','✕'][v.lv];
+  $('pf-t').textContent=off?'還沒有效能資料':v.t; $('pf-s').textContent=off?(d&&d.why||'連不到筆電'):v.s||'';
+  for(const id of ['pf-c1','pf-c2','pf-hops','pf-sw','pf-res']) $(id).closest('.pfc,.hops,.pfs,.pfr').hidden=false;
+  if(off){ for(const id of ['pf-g1','pf-g2','pf-hops','pf-sw','pf-res','pf-btn']) $(id).innerHTML=''; $('pf-warn').hidden=true; return; }
+  const f=d.f, hz=d.hz||60;
+  // 幀數儀表：弧＝現在幾幀、黑線＝1% low
+  const top=f?[75,120,180,240,360,600].find(x=>x>=f.fps*1.05)||f.fps*1.1:120;
+  const weak=f&&(f.low<60&&f.low<.5*f.fps);
+  $('pf-g1').innerHTML=arc(f?f.fps/top:0,f?f.low/top:null,'rgb(var(--hot))')+`<div class="v num">${f?f.fps:'–'}<span class="u">幀</span></div>`
+    +`<div class="l${weak?' hot':''}">1% low <b class="num">${f?f.low:'–'}</b></div><div class="k">${f?(f.inp?`按鍵到畫面 ${nn(f.inp)} ms`:`螢幕 ${hz} Hz`):({need_pm:'還沒裝幀數量測',no_admin:'要系統管理員',wait:'等遊戲',error:'量不到'}[d.fs]||'等幀數')}</div>`;
+  // 延遲儀表：有遊戲伺服器的就用它，沒有用外網
+  const N=d.net||{}, g=N.game&&N.game.med!=null?N.game:null, m=g||N.inet, ms=m&&m.med, ls=N.inet?N.inet.loss:null, bad=v.k==='wifi'||v.k==='isp'||v.k==='server';
+  const col=ms==null?'var(--line)':bad?LV[2]:ms<60?LV[0]:ms<120?LV[1]:LV[2];
+  $('pf-g2').innerHTML=arc(ms==null?0:Math.min(1,ms/150),null,col)+`<div class="v num">${nn(ms)}<span class="u">ms</span></div>`
+    +`<div class="l${ls>=2?' hot':''}">掉包 <b class="num">${nn(ls,ls&&ls<10?1:0)}%</b></div><div class="k">${g?'到遊戲伺服器':'到外網'}・抖動 ${m?nn(m.jit,m.jit<10?1:0):'–'} ms</div>`;
+  // 60 秒：每半秒最慢的一幀；超過門檻（卡頓）紅色
+  const S=d.ser, c1=$('pf-c1'), thr=d.thr||33; const H=60;
+  const marks=(d.marks||[]).map(([a,l])=>{const x=((60-a)/60*240).toFixed(1); return `<path d="M${x} 0V${H}" stroke="${l===2?'var(--warn)':'var(--dim)'}" stroke-width="1" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>`;}).join('');
+  const mx=S?Math.max(thr*1.5,...S.map(x=>Math.min(x,120))):1;
+  c1.setAttribute('viewBox',`0 0 240 ${H}`);
+  c1.innerHTML=S?marks+S.map((x,i)=>x?`<rect x="${i*2+.25}" width="1.5" y="${(H-Math.max(1,Math.min(x,mx)/mx*H)).toFixed(1)}" height="${Math.max(1,Math.min(x,mx)/mx*H).toFixed(1)}" fill="${x>=thr?'var(--warn)':'rgb(var(--hot))'}"/>`:'').join('')
+    +`<path d="M0 ${(H-thr/mx*H).toFixed(1)}H240" stroke="var(--dim)" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>`:marks;
+  c1.style.display=S?'':'none';
+  $('pf-h1').textContent=f?`　最慢 ${nn(Math.max(...S))} ms・卡 ${f.hit} 次`:''; $('pf-h2').textContent=f?`虛線 ${nn(thr)} ms 以上算卡`:d.fs==='need_pm'?'按下面藍色按鈕裝了才有':'還沒量到';
+  // 網路 60 秒：跟上面同一條時間軸
+  const K=g?'game':'inet', R=(d.nser||{})[K]||[], c2=$('pf-c2'), H2=40, big=Math.max(40,...R.filter(x=>x>0).map(x=>Math.min(x,300)))*1.1;
+  c2.setAttribute('viewBox',`0 0 240 ${H2}`);
+  let path='', pen=false, lost='';
+  R.forEach((x,i)=>{ const X=(i*4+2).toFixed(1);
+    if(x===-1){ lost+=`<rect x="${i*4+.5}" y="0" width="3" height="${H2}" fill="var(--warn)"/>`; pen=false; }
+    else if(x!=null){ path+=`${pen?'L':'M'}${X} ${(H2-Math.min(x,300)/big*H2).toFixed(1)}`; pen=true; } });
+  c2.innerHTML=marks.replaceAll('V'+H,'V'+H2)+lost+`<path d="${path}" fill="none" stroke="rgb(var(--hot))" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  $('pf-h3').innerHTML=`${g?'遊戲伺服器':'外網'}延遲<b>　最高 ${nn(Math.max(0,...R.filter(x=>x>0)))} ms</b>${R.includes(-1)?'（紅＝掉包）':''}`;
+  // 哪一段壞
+  const ng=N.gw, ni=N.inet, W=d.if&&d.if.wifi;
+  const hop=(s,b,n)=>s&&s.med!=null?`<i class="num${b?' bad':''}">${n||''}${nn(s.med)} ms</i>`:`<i class="na">${s?'不回':'–'}</i>`;
+  $('pf-hops').innerHTML=`<span>電腦</span>${hop(ng,v.k==='wifi'||d.nk==='wifi',W?'Wi‑Fi ':'')}<span>路由器</span>${hop(ni,d.nk==='isp')}<span>外網</span>${d.kind==='udp'?'<i class="na">UDP 量不到</i>':hop(N.game,d.nk==='server')}<span>遊戲</span>`;
+  // 每次揮棒
+  const w=d.sw||{n:0,last:[]}, L=(w.last||[]).slice(-10), lb=[...L].reverse().find(x=>x.lv>0);
+  $('pf-sw').innerHTML=w.n?`<svg viewBox="0 0 ${L.length*17} 18" width="${L.length*17}">${L.map((x,i)=>swShape(x.lv,x.bad,i*17+8.5)).join('')}</svg><span>揮棒 ${w.n}${w.frame||w.net?'':'：都順'}${w.frame?`・畫面卡 ${w.frame}`:''}${w.net?`・網路卡 ${w.net}`:''}${lb?`<span class="muted">　${esc(lb.k||'')} ${lb.lv===2?nn(lb.ms)+' ms':'網路'}</span>`:''}</span>`:'<span class="muted">你揮棒的每一下，這裡會出現：● 順　■ 畫面卡　▲ 網路卡</span>';
+  const r=d.res||{}, bar=(n,x,t,hot)=>`<div class="${hot?'hot':''}">${n} <b class="num">${t}</b><u><i style="width:${Math.min(100,x||0)}%"></i></u></div>`;
+  $('pf-res').innerHTML=bar('CPU',r.cpu,nn(r.cpu)+'%',r.cpu>=90)+bar('顯卡',r.gpu,r.gpu==null?'–':nn(r.gpu)+'%',r.gpu>=97)
+    +bar('顯卡溫',r.gt,r.gt==null?'–':nn(r.gt)+'°',r.ghot||r.gt>=86)+bar('記憶體',r.mem,nn(r.mem)+'%',r.mem>=92);
+  const wn=d.warn||[], we=$('pf-warn'); we.hidden=!wn.length; we.textContent=wn.length?wn[0]+(wn.length>1?`（還有 ${wn.length-1} 項）`:''):'';
+  if(wn.length>1) we.textContent=wn[Math.floor(Date.now()/8000)%wn.length]+`（${wn.length} 項輪流）`;
+  const G=d.g||{}, sp=d.speed, T=d.task, B=[];
+  if(d.fs==='need_pm'||(d.fs==='error'&&!f)) B.push(`<button class="go" data-c="install" ${T?'disabled':''}>${T&&T.k==='install'?esc(T.t):'安裝幀數量測'}<small>${esc(d.fm&&d.fs!=='error'?d.fm:'Intel 官方 PresentMon，1 MB')}</small></button>`);
+  B.push(`<button data-c="guard" aria-pressed="${!!G.on}">資源讓路：${G.on?'開':'關'}<small>${G.on?(G.n?`${G.n} 個程式讓遊戲先用`:'遊戲開了就開始'):'按一下打開'}</small></button>`);
+  B.push(`<button data-c="speed" ${T||d.in?'disabled':''}>${T&&T.k==='speed'?esc(T.t):sp&&!sp.err?`↓${nn(sp.down)} ↑${nn(sp.up)} Mbps`:'測網速'}<small>${d.in?'比賽中不測':sp&&sp.err?esc(sp.err):sp&&sp.load!=null?`塞滿時多 ${sp.load} ms`:'約 10 秒'}</small></button>`);
+  const bt=$('pf-btn'), h=B.join(''); if(bt.dataset.h!==h){ bt.dataset.h=h; bt.innerHTML=h; }
+  // 小螢幕放不下：先拿掉資源條、再拿掉提醒
+  const pg=$('p-perf'); for(const id of ['pf-res','pf-sw','pf-hops']){ if(pg.scrollHeight<=pg.clientHeight+1) break; $(id).hidden=true; }
+}
+$('pf-btn').addEventListener('click',async e=>{ const b=e.target.closest('button'); if(!b||b.disabled) return; const c=b.dataset.c;
+  if(c==='install'&&!confirm('從 Intel 的 GitHub 官方發佈下載 PresentMon 2.6.0（1 MB）到 data\\perf？\n只看 Windows 的畫面紀錄，不碰遊戲程式。')) return;
+  b.disabled=true;
+  try{ await fetch('/perf/cmd',{method:'POST',headers:{'X-BBO':'1'},body:JSON.stringify({cmd:c,on:!(PF&&PF.g&&PF.g.on)})}); }catch(e){}
+  setTimeout(()=>{b.disabled=false;},1200); });
+async function pollPerf(){
+  try{ PF=await (await fetch('/perf',{cache:'no-store'})).json(); pfErr=0; }catch(e){ if(++pfErr>=3) PF=null; }
+  try{ renderPerf(); }catch(e){ console.error(e); }
+  setTimeout(pollPerf,onPerf()?1000:3000);
+}
 async function poll(){
   try{
     const r=await fetch('/state'+(st.v!=null?'?v='+st.v:''),{cache:'no-store'});
@@ -428,8 +576,9 @@ $('updbtn').addEventListener('click',async()=>{
   }catch(e){ $('updtxt').textContent='更新失敗：連不到筆電'; }
   b.disabled=false;
 });
-render(); poll(); checkUpd(); setInterval(checkUpd,600000);
-const ro=new ResizeObserver(()=>{fitZone(); renderMix(); renderEye(); renderGame(); renderOpp(); renderBat();}); ro.observe($('pager'));
+render(); poll(); pollPerf(); checkUpd(); setInterval(checkUpd,600000);
+if(location.hash==='#perf') requestAnimationFrame(()=>{ pager.style.scrollBehavior='auto'; pager.scrollLeft=(PAGES.length-1)*pager.clientWidth; pager.style.scrollBehavior=''; });   // 加 #perf 直接開效能頁（平板、第二支手機）
+const ro=new ResizeObserver(()=>{fitZone(); renderMix(); renderEye(); renderGame(); renderOpp(); renderBat(); renderPerf();}); ro.observe($('pager'));
 }
 </script>
 </body>

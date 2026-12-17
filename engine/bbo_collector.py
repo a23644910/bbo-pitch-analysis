@@ -1441,7 +1441,6 @@ def main(argv=None):
     p.add_argument("--no-hud", action="store_true", help="不開手機提示")
     p.add_argument("--no-dxcam", action="store_true", help="不用 dxcam 截圖（改回 mss）")
     p.add_argument("--no-admin", action="store_true", help="不要求系統管理員權限（收不到你在遊戲裡按的鍵）")
-    p.add_argument("--key-hook", action="store_true", help="按鍵改用鍵盤勾子收（2.0.69 以前的做法；會讓按鍵晚一點才到遊戲）")
     p.add_argument("--no-perfmon", action="store_true", help="不開即時效能監看（手機「效能」頁、資源讓路）")
     p.add_argument("--perf", action="store_true", help="每 15 秒多印一行：每一圈各段花幾 ms、收集器用多少 CPU（找效能瓶頸用）")
     p.add_argument("--after-update", action="store_true", help=argparse.SUPPRESS)
@@ -1466,7 +1465,7 @@ def main(argv=None):
     lower_priority()
     cv2.setNumThreads(1)        # v2.0.70：影像運算只用一個核心，不把每個核心都吵醒跟遊戲搶（每次只看小區域，多核心也不會比較快）
     source = ScreenSource(args.monitor) if args.whole_screen else GameSource(args.title, use_dxcam=not args.no_dxcam)
-    hotkeys = Hotkeys(hook=args.key_hook)
+    hotkeys = Hotkeys()
     hotkeys.source = source
     try:
         run(args, source, hotkeys)

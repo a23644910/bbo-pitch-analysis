@@ -487,8 +487,7 @@ GAME_KEYS = set('wasdzxc')    # 遊戲用的鍵：打擊 A／S／D 三種揮棒�
 # v2.0.67：輪詢（GetAsyncKeyState）看的鍵——不經過鍵盤勾子，勾子被 Windows 拿掉也看得到
 POLL_VK = {'w': 0x57, 'a': 0x41, 's': 0x53, 'd': 0x44, 'z': 0x5A, 'x': 0x58, 'c': 0x43,
            'up': 0x26, 'down': 0x28, 'left': 0x25, 'right': 0x27}
-FUNC_VK = {'f8': 0x77, 'f10': 0x79}      # 手動截圖、停止（v2.0.70：也用輪詢看）
-POLL_HZ = 100             # 每秒查幾次（每次 13 個鍵，不到 0.05 ms；v2.0.70 以前 50）
+POLL_HZ = 50              # 每秒查幾次（每次 11 個鍵，約 0.1 ms）
 HOOK_GRACE = 0.5          # 輪詢看到按下後，等勾子收到同一個鍵最多幾秒（勾子慢一點也算收到）
 HOOK_MISS_RESTART = 3     # 輪詢看到、勾子沒收到，連續幾次就重裝勾子
 HOOK_MAX_RESTART = 3      # 重裝幾次還是收不到 → 這次改用輪詢記
@@ -501,12 +500,9 @@ class Hotkeys:
     之後整場都收不到；收集器是「低於標準優先順序」、晚上又開直播（CPU 忙），以前勾子裡面每個鍵還要開檔寫一行 → 很可能是這個。
     現在：勾子裡面只記在記憶體（背景每 0.25 秒寫 keys.jsonl）、收鍵的執行緒提高優先順序；另外每秒 50 次用 GetAsyncKeyState 直接看
     遊戲鍵有沒有按下（不經過勾子）：看到按下、勾子 0.5 秒內沒收到，連續 3 次 → 重裝勾子；重裝 3 次還是收不到 → 這次改用輪詢記
-    （時間差最多 0.02 秒，keys.jsonl 標 "src": "poll"）。勾子漏掉的那幾下也用輪詢補上，不會少。
-    **v2.0.70：預設不裝勾子，只用輪詢**（每秒 100 次）。勾子會讓「每一個」按鍵先等收集器處理完才交給遊戲：收集器在球飛的時候
-    最忙（每秒 30 圈，截圖＋辨識），你揮棒那一下就會晚到，遊戲幀數卻看不出來（使用者 12/17：揮棒時常有微微的 lag；
-    tools\\dev\\key_latency.py 量得到）。輪詢只是自己去看鍵有沒有按著，不擋在按鍵和遊戲中間。要用回勾子：--key-hook。"""
+    （時間差最多 0.02 秒，keys.jsonl 標 "src": "poll"）。勾子漏掉的那幾下也用輪詢補上，不會少。"""
 
-    def __init__(self, tab_delay=0.35, tab_gap=3.0, listen=True, hook=False):
+    def __init__(self, tab_delay=0.35, tab_gap=3.0, listen=True):
         self.game_keys = collections.deque(maxlen=400)   # (時間, 鍵)：遊戲在前面時按下的遊戲鍵（記你什麼時候按、按哪一種揮；只記這幾個鍵）
         self.key_events = collections.deque(maxlen=800)  # (時間, 鍵, 'down'／'up')：按下、放開都記（投球按住多久＝集氣）
         self._down = set()                                # 勾子記成按著的鍵
@@ -536,16 +532,7 @@ class Hotkeys:
         self._lock = threading.Lock()
         self._poll_stop = False
         self._poll_thread = None
-        self._fdown = set()
-        self._polled = False
         if not listen:
-            return
-        if not hook and IS_WIN:
-            self.mode = 'poll'
-            print("[熱鍵] F8 手動截圖、F10 停止（按鍵用看的，不擋在你的鍵盤和遊戲中間）")
-            self._poll_thread = threading.Thread(target=self._poll_loop, name='bbo-keypoll', daemon=True)
-            self._poll_thread.start()
-            boost_thread(self._poll_thread)
             return
         try:
             from pynput import keyboard
@@ -673,25 +660,8 @@ class Hotkeys:
     def poll_once(self, now, state):
         """看一次遊戲鍵現在有沒有按著（state(vk) → GetAsyncKeyState 的值）；勾子沒收到的補上、勾子一直收不到就重裝"""
         fg = None
-        first, self._polled = not self._polled, True
-        if self.listener is None:               # 沒裝勾子：F8、F10 也用看的
-            for name, vk in FUNC_VK.items():
-                down = bool((state(vk) or 0) & 0x8000)
-                if down and name not in self._fdown and not first:
-                    if name == 'f8':
-                        self.manual = True
-                    else:
-                        self.stop = True
-                (self._fdown.add if down else self._fdown.discard)(name)
         for name, vk in POLL_VK.items():
-            v = state(vk) or 0
-            down = bool(v & 0x8000)
-            if not down and v & 1 and self.mode == 'poll' and not first and name not in self._pdown and self._fg():
-                self.stats['poll'] += 1         # 兩次之間按下又放開（不到 0.01 秒的快按）：Windows 記著「上次看過之後按過」
-                self.stats['tap'] += 1
-                self._record(now, name, 'down', 'poll')
-                self._record(now, name, 'up', 'poll')
-                continue
+            down = bool((state(vk) or 0) & 0x8000)
             if down and name not in self._pdown:
                 self._pdown.add(name)
                 if fg is None:

@@ -1,0 +1,283 @@
+# -*- coding: utf-8 -*-
+"""即時效能監看（v2.0.70）：假時間、假的幀數和網路。真的 Windows 功能在 tests/win_perf_check.py。
+  python tests/test_perfmon.py [--serve 8770 [--scene ok|frame|wifi|server|new]]     # --serve：開假資料的手機網頁看版面
+"""
+import json
+import os
+import random
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'engine'))
+os.environ['BBO_DATA'] = tempfile.mkdtemp()
+import perf_guard
+import perf_win as W
+import perfmon
+from perfmon import Monitor, PmParser
+
+fails = []
+
+
+def ck(name, ok, info=''):
+    print(f"  {'OK ' if ok else '錯 '} {name} {info if not ok else ''}")
+    if not ok:
+        fails.append(name)
+
+
+UT = 1797426000.0         # unix − perf_counter（假的）
+
+
+def play(sec=90, fps=180, hitch=(), gw_bad=(), inet_bad=(), game_bad=(), pitches=(), grab_hurt=0.0, seed=1, hz=144, udp=False,
+         capped=False, frames=True):
+    """假的一段比賽：hitch＝[(第幾秒, ms, gpu 幾成)]；*_bad＝[(從, 到)] 那段網路掉包、跳高；pitches＝[(◎ 第幾秒, 球種, 揮棒時間 or None)]"""
+    rnd, m = random.Random(seed), Monitor(hz)
+    m.game_on, m.fstate = True, 'run' if frames else 'need_pm'
+    m.on_state({'in': True, 'fly': False, 'ut': UT, 'pc': 0.0})
+    m.iface = {'wifi': True, 'sig': 78, 'band': '5G', 'rate': 866, 'down': 0.4, 'up': 0.2}
+    t, hs, nextp, nextl, nextr = 0.0, sorted(hitch), 0.0, 0.0, 0.0
+    grabs = []
+    for s in range(int(sec)):
+        while nextl < s + 1:
+            m.on_loop(nextl, 0.013, 0.028, 0.1)
+            grabs.append((nextl, nextl + 0.013))
+            nextl += 0.1
+        gi = 0
+        loc = [g for g in grabs if g[0] >= s - 0.2]
+        while frames and t < s + 1:
+            ms = (1000 / fps) * (1 if capped else rnd.uniform(.85, 1.2))
+            gpu = 0.5
+            if hs and t >= hs[0][0]:
+                _, ms, gpu = hs.pop(0)
+            while gi < len(loc) and loc[gi][1] < t:
+                gi += 1
+            if grab_hurt and gi < len(loc) and loc[gi][0] < t + ms / 1000:
+                ms += grab_hurt
+            m.on_frame((t, t + ms / 1000, ms, ms * gpu, ms * .6, 24 + rnd.random() * 6 if rnd.random() < .1 else None, 'A'))
+            t += ms / 1000
+        while nextp < s + 1:
+            def net(base, bads):
+                if any(a <= nextp <= b for a, b in bads):
+                    return None if rnd.random() < .35 else base + rnd.uniform(40, 160)
+                return base + rnd.random() * 2
+            m.on_ping('gw', nextp, net(2, gw_bad))
+            m.on_ping('inet', nextp, net(8, tuple(inet_bad) + tuple(gw_bad)))
+            g = net(34, tuple(game_bad) + tuple(inet_bad) + tuple(gw_bad))
+            m.on_tcp(nextp, None if udp else {'rtt': g, 'retr': int(g is None), 'fresh': g is not None}, udp=2 if udp else 0)
+            nextp += 0.5
+        if nextr <= s:
+            m.on_res({'cpu': 46, 'game': 21, 'ours': 6, 'dc': 2, 'perf': 128, 'ghz': 3.6, 'gpu': 62, 'gt': 74, 'ghot': False, 'mem': 58, 'free': 6.6,
+                      'ac': True, 'dvr': False, 'others': [('chrome', 3.1, 1e4), ('LINE', 1.2, 0)]})
+            nextr += 3
+        for i, (p, k, kt) in enumerate(pitches):
+            if s <= p + 2.6 < s + 1:
+                m.on_pitch({'idx': i + 1, 't0': p + UT, 'name': k, 'sp': '168', 'res': 'STRIKE', 'side': 'opp', 'swing': int(kt is not None), 'kt': kt})
+        m.tick(s + 1.0)
+    return m, float(int(sec))
+
+
+SWINGS = [(6 + i * 5.5, 'AP卡特球' if i % 2 else '四縫線', None if i % 5 == 4 else 0.1) for i in range(15)]
+
+
+def scene(name):
+    kw = {'ok': {}, 'frame': {'hitch': [(33.55, 64, .9), (50.1, 48, .3), (87.2, 71, .9)]}, 'wifi': {'gw_bad': [(70, 90)]},
+          'isp': {'inet_bad': [(72, 90)]}, 'server': {'game_bad': [(70, 90)]}, 'new': {'frames': False}}[name]
+    m, now = play(pitches=SWINGS, **kw)
+    m.guard = {'on': True, 'n': 14, 'names': ['chrome', 'LINE', 'OneDrive']}
+    if name == 'frame':
+        m.res.update(gt=88, gpu=99, ghot=True, cpu=71, ac=True)
+    if name == 'wifi':
+        m.iface.update(band='2.4G', sig=46)
+    if name == 'ok':
+        m.speed = {'down': 312.4, 'up': 98.1, 'load': 14, 't': 0}
+    return m, now
+
+
+def main():
+    print('PresentMon 的 CSV')
+    p = PmParser(1e7)
+    p.feed('Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,TimeInQPC,MsBetweenSimulationStart,'
+           'MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,MsRenderPresentLatency,MsUntilDisplayed,CPUStartQPC,MsBetweenAppStart,MsCPUBusy,MsCPUWait,'
+           'MsGPULatency,MsGPUTime,MsGPUBusy,MsGPUWait,MsAnimationError,AnimationTime,MsFlipDelay,MsAllInputToPhotonLatency,MsClickToPhotonLatency')
+    f = p.feed('AceClient.exe,10,0x1,D3D9,0,0,1,Hardware: Legacy Flip,100000000,NA,5.0,5,0.1,1,8,99900000,5,4,1,1,3,2.5,.5,NA,NA,0,23.5,NA')
+    ck('2.6：時間、ms、顯示卡、按鍵到畫面', f and abs(f[1] - 10) < 1e-9 and abs(f[0] - 9.995) < 1e-9 and f[2] == 5 and f[3] == 2.5 and f[5] == 23.5, f)
+    p = PmParser(1e7)
+    p.feed('Application,ProcessID,SwapChainAddress,CPUStartQPC,FrameTime,CPUBusy,GPUBusy')
+    f = p.feed('AceClient.exe,10,0x1,100000000,16.0,9,8')
+    ck('2.0～2.2 的欄位（開始時間＋FrameTime）', f and f[0] == 10 and abs(f[1] - 10.016) < 1e-9 and f[5] is None, f)
+    ck('NA、亂掉的行不算', p.feed('AceClient.exe,10,0x1,NA,NA,NA,NA') is None and p.feed('warning: lost') is None)
+
+    print('順的時候')
+    m, now = scene('ok')
+    s = m.snapshot(now)
+    ck('幀數、1% low', 170 <= s['f']['fps'] <= 190 and 140 <= s['f']['low'] <= s['f']['fps'], s['f'])
+    ck('判斷：順、網路正常', s['v']['lv'] == 0 and s['v']['t'] == '順' and s['nk'] is None, s['v'])
+    ck('揮棒都順', s['sw']['n'] == s['sw']['ok'] == len([x for x in SWINGS if x[2] is not None and x[0] + 1.8 < 88]), s['sw'])
+    ck('JSON 送得出去、不到 8 KB', len(json.dumps(s, ensure_ascii=False).encode()) < 8000, len(json.dumps(s)))
+
+    print('遊戲卡')
+    m, now = scene('frame')
+    s = m.snapshot(now)
+    ck('三次卡頓、原因', m.hit_n == 3 and m.hit_by['gpu'] == 2 and m.hit_by['game'] == 1, (m.hit_n, dict(m.hit_by)))
+    ck('剛剛卡了 71 ms：顯示卡', s['v']['lv'] == 2 and '71' in s['v']['t'] and s['v']['s'].startswith('顯示卡'), s['v'])
+    bad = [(x['k'], x['ms']) for x in m.swings if x['bad'] == 'frame']
+    ck('那一下揮棒標成畫面卡（第 33、50 秒）', bad == [('AP卡特球', 64), ('四縫線', 48)], bad)
+    ck('照球種分', {x['k']: x['bad'] for x in m.by_type()} == {'四縫線': 1, 'AP卡特球': 1}, m.by_type())
+    ck('1% low 抓得到、平均看不出來', m.whole_frames()['fps'] > 165 and m.whole_frames()['hit'] == 3, m.whole_frames())
+
+    print('網路：壞在哪一段')
+    for nm, k in (('wifi', 'wifi'), ('isp', 'isp'), ('server', 'server')):
+        m, now = scene(nm)
+        v = m.snapshot(now)['v']
+        ck(f'{nm} → {k}', v['k'] == k and v['lv'] == 2, v)
+    m, now = play(90, gw_bad=())
+    for i in range(40):
+        m.on_ping('gw', 90 - 20 + i * .5, None if i % 3 == 0 else 60)        # 路由器懶得回 ping，外網、遊戲都沒事
+    ck('路由器 ping 亂但外網沒事 → 不算', m.net_verdict(now)[0] == 0, m.net_verdict(now))
+    m, now = play(90)
+    for i in range(40):
+        m.on_ping('inet', 70 + i * .5, None if i % 4 == 0 else 8)
+    ck('外網 ping 掉、遊戲連線正常 → 不嚇人', m.net_verdict(now)[0] == 0 and '遊戲連線沒事' in m.net_verdict(now)[2], m.net_verdict(now))
+    m, now = play(60, udp=True)
+    ck('遊戲用 UDP：量不到就說量不到', m.snapshot(now)['kind'] == 'udp' and m.snapshot(now)['net']['game'] is None)
+    m, _ = play(120, gw_bad=[(60, 90)], pitches=[(70, 'AP卡特球', .1), (20, '滑球', .1)])
+    ln = m.lines()
+    ck('整場摘要寫壞在哪、幾秒', any('不穩的時間：你這邊' in x for x in ln), ln)
+    ck('揮棒網路卡', m.swing_stats()['net'] == 1 and m.swing_stats()['ok'] == 1, m.swing_stats())
+
+    print('分析程式有沒有拖慢遊戲')
+    m, now = play(100)
+    c = m.capture()
+    ck('沒影響 → 不怪它', c['n'] >= 300 and c['hurt'] is False and not m.yielded, c)
+    m, now = play(100, grab_hurt=6.0)
+    c = m.capture()
+    ck('截圖時每幀多 6 ms → 抓得到、叫它慢下來', c['hurt'] and c['what'] == 'grab' and m.yielded and c['busy'] - c['idle'] > 4, c)
+    m, now = play(100, fps=60, hz=60, capped=True, hitch=[(x + .37, 40, .3) for x in range(5, 95, 3)])
+    ck('60 幀、隨便哪裡都會卡（跟截圖無關）→ 不怪它', m.capture()['hurt'] is False, m.capture())
+    m, now = play(20, grab_hurt=6.0)
+    ck('次數不夠不下結論', m.capture()['hurt'] is None, m.capture())
+
+    print('提醒')
+    m, now = scene('ok')
+    m.res.update(ac=False, dvr=True, others=[('chrome', 12, 5e6)], free=.8, gpu=1)
+    m.iface.update(band='2.4G', down=22)
+    w = m.warnings(now)
+    ck('沒插電、背景錄製、2.4G、背景程式、下載、記憶體、內顯', len(w) == 7 and w[0].startswith('沒插電') and any('chrome' in x and '下載' in x for x in w), w)
+    m, now = play(20, fps=216, hz=60)
+    ck('幀數沒鎖', any('沒鎖' in x for x in m.warnings(now)), m.warnings(now))
+
+    print('資源讓路')
+
+    class Api:
+        def __init__(self):
+            self.t = {10: [W.NORMAL, 2, 1.0, r'D:\Games\BBO\AceClient.exe'], 11: [W.NORMAL, 2, 1.0, r'D:\Games\BBO\guard.exe'],
+                      20: [W.NORMAL, 2, 2.0, r'C:\Users\a\AppData\Local\Discord\app\Discord.exe'], 30: [W.NORMAL, 2, 3.0, r'C:\Program Files\Google\Chrome\chrome.exe'],
+                      31: [W.BELOW_NORMAL, 2, 3.1, r'C:\Program Files\LINE\LINE.exe'], 40: [W.NORMAL, 2, 4.0, r'C:\Windows\explorer.exe'],
+                      41: [W.NORMAL, 2, 4.0, r'C:\Program Files\NVIDIA Corporation\NvContainer\nvcontainer.exe'], 50: [W.NORMAL, 2, 5.0, r'C:\py\python.exe'],
+                      51: [W.NORMAL, 2, 5.0, r'C:\py\python.exe'], 60: [W.NORMAL, 2, 6.0, r'C:\Program Files\Service\svc.exe'], 70: [W.HIGH, 2, 7.0, r'C:\x\hi.exe'],
+                      80: [W.NORMAL, 2, 8.0, r'C:\obs\obs64.exe']}
+
+        def session_of(self, pid):
+            return 0 if pid == 60 else 1
+
+        def get_priority(self, pid):
+            return tuple(self.t[pid]) if pid in self.t else None
+
+        def set_priority(self, pid, pr, io=None, eco=None, created=None):
+            if pid not in self.t or (created is not None and self.t[pid][2] != created):
+                return False
+            self.t[pid][0] = pr
+            if io is not None:
+                self.t[pid][1] = io
+            return True
+    api = Api()
+    path = os.path.join(os.environ['BBO_DATA'], 'perf', 'guard_state.json')
+    procs = [(p, 50 if p == 51 else 1, v[3].rsplit('\\', 1)[1]) for p, v in api.t.items()]
+    before = {p: v[:2] for p, v in api.t.items()}
+    g = perf_guard.Guard(path, api)
+    keep = perf_guard.family(procs, 50) | {10}
+    g.apply(procs, 10, keep)
+    low = {p for p, v in api.t.items() if v[0] == W.IDLE}
+    ck('只降 Chrome、LINE；遊戲、防外掛、Discord、OBS、Windows、驅動、分析程式都不碰', low == {30, 31} and api.t[30][1] == 1, low)
+    ck('名字', g.names() == ['chrome', 'LINE'], g.names())
+    g.apply(procs, 10, keep)
+    g2 = perf_guard.Guard(path, api)                     # 收集器被強制關掉 → 下次開
+    ck('被強制關掉，下次開先改回來', g2.restore_leftovers() == 2 and {p: v[:2] for p, v in api.t.items()} == before)
+    g2.apply(procs, 10, keep)
+    api.t[30][2] = 9.9                                    # pid 被別的程式重用
+    api.t[30][0] = W.NORMAL
+    g2.restore()
+    ck('改回來；pid 被重用的不碰', api.t[31][:2] == before[31] and api.t[30][0] == W.NORMAL and not os.path.exists(path))
+
+    print('安裝 PresentMon')
+    import io
+    op = lambda req, timeout=0: io.BytesIO(b'not the real file')
+    try:
+        perfmon.install_presentmon(os.environ['BBO_DATA'], op)
+        ck('指紋不對不裝', False)
+    except RuntimeError as e:
+        ck('指紋不對不裝', '指紋' in str(e) and not any(x.endswith('.exe') for x in os.listdir(os.environ['BBO_DATA'])))
+    import hashlib
+    q = perfmon.install_presentmon(os.environ['BBO_DATA'], op, sha=hashlib.sha256(b'not the real file').hexdigest())
+    ck('指紋對就裝、找得到', perfmon.find_presentmon(os.environ['BBO_DATA']) == q)
+
+    print('整個流程：收集器 ↔ 監看程式 ↔ 手機')
+    out = tempfile.mkdtemp()
+    link = perfmon.Link(out)
+    import types
+    import hud_server
+    h = hud_server.HudServer.__new__(hud_server.HudServer)
+    h.perf, h.port, h.html, h.boot, h.v = link, 18790, b'', 1, 1
+    h.matcher, h.db = None, types.SimpleNamespace(folder=out)
+    port = h.start()
+    t0 = time.perf_counter()
+    while link.ver < 3 and time.perf_counter() - t0 < 15:
+        t = time.perf_counter()
+        link.loop(t, .01, .02, .1, True, False, 4321)
+        time.sleep(.1)
+    link.pitch({'unix_time': time.time() - 3, 'idx': 1, 'pitch': 'AP卡特球', 'speed': '170', 'result': 'STRIKE', 'pitcher_side': 'opp', 'swing': '1',
+                'key_swing': 'S', 'key_t': '0.2'})
+    link.pitch({'unix_time': '', 'idx': 2})
+    d = json.loads(urllib.request.urlopen(f'http://127.0.0.1:{port}/perf').read())
+    ck('手機拿得到', d.get('on') is True and d.get('in') is True and 'v' in d, d)
+
+    def post(body, hdr):
+        r = urllib.request.Request(f'http://127.0.0.1:{port}/perf/cmd', data=json.dumps(body).encode(), headers=hdr, method='POST')
+        return json.loads(urllib.request.urlopen(r).read())['ok']
+    ck('指令要有標頭', post({'cmd': 'guard', 'on': False}, {}) is False and post({'cmd': 'guard', 'on': False}, {'X-BBO': '1'}) is True)
+    ck('不認得的指令不收', post({'cmd': 'kill', 'pid': 1}, {'X-BBO': '1'}) is False and post([1], {'X-BBO': '1'}) is False)
+    time.sleep(1.2)
+    ck('讓路開關記住了', json.load(open(os.path.join(perfmon.perf_dir(), 'settings.json')))['guard'] is False)
+    fin = link.stop()
+    ck('收尾：perf.json、perf_swings.csv', fin is not None and os.path.exists(os.path.join(out, 'perf.json')) and os.path.exists(os.path.join(out, 'perf_swings.csv')), fin)
+    ck('收尾後手機看到停了', json.loads(link.state()).get('off') == 1)
+    h.stop()
+    print('\n有錯：' + '、'.join(fails) if fails else '\n全部通過')
+    return 1 if fails else 0
+
+
+def serve(port, name):
+    """假資料的手機網頁（看版面用）"""
+    import types
+    import hud_server
+    m, now = scene(name)
+    h = hud_server.HudServer.__new__(hud_server.HudServer)
+    body = json.dumps(m.snapshot(now), ensure_ascii=False).encode()
+    h.perf = types.SimpleNamespace(state=lambda: body, command=lambda c: True)
+    h.port, h.boot, h.v, h.matcher = port, 1, 1, None
+    h.html = open(os.path.join(ROOT, 'engine', 'hud_live.html'), encoding='utf-8').read().encode()
+    h.db = types.SimpleNamespace(folder=tempfile.mkdtemp())
+    h.update_info = lambda: {'available': False}
+    h._payload = lambda: json.dumps({'v': '1.1', 'side': 'bat', 'mode': '1v1', 'hand': 'R', 'sb': {'inning': 3, 'half': '上', 'balls': 1, 'strikes': 2, 'outs': 1,
+                                     'score_away': 2, 'score_home': 1}, 'pitcher': None, 'player': None, 'pitches': [], 'recent': [], 'chase': []}).encode()
+    print('http://127.0.0.1:%d/#perf' % h.start(), flush=True)
+    threading.Event().wait()
+
+
+if __name__ == '__main__':
+    if '--serve' in sys.argv:
+        serve(int(sys.argv[sys.argv.index('--serve') + 1]), sys.argv[sys.argv.index('--scene') + 1] if '--scene' in sys.argv else 'ok')
+    sys.exit(main())

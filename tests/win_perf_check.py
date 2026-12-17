@@ -106,17 +106,33 @@ if '--presentmon' in sys.argv:
     ck('官方下載、指紋對', os.path.exists(exe), os.path.getsize(exe))
     game = subprocess.Popen([sys.executable, '-c', '''
 import os, time
-os.environ["SDL_RENDER_DRIVER"] = "direct3d"
 import pygame
-from pygame._sdl2.video import Window, Renderer
+from pygame._sdl2 import video
 pygame.init()
-w = Window("fake game", size=(320, 180)); r = Renderer(w, vsync=False)
+names = [d.name for d in video.get_drivers()]
+w = video.Window("fake game", size=(320, 180))
+r = None
+for n in ("direct3d", "direct3d11", "direct3d12", "opengl", "software"):
+    if n in names:
+        try:
+            r = video.Renderer(w, names.index(n), vsync=False); r.clear(); r.present(); break
+        except Exception as e:
+            print("driver", n, e, flush=True)
+print("fake game:", names, "->", n, flush=True)
 t0 = time.perf_counter(); n = 0
 while time.perf_counter() - t0 < 40:
     pygame.event.pump(); r.draw_color = (n % 255, 0, 0, 255); r.clear(); r.present(); n += 1
     time.sleep(0.120 if n % 200 == 0 else 0.010)
 '''])
     time.sleep(4)
+    print('     假遊戲還在嗎', game.poll() is None)
+    x = subprocess.run([exe, '--output_stdout', '--no_console_stats', '--qpc_time', '--timed', '4', '--terminate_after_timed', '--stop_existing_session',
+                        '--session_name', 'bbo_test'], capture_output=True, text=True, errors='replace', timeout=40)
+    ls = x.stdout.splitlines()
+    import collections
+    print('     PresentMon 看到的：', collections.Counter(q.split(',')[0] for q in ls[1:]).most_common(6), '｜', x.stderr[-400:])
+    print('     欄位：', ls[0] if ls else None)
+    print('     一行：', next((q for q in ls[1:] if q.lower().startswith('python')), ls[1] if len(ls) > 1 else None))
     pid = game.pid
     for q, pp, nm in W.processes():           # venv 的 python 會再開一層
         if pp == game.pid and nm.lower().startswith('python'):
