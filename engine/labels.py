@@ -284,3 +284,30 @@ def undo(since=None, kinds=None, db_main=None, log=print):
                 x['undone'] = _now()
         _write(e['_file'], lst)
     return n
+
+
+def main(argv=None):
+    """手動幫「新球種N」取正名（v2.0.72；Claude 看圖讀出來、只出現一次 Gemini 不取的那種）：
+        python engine/labels.py add 新球種129=SO-橫掃球 新球種132=H-二縫 [--space main]
+    寫進這台的別名檔（by＝manual），跟 Gemini 取的一樣可以 python engine/judge.py --undo --kind alias 拿掉。"""
+    import argparse
+    import sys
+    ap = argparse.ArgumentParser(description='手動幫「新球種N」取正名')
+    ap.add_argument('cmd', choices=['add'])
+    ap.add_argument('pairs', nargs='+', help='新球種N=正名')
+    ap.add_argument('--space', default='main', help='哪一個資料庫的編號（平常比賽＝main）')
+    a = ap.parse_args(argv)
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
+    n = 0
+    for p in a.pairs:
+        lab, _, name = p.partition('=')
+        lab, name = lab.strip(), name.strip()
+        ok = add_alias(a.space, lab, name, {'by': 'manual'})
+        n += ok
+        print(f"{lab} → {name}：{'寫好了' if ok else '沒寫（格式不對，或已經有正名）'}")
+    return 0 if n else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

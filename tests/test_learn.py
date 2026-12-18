@@ -301,6 +301,45 @@ if rec['promoted']:
     z = np.load(os.path.join(paths.LEARNED, 'release_model.npz'))
     check('換上的是用全部場次學的、舊的留一份', len(z['games']) == 3 and os.path.exists(os.path.join(paths.LEARNED, 'release_model.prev.npz')))
 check('出手判斷優先用 learned 裡的', movement.learned_model_path() == os.path.join(paths.LEARNED, 'release_model.npz'))
+# v2.0.72：重學的考法——以前拿「新的場次」當考題，新的只有一兩場時兩邊學的一模一樣、一定換上（12/15～12/18 好幾次一模一樣）
+# 現在最近幾場輪流當考題（考的那場兩邊都不學）：A＝只用現在學過的、B＝多了新的 → 新的場次讓別場猜錯就不換
+_real_build, _real_eval = brm.build, brm.evaluate_counts
+_built, _pairs = [], []
+BAD = 'bbo_20261212_210000'
+
+
+def _rec_build(groups, out_path, seed=1):
+    _built.append([g[0] for g in groups])
+    return _real_build(groups, out_path, seed)
+
+
+def _fake_eval(model, groups, seed=2):
+    names, f = _built[-1], groups[0][0]
+    _pairs.append((tuple(names), f))
+    return (100, 60 if BAD in names else 80, 10, 9)        # 學了壞的場次 → 別場猜錯變多
+
+
+bad = fake_game(BAD, 60, 9)
+brm.build, brm.evaluate_counts = _rec_build, _fake_eval
+try:
+    rec = nightly.retrain(holdout=4, log=lambda *a: None)
+finally:
+    brm.build, brm.evaluate_counts = _real_build, _real_eval
+check('重學考試：最近 4 場輪流當考題、考的那場兩邊都不學', rec.get('method') == 'folds' and len(rec['test']) == 4
+      and all(f not in names for names, f in _pairs) and rec.get('new') == [BAD], str(rec))
+check('重學考試：新的場次讓別場猜錯變多 → 不換（以前的考法只考新的那場，一定換上）',
+      rec['promoted'] is False and rec['acc_new'] < rec['acc_current']
+      and any(BAD in names for names, _ in _pairs) and any(BAD not in names for names, _ in _pairs), str(rec))
+_built.clear()
+_pairs.clear()
+shutil.rmtree(bad)
+good = fake_game('bbo_20261212_220000', 60, 10)
+rec = nightly.retrain(holdout=4, log=lambda *a: None)
+z = np.load(os.path.join(paths.LEARNED, 'release_model.npz'))
+check('重學考試：一般的新場次（真的資料、真的考）→ 沒有變差就換上、用全部場次學',
+      rec['promoted'] and rec['n_test'] > 0 and rec['acc_new'] - rec['acc_current'] >= nightly.MIN_GAIN
+      and 'bbo_20261212_220000' in [str(x) for x in z['games']], str(rec))
+shutil.rmtree(good)
 
 # ---- 5. 排程換到別台電腦（v2.0.49）：重學用的資料放雲端 learned\train、同一天只跑一台
 import time  # noqa: E402
@@ -391,6 +430,64 @@ check('測試（BBO_DATA）沒有金鑰 → 什麼都不開', aftergame.spawn(vi
 col_src = open(os.path.join(ROOT, 'engine', 'bbo_collector.py'), encoding='utf-8').read()
 check('收集器收尾改用 aftergame（放進資料庫幾場才決定學不學）',
       'aftergame.spawn(video=video, games_added=added)' in col_src and 'judge.spawn_background()' not in col_src)
+# v2.0.72（使用者 12/18：打完很快就關機，學習被中斷）：邊跑邊寫 log、學習狀態、收集器等它學完
+check('學習的輸出不經過緩衝（中途被關掉也看得出停在哪）', _spawned[0][1]['env'].get('PYTHONUNBUFFERED') == '1')
+check('開學習時先寫狀態「準備中」', aftergame.read_status().get('state') == 'starting')
+
+
+class _FakeProc:
+    def __init__(self, rcs):
+        self.rcs = list(rcs)
+
+    def poll(self):
+        return self.rcs.pop(0) if len(self.rcs) > 1 else self.rcs[0]
+
+
+def _run_wait(rcs, statuses, max_wait=aftergame.WAIT_MAX, ctrl_c_at=None):
+    clock, shown, it = [0.0], [], iter(statuses)
+
+    def _sleep(dt):
+        clock[0] += dt
+        if ctrl_c_at is not None and clock[0] >= ctrl_c_at:
+            raise KeyboardInterrupt
+        st = next(it, None)
+        if st:
+            aftergame.write_status(*st)
+    aftergame.write_status('starting', '準備中')
+    res = aftergame.wait(shown.append, proc=_FakeProc(rcs), max_wait=max_wait, now=lambda: clock[0], sleep=_sleep)
+    return res, shown
+
+
+res, shown = _run_wait([None, None, None, 0], [('running', 'Gemini 判讀'), ('running', '出手判斷重學'),
+                                               ('done', '', 'Gemini 取名字：球種 2；出手判斷換上新的')])
+check('等學習：每秒給一次狀態（哪一步、幾秒）→ 學完 done、帶摘要',
+      res == 'done' and [d['step'] for d in shown[:3]] == ['準備中', 'Gemini 判讀', '出手判斷重學']
+      and shown[-1]['state'] == 'done' and '球種 2' in shown[-1]['summary'] and shown[-1]['sec'] == 3, str(shown))
+res, shown = _run_wait([None, 1], [('failed', 'ValueError: x')])
+check('等學習：程式出錯結束 → failed（顯示哪裡錯）', res == 'failed' and shown[-1]['step'] == 'ValueError: x', str(shown))
+res, shown = _run_wait([None], [('running', 'Gemini 判讀')] * 10, max_wait=5)
+check('等學習：等太久 → 不等了（背景照樣跑）', res == 'timeout' and shown[-1]['state'] == 'timeout', str(shown[-1]))
+res, shown = _run_wait([None], [('running', 'Gemini 判讀')] * 10, ctrl_c_at=2)
+check('等學習：Ctrl+C → 不等了', res == 'skip' and shown[-1]['state'] == 'skip')
+res, shown = _run_wait([None, 0], [('skipped', '另一個學習還在跑')])
+check('等學習：上一次的學習還在跑（這次沒學）→ busy、不說學完了', res == 'busy')
+check('沒開學習 → 不等', aftergame.wait(lambda d: None, proc=None) is None or aftergame.LAST is not None)
+outl, got = [], []
+
+
+class _FakeHud:
+    def set_learn(self, d):
+        got.append(d)
+
+
+pr = aftergame.Printer(_FakeHud(), out=outl.append)
+for sec in range(0, 70):
+    pr({'state': 'running', 'step': 'Gemini 判讀' if sec < 40 else '學習報告', 'sec': sec, 'summary': ''})
+pr({'state': 'done', 'step': '學習報告', 'sec': 70, 'summary': '出手判斷沒換'})
+check('黑色視窗：換步驟、每 30 秒、學完才印（不是每秒）；手機每秒都給',
+      len(got) == 71 and len(outl) == 4 and '先別關機' in outl[0] and '可以關機' in outl[-1] and '出手判斷沒換' in outl[-1], str(outl))
+check('收集器：開了學習就等它學完（手機按更新要重開時不等；--no-wait-learn 不等）',
+      'aftergame.wait(aftergame.Printer(hud))' in col_src and 'hud.restart_requested' in col_src and '--no-wait-learn' in col_src)
 # --after-game：別台 18 小時內跑過也照跑；GitHub issue 隔 12 小時以上才整理
 with open(os.path.join(paths.LEARNED, 'nightly_last.json'), 'w', encoding='utf-8') as f:
     json.dump({'host': 'OTHER-PC', 'at': time.time() - 3600, 'when': '剛剛'}, f)
@@ -410,12 +507,15 @@ nightly.main(['--holdout', '1', '--after-game'])
 last = nightly.last_run()
 check('超過 12 小時 → 這次整理，記下整理的時間', time.time() - float(last.get('digest_at') or 0) < 60
       and '不到 12 小時' not in open(rp, encoding='utf-8').read(), str(last))
+st_ = aftergame.read_status()
+check('學習跑完寫狀態 done（收集器、手機看得到「學完了」）', st_.get('state') == 'done' and st_.get('pid') == os.getpid(), str(st_))
 # 同一台同時只跑一個（鎖檔）；鎖檔太舊當作上次沒結束乾淨
 os.remove(rp)
 with open(nightly._lock_path(), 'w') as f:
     f.write('1')
 nightly.main(['--holdout', '1', '--after-game'])
 check('另一個學習還在跑（鎖檔）→ 這次不跑', not os.path.exists(rp) and os.path.exists(nightly._lock_path()))
+check('另一個學習還在跑 → 狀態寫 skipped（收集器不會說學完了）', aftergame.read_status().get('state') == 'skipped')
 old_t = time.time() - (nightly.LOCK_MIN + 1) * 60
 os.utime(nightly._lock_path(), (old_t, old_t))
 nightly.main(['--holdout', '1', '--after-game'])

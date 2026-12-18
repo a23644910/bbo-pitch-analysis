@@ -276,9 +276,14 @@ st0 = json.load(open(digest._state_path(), encoding='utf-8'))
 nogh = digest.GitHub(transport=None)
 check('沒有權限時 ok=False', not nogh.ok)
 
+# v2.0.72：手動取正名（Claude 看圖讀出來、只出現一次 Gemini 不取的）
+rc = labels.main(['add', '新球種9=H-二縫', '新球種5=別的', '不是新球種=X'])
+check('手動取正名：寫進別名檔、記是手動；已經有正名的、格式不對的不寫', rc == 0 and labels.alias('main', '新球種9') == 'H-二縫'
+      and labels.aliases_full().get('main', {}).get('新球種9', {}).get('by') == 'manual' and labels.alias('main', '新球種5') == '強化curv')
 # ---- 拿掉自動取的名字 ----
 n = labels.undo(kinds=['alias'], log=lambda *a: None)
-check('undo：新球種正名拿掉', n == 2 and labels.alias('main', '新球種5') is None and labels.alias('main', '新球種7') is None)
+check('undo：新球種正名拿掉（手動的也可以）', n == 3 and labels.alias('main', '新球種5') is None and labels.alias('main', '新球種7') is None
+      and labels.alias('main', '新球種9') is None)
 n = labels.undo(log=lambda *a: None)
 meta = json.load(open(os.path.join(paths.DB, 'pitchers.json'), encoding='utf-8'))
 pl = json.load(open(os.path.join(paths.DB, 'players', 'pitchers.json'), encoding='utf-8'))

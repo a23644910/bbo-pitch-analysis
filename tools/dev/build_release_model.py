@@ -75,11 +75,11 @@ def load_game(g):
 
 
 def build(groups, out_path, seed=1):
-    """groups：[(名字, rows, tracks)] → 寫 npz，回傳 (球數, 球種數)"""
-    rng = random.Random(seed)
+    """groups：[(名字, rows, tracks)] → 寫 npz，回傳 (球數, 球種數)
+    v2.0.72：每個場次自己的亂數（名字當種子）→ 同一個場次不管跟哪些場次一起學，取樣都一樣（重學考試兩邊只差新場次）"""
     allx = []
-    for _, rows, tracks in groups:
-        allx += samples(rows, tracks, rng)
+    for name, rows, tracks in groups:
+        allx += samples(rows, tracks, random.Random(f'{seed}:{name}'))
     cnt = Counter(s[2] for s in allx if s[3] == 0)
     names = sorted(n for n, c in cnt.items() if c >= MIN_NAME and n and not n.startswith('新球種'))
     idx = {n: i for i, n in enumerate(names)}
@@ -93,6 +93,12 @@ def build(groups, out_path, seed=1):
 
 def evaluate(model, groups, seed=2):
     """拿 groups（沒學過的場次）考 model：比賽當下那兩種取樣 → (球數, 好球帶內外猜對率, ≥80% 說壞球的準度)"""
+    n, ok, sure, sure_ok = evaluate_counts(model, groups, seed)
+    return n, (ok / n if n else 0.0), (sure_ok / sure if sure else 0.0)
+
+
+def evaluate_counts(model, groups, seed=2):
+    """→ (球數, 猜對幾球, ≥80% 說壞球幾球, 其中真的在好球帶外幾球)"""
     rng = random.Random(seed)
     n = ok = sure = sure_ok = 0
     for _, rows, tracks in groups:
@@ -105,7 +111,7 @@ def evaluate(model, groups, seed=2):
             if pr >= movement.REL_SURE:
                 sure += 1
                 sure_ok += o
-    return n, (ok / n if n else 0.0), (sure_ok / sure if sure else 0.0)
+    return n, ok, sure, sure_ok
 
 
 def cv(groups, seed=1):

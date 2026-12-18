@@ -100,6 +100,17 @@ assert hud.matcher, '有直播資料庫的電腦要能當下比對'
 sb = {'visible': True, 'batting': 'home', 'balls': 0, 'strikes': 0, 'outs': 0, 'inning': 1, 'half': '上'}
 hud.update(sb, 'P0005', {'me_side': 'home', 'home': [], 'away': []}, 'U0007', 'R', ['U0007', 'U0008'])
 d = json.loads(hud._payload())
+assert d['learn'] is None, d['learn']                                  # 還在比賽：沒有學習那條
+v0 = hud.v
+hud.set_learn({'state': 'running', 'step': 'Gemini 判讀', 'sec': 3, 'summary': ''})
+hud.set_learn({'state': 'running', 'step': 'Gemini 判讀', 'sec': 4, 'summary': ''})
+assert hud.v == v0 + 1, (v0, hud.v)                                   # 秒數變不換版本號（手機自己往上加），換步驟才換
+assert json.loads(hud._payload())['learn']['step'] == 'Gemini 判讀'
+hud.set_learn({'state': 'done', 'step': '', 'sec': 70, 'summary': '出手判斷沒換'})
+assert hud.v == v0 + 2 and json.loads(hud._payload())['learn']['state'] == 'done'
+hud.learn = None
+hud.v += 1
+d = json.loads(hud._payload())
 vids = [p for p in d['pitches'] if p.get('src') == 'v']
 assert len(vids) == 20, len(vids)                                      # 這個人在直播投的 20 球都算進來
 assert sum(1 for p in vids if p['c'] == 'P0005') == 16, [p['c'] for p in vids]   # 同一張卡接上；天氣不同的那張不接
