@@ -817,12 +817,16 @@ def run(args, source, hotkeys=None):
             perf.start()
             if link is not None and last_loop is not None:
                 link.loop(*last_loop, t0 - last_loop[0], now - in_game_t <= IN_MATCH, flying, getattr(source, 'game_pid', None))
-                if link.yielded and not slowed:       # 量到分析程式真的拖慢遊戲 → 自己慢下來（這次開著的期間）
-                    slowed = True
-                    period, burst_fps = max(period, 0.2), min(burst_fps, 15)
+                if link.yielded != slowed:          # 量到分析程式真的拖慢遊戲 → 自己慢下來；v2.0.73：之後再比過看不出影響 → 改回來
+                    slowed = link.yielded
+                    if slowed:
+                        period, burst_fps = max(period, 0.2), min(burst_fps, 15)
+                        print("[效能] 量到截圖會拖慢遊戲 → 改成平常每秒 5 次、球在飛每秒 15 次")
+                    else:
+                        period, burst_fps = (max(base_period, 0.2), 15) if tracker.heavy else (base_period, BURST_FPS)
+                        print("[效能] 再比過看不出截圖拖慢遊戲 → 改回原本的速度")
                     tracker.burst_fps = burst_fps
-                    print("[效能] 量到截圖會拖慢遊戲 → 這次改成平常每秒 5 次、球在飛每秒 15 次")
-                    log("yield", 0, now)
+                    log("yield" if slowed else "unyield", 0, now)
             if hotkeys is not None and hotkeys.stop:
                 print("[紀錄] 收到 F10，停止")
                 break

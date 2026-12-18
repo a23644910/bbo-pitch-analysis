@@ -32,7 +32,7 @@ UT = 1797426000.0         # unix − perf_counter（假的）
 
 
 def play(sec=90, fps=180, hitch=(), gw_bad=(), inet_bad=(), game_bad=(), pitches=(), grab_hurt=0.0, seed=1, hz=144, udp=False,
-         capped=False, frames=True):
+         capped=False, frames=True, hurt_until=None):
     """假的一段比賽：hitch＝[(第幾秒, ms, gpu 幾成)]；*_bad＝[(從, 到)] 那段網路掉包、跳高；pitches＝[(◎ 第幾秒, 球種, 揮棒時間 or None)]"""
     rnd, m = random.Random(seed), Monitor(hz)
     m.game_on, m.fstate = True, 'run' if frames else 'need_pm'
@@ -54,7 +54,7 @@ def play(sec=90, fps=180, hitch=(), gw_bad=(), inet_bad=(), game_bad=(), pitches
                 _, ms, gpu = hs.pop(0)
             while gi < len(loc) and loc[gi][1] < t:
                 gi += 1
-            if grab_hurt and gi < len(loc) and loc[gi][0] < t + ms / 1000:
+            if grab_hurt and (hurt_until is None or t < hurt_until) and gi < len(loc) and loc[gi][0] < t + ms / 1000:
                 ms += grab_hurt
             m.on_frame((t, t + ms / 1000, ms, ms * gpu, ms * .6, 24 + rnd.random() * 6 if rnd.random() < .1 else None, 'A'))
             t += ms / 1000
@@ -147,18 +147,94 @@ def main():
     ln = m.lines()
     ck('整場摘要寫壞在哪、幾秒', any('不穩的時間：你這邊' in x for x in ln), ln)
     ck('揮棒網路卡', m.swing_stats()['net'] == 1 and m.swing_stats()['ok'] == 1, m.swing_stats())
+    m, _ = play(200, inet_bad=[(40, 70), (120, 150)])
+    eps = m.final()['net_episodes']
+    ln = m.lines()
+    ck('網路不穩的時段（v2.0.73）：兩段分開、記外網最高、這台沒在傳 → 說可能是家裡別的裝置或外線',
+       len(eps) == 2 and all(e['sec'] >= 20 and (e['max_ms'] or 0) > 40 for e in eps)
+       and any('網路不穩的時段' in x and '家裡別的裝置' in x for x in ln), (eps, ln))
+    m.iface['up'] = 12.0
+    ck('比賽中這台在上傳 → 提醒（上傳塞滿也會讓 ping 跳高）', any('背景在上傳 12 Mbps' in w for w in m.warnings(200)), m.warnings(200))
+    ck('每 10 秒那一列多記上傳、讀寫最多的程式', perfmon.Monitor.ROW[-2:] == ['up_mbps', 'busy_io_mbs'] and len(m.rows[-1]) == len(perfmon.Monitor.ROW), m.rows[-1])
+    m, _ = play(120, inet_bad=[(40, 90)])
+    m.iface['up'] = 6.0
+    m.res['others'] = [('GoogleDriveFS', 2.0, 9e5)]
+    for k in range(5):
+        m._episode(95 + k, 'isp')
+    e = m.episodes_out()[-1]
+    ck('網路不穩那段這台在上傳 → 也記那時讀寫最多的程式（v2.0.73）', e['io'] == ['GoogleDriveFS'] and any('讀寫最多：GoogleDriveFS' in x for x in m.lines()),
+       (e, [x for x in m.lines() if '時段' in x]))
 
-    print('分析程式有沒有拖慢遊戲')
-    m, now = play(100)
-    c = m.capture()
-    ck('沒影響 → 不怪它', c['n'] >= 300 and c['hurt'] is False and not m.yielded, c)
+    print('分析程式有沒有拖慢遊戲（v2.0.73：≥1500 次、差要夠明顯、開頭 2 分鐘不算、封頂、每段重算、會改回來）')
+    long = int(perfmon.CAP_SKIP + perfmon.CAP_MIN / 10 + 20)
+    m, now = play(long)
+    c = m.capture(whole=True)
+    ck('沒影響 → 不怪它', c['n'] >= perfmon.CAP_MIN and c['hurt'] is False and not m.yielded and not m.yield_log, c)
+    m, now = play(long, grab_hurt=6.0)
+    c = m.capture(whole=True)
+    ck('截圖時每幀多 6 ms → 抓得到、叫它慢下來', c['hurt'] and c['what'] == 'grab' and m.yielded and c['busy'] - c['idle'] > 4
+       and m.yield_log and m.yield_log[0][1] is True, (c, m.yield_log))
+    m, now = play(long, fps=60, hz=60, capped=True, hitch=[(x + .37, 40, .3) for x in range(5, long - 5, 3)])
+    ck('60 幀、隨便哪裡都會卡（跟截圖無關）→ 不怪它', m.capture(whole=True)['hurt'] is False and not m.yielded, m.capture(whole=True))
     m, now = play(100, grab_hurt=6.0)
-    c = m.capture()
-    ck('截圖時每幀多 6 ms → 抓得到、叫它慢下來', c['hurt'] and c['what'] == 'grab' and m.yielded and c['busy'] - c['idle'] > 4, c)
-    m, now = play(100, fps=60, hz=60, capped=True, hitch=[(x + .37, 40, .3) for x in range(5, 95, 3)])
-    ck('60 幀、隨便哪裡都會卡（跟截圖無關）→ 不怪它', m.capture()['hurt'] is False, m.capture())
-    m, now = play(20, grab_hurt=6.0)
-    ck('次數不夠不下結論', m.capture()['hurt'] is None, m.capture())
+    ck('開頭 2 分鐘不下結論（就算真的有影響；12/17 開場 42 秒就判定拖慢）', m.capture() is None and not m.yielded, m.capture())
+    flagged = []
+    for sd in range(1, 6):      # 常常亂卡（跟截圖無關、每 0.1 秒 15% 機會卡 30～90 ms）→ 不怪它
+        rr = random.Random(100 + sd)
+        hs = [(x / 10 + rr.random() / 10, rr.uniform(30, 90), .3) for x in range(20, long * 10 - 10) if rr.random() < 0.15]
+        m, now = play(long, fps=140, hitch=hs, seed=sd)
+        flagged.append(bool(m.yield_log) or m.capture(whole=True)['hurt'])
+    ck('常常亂卡、跟截圖無關（5 種亂數）→ 都不怪它', not any(flagged), flagged)
+    # 12/17 筆電：開場載入卡 2.8 秒、接著 175、83、68 ms（每 10 秒最慢一幀）；2.0.71 開場 42 秒就判成拖慢、整場降成每秒 5 次，
+    # 整場比下來卻看不出影響。那 42 秒為什麼判成拖慢量不到（逐幀沒存；這裡的假資料用舊規則也不會誤判）→ 開頭不判、每段重算、會改回來
+    load = [(0.5, 2786.7, .1), (11.0, 175.1, .2), (21.0, 83.0, .2), (35.0, 68.1, .2)] + [(x + .21, 110, .2) for x in range(150, long, 41)]
+    m, now = play(long, hitch=load)
+    ck('開場載入卡 2.8 秒、偶爾換局卡 → 不怪它', not m.yielded and not m.yield_log and m.capture(whole=True)['hurt'] is False, m.yield_log)
+    m, now = play(long, grab_hurt=6.0, hurt_until=60)
+    ck('只有開頭 1 分鐘截圖會拖慢（之後沒有）→ 不放慢整場', not m.yield_log, m.yield_log)
+    m, now = play(long + 2 * perfmon.CAP_MIN // 10 + 30, grab_hurt=6.0, hurt_until=long)
+    ck('慢下來之後再比過看不出影響 → 改回來', [x[1] for x in m.yield_log] == [True, False] and not m.yielded, m.yield_log)
+    ck('記下那時候比的數字（之後查得到為什麼）', m.yield_log[0][2]['n'] >= perfmon.CAP_MIN and m.yield_log[0][2]['busy'] > m.yield_log[0][2]['idle'],
+       m.yield_log[0])
+    fin = m.final()
+    ck('摘要記得有慢下來過、幾點改回來', fin['yielded'] is True and len(fin['yield_log']) == 2 and any('改回來' in x for x in fin['lines']),
+       (fin['yielded'], fin['lines'][-1:]))
+
+    print('卡頓在一球的哪個時候（v2.0.73）')
+    pits = [(20.0 + i * 10, '四縫線', None) for i in range(6)]
+    hz_ = [(19.0, 40, .2), (20.2, 40, .2), (22.0, 40, .2), (25.5, 40, .2), (29.3, 40, .2), (30.1, 40, .2), (32.5, 40, .2), (85.0, 40, .2)]
+    m, now = play(90, pitches=pits, hitch=hz_)
+    rows, ph = m.hit_phases()
+    got = [r[4] for r in rows]
+    ck('出手前、球在飛、結果、兩球之間分得開（兩球的範圍重疊時算球在飛／出手前）',
+       got == ['pre', 'flight', 'after', 'between', 'pre', 'flight', 'after', 'between'], got)
+    ck('每分鐘幾次：兩球之間攤的時間長', ph['flight']['n'] == 2 and ph['flight']['per_min'] > ph['between']['per_min'], ph)
+    ck('離 ◎ 幾秒', abs(rows[0][3] + 1.0) < .02 and abs(rows[1][3] - .2) < .02, rows[:2])
+    ck('摘要多一行', any(x.startswith('卡頓在什麼時候') for x in m.lines()), m.lines())
+    sw = [x for x in m.pitches if x['idx'] == 1]
+    ck('每一球也記出手前 2 秒最慢一幀', sw and sw[0]['pre_ms'] == 40, sw)
+    out = tempfile.mkdtemp()
+    perfmon.write_game(out, m, m.final())
+    import csv as _csv
+    with open(os.path.join(out, 'perf_hitches.csv'), encoding='utf-8-sig') as f:
+        hr = list(_csv.DictReader(f))
+    ck('perf_hitches.csv：每一次一行', len(hr) == 8 and hr[0]['phase'] == 'pre' and float(hr[0]['time']) > UT, hr[:1])
+
+    print('遊戲連線不在遊戲視窗那個程式上（v2.0.73）')
+    m = Monitor(144)
+    m.on_tcp(1.0, {'rtt': 30, 'retr': 0, 'fresh': True, 'proc': 'SPVPLoader.exe'})
+    ck('記下連線是哪個程式的', m.game_net.get('proc') == 'SPVPLoader.exe' and m.final()['game_net']['proc'] == 'SPVPLoader.exe', m.game_net)
+    svc = perfmon.Service.__new__(perfmon.Service)
+    procs = [(10, 5, 'AceClient.exe'), (11, 10, 'crash.exe'), (5, 4, 'SPVPLoader.exe'), (6, 4, 'chrome.exe'), (7, 1, 'ace_net.exe'), (4, 0, 'System')]
+    paths = {10: r'D:\Games\BBO\AceClient.exe', 5: r'D:\Games\BBO\SPVPLoader.exe', 6: r'C:\Program Files\Chrome\chrome.exe',
+             7: r'D:\Games\BBO\bin\ace_net.exe', 11: r'D:\Games\BBO\crash.exe'}
+    old = W.get_priority
+    W.get_priority = lambda p: (W.NORMAL, 2, 1.0, paths[p]) if p in paths else None
+    try:
+        fam = svc.game_family(10, procs)
+    finally:
+        W.get_priority = old
+    ck('遊戲開出來的＋裝在遊戲資料夾的（啟動器）都找；別的程式不找', set(fam) == {10, 11, 5, 7}, fam)
 
     print('提醒')
     m, now = scene('ok')
@@ -252,6 +328,13 @@ def main():
     time.sleep(1.2)
     ck('讓路開關記住了', json.load(open(os.path.join(perfmon.perf_dir(), 'settings.json')))['guard'] is False)
     fin = link.stop()
+    lk = perfmon.Link.__new__(perfmon.Link)                # 收集器那邊：監看程式說改回來就改回來（v2.0.73）
+    lk.yielded, lk.latest, lk.ver, lk.final, lk.why, lk.done = False, b'', 0, None, '', threading.Event()
+    seen = []
+    lines_ = [b'{"t":1,"yield":true}\n', b'{"t":2,"yield":true}\n', b'{"t":3,"yield":false}\n']
+    lk.p = types.SimpleNamespace(stdout=(seen.append(lk.yielded) or x for x in lines_))
+    lk._read()
+    ck('收集器讀得到慢下來、改回來', seen == [False, True, True] and lk.yielded is False, (seen, lk.yielded))
     ck('收尾：perf.json、perf_swings.csv', fin is not None and os.path.exists(os.path.join(out, 'perf.json')) and os.path.exists(os.path.join(out, 'perf_swings.csv')), fin)
     ck('收尾後手機看到停了', json.loads(link.state()).get('off') == 1)
     h.stop()
