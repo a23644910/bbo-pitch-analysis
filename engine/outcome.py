@@ -209,3 +209,52 @@ def smooth_scores(rows):
                 r[side] = str(new)
                 n += 1
     return n
+
+
+SAME_PITCH_SEC = 4.0    # 同一個球數、隔不到這麼多秒的兩筆＝同一球（真的兩球最近隔 4.4 秒，AGENTS.md DUP_SEC）
+
+
+def _t(r):
+    try:
+        return float(r.get('unix_time'))
+    except (TypeError, ValueError):
+        return None
+
+
+def _count_key(r):
+    k = (str(r.get('inning') or ''), str(r.get('half') or ''), str(r.get('balls') or ''),
+         str(r.get('strikes') or ''), str(r.get('outs') or ''))
+    return k if all(k) else None
+
+
+def _keep_score(r):
+    """兩筆是同一球時留哪一筆：有字卡的（好球／壞球）＞ 藍圈停在本壘的 ＞ 路線長的 ＞ 先記的"""
+    try:
+        tn = int(float(r.get('track_n') or 0))
+    except ValueError:
+        tn = 0
+    return (r.get('result') in ('STRIKE', 'BALL'), str(r.get('ring_ok')) == '1', tn)
+
+
+def same_pitch_dups(rows):
+    """同一球記了兩筆（v2.0.72）：照時間相鄰、球數（局、上下、好、壞、出局）一樣、隔不到 SAME_PITCH_SEC 秒，
+    其中一筆是「被打出去」（沒有字卡）→ 只留一筆（_keep_score），回傳要拿掉的那幾筆。
+    12/15、12/17 筆電 7 次：按 TAB 那一下字卡被蓋住（先記成被打出去、字卡晚出現又記一球）、
+    打出去的藍圈停在本壘一下不見又出現、投球前瞄準時藍圈一樣的東西。rows 是同一場的。"""
+    ts = [_t(r) for r in rows]
+    order = sorted((i for i in range(len(rows)) if ts[i] is not None), key=lambda i: ts[i])
+    drop, prev = [], None
+    for i in order:
+        r = rows[i]
+        if prev is not None:
+            p = rows[prev]
+            k = _count_key(r)
+            if k and k == _count_key(p) and ts[i] - ts[prev] < SAME_PITCH_SEC and 'CONTACT' in (p.get('result'), r.get('result')):
+                if _keep_score(r) > _keep_score(p):
+                    drop.append(p)
+                    prev = i
+                else:
+                    drop.append(r)
+                continue
+        prev = i
+    return drop

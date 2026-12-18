@@ -1146,6 +1146,14 @@ def run(args, source, hotkeys=None):
             hotkeys.flush()         # v2.0.67：按鍵背景每 0.25 秒寫一次，數 keys.jsonl 行數前先寫完
         if video and ui_fix is None and abs(ui_scale - 1.0) > 0.01:
             ui_fix = ui_scale       # 影片放大／縮小過：重新整理時字卡要用模糊比對（reprocess 看 ui_fix）
+        same_dups = []     # v2.0.72：同一球記了兩筆（同一個球數、隔不到 4 秒、其中一筆是被打出去）→ 只留一筆
+        for _, rs_ in (split_games(tracker.rows, 'x') if tracker.rows else []):
+            same_dups += outcome.same_pitch_dups(rs_)
+        if same_dups:
+            ids_ = {id(r) for r in same_dups}
+            tracker.rows[:] = [r for r in tracker.rows if id(r) not in ids_]
+            print(f"[紀錄] 同一球記了兩筆：拿掉 {len(same_dups)} 筆（第 {'、'.join(str(r.get('idx')) for r in same_dups)} 球；"
+                  f"按 TAB 蓋住字卡、藍圈不見又出現時會這樣）")
         meta = {
             "version": VERSION, "source": getattr(source, "name", "?"),
             "window_title": getattr(source, "title", None), "frame_size": frame_size,
@@ -1164,6 +1172,7 @@ def run(args, source, hotkeys=None):
             "cpu_pct": _cpu_pct(cpu0, wall0),   # 收集器整場用了一個核心的幾 %（含背景存圖）
             "minutes": round(elapsed / 60, 2), "pitches": tracker.idx, "by_result": tracker.count_by_kind, "duplicates_skipped": tracker.duplicates,
             "x_dropped": tracker.x_dropped,      # v2.0.66：⊗ 補開但沒讀到字卡、不記的次數
+            "same_pitch_dropped": len(same_dups),  # v2.0.72：同一球記了兩筆、拿掉的
             "count_events": c_idx, "tab": tab_idx, "manual": man_idx,
             "files": writer.files, "mb": round(writer.bytes / 1048576, 1), "dropped": writer.dropped,
         }
@@ -1223,7 +1232,7 @@ def run(args, source, hotkeys=None):
                       + f"（寫進別名檔 {n_mn} 個）")
             except Exception as e:
                 print(f"[紀錄] 球種表取的正名沒寫成：{e}")
-        if filled or n_bat or n_pit or n_menu or n_out or n_sc or menu_namer.done or any(r.get('mode') == 'multi' for r in tracker.rows):
+        if filled or n_bat or n_pit or n_menu or n_out or n_sc or menu_namer.done or same_dups or any(r.get('mode') == 'multi' for r in tracker.rows):
             try:
                 with open(os.path.join(out_dir, "pitches.csv"), "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.DictWriter(f, fieldnames=PitchTracker.FIELDS, extrasaction="ignore")
@@ -1381,9 +1390,20 @@ def run(args, source, hotkeys=None):
             import aftergame
             what = aftergame.spawn(video=video, games_added=added)
             if what == 'learn':
-                print("[紀錄] 在背景學這場（Gemini 判讀、出手判斷重學、學習報告，約 2～3 分鐘；data\\learn_log.txt）")
+                print("[紀錄] 在背景學這場（Gemini 判讀、出手判斷重學、學習報告，約 2～5 分鐘；data\\learn_log.txt）")
             elif what == 'judge':
                 print("[紀錄] Gemini 判讀在背景跑（新球種取正名、新投手卡／玩家取名字），結果在這場的 judge.md")
+            # v2.0.72（使用者 12/18：打完很快就關機，學習被中斷）：等它學完，黑色視窗、手機都顯示「學完了，可以關機」
+            if what == 'learn' and not (hud is not None and hud.restart_requested) and not getattr(args, 'no_wait_learn', False):
+                print("[學習] 等它學完再關機（手機上面也看得到）；要馬上再打或不想等就按 Ctrl+C，背景照樣會學完")
+                res = aftergame.wait(aftergame.Printer(hud))
+                if res == 'done':
+                    beep("ok")
+                    if hud is not None:
+                        try:
+                            time.sleep(aftergame.DONE_LINGER)     # 手機那條「學完了」多留一下再關
+                        except KeyboardInterrupt:
+                            pass
         except Exception as e:
             print(f"[紀錄] 背景學習沒開成：{e}")
         if hud is not None:
@@ -1442,6 +1462,7 @@ def main(argv=None):
     p.add_argument("--no-dxcam", action="store_true", help="不用 dxcam 截圖（改回 mss）")
     p.add_argument("--no-admin", action="store_true", help="不要求系統管理員權限（收不到你在遊戲裡按的鍵）")
     p.add_argument("--no-perfmon", action="store_true", help="不開即時效能監看（手機「效能」頁、資源讓路）")
+    p.add_argument("--no-wait-learn", action="store_true", help="打完不等背景學習（v2.0.72 起預設等它學完、顯示可以關機）")
     p.add_argument("--perf", action="store_true", help="每 15 秒多印一行：每一圈各段花幾 ms、收集器用多少 CPU（找效能瓶頸用）")
     p.add_argument("--after-update", action="store_true", help=argparse.SUPPRESS)
     argv = sys.argv[1:] if argv is None else list(argv)

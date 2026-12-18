@@ -732,6 +732,23 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
     if junk:      # 2.0.64／2.0.65 看到 ⊗ 補開、沒讀到字卡的球（火焰特效、球場上紅色的東西）：記成被打出去，不算（v2.0.66）
         rows = [r for r in rows if not x_junk(r)]
         LAST_XJUNK.extend(sorted(junk.items()))
+    del LAST_SAMEDUP[:]
+    try:      # 同一球記了兩筆（v2.0.72；以前的場次讀的時候拿掉，收集器 2.0.72 起收尾就拿掉）
+        import outcome
+        grp = {}
+        for r in rows:
+            grp.setdefault((r.get('source'), r.get('game'), r.get('game_no')), []).append(r)
+        sd = []
+        for (_, g, _), rs in grp.items():
+            d = outcome.same_pitch_dups(rs)
+            if d:
+                sd += d
+                LAST_SAMEDUP.append((g, len(d)))
+        if sd:
+            ids = {id(r) for r in sd}
+            rows = [r for r in rows if id(r) not in ids]
+    except Exception as e:
+        print(f'[資料庫] 同一球兩筆沒拿掉：{e}')
     rows = drop_video_dups(rows)
     del LAST_CASUAL[:]
     try:      # 1v1 你是哪一邊讀不到的球：整場多數決補（v2.0.64；12/7 直播對手投的 107 球沒標誰投）
@@ -785,6 +802,7 @@ DUP_TOL = 0.7          # 對齊之後同一球兩邊差不到這麼多秒
 DUP_TOL_CONTACT = 3.0  # 被打出去的球：兩邊記的時間點不一樣（藍圈什麼時候不見），差到 3 秒都算同一球
 LAST_CASUAL = []       # 最近一次 load 拿掉的「講好隨便打」段落：[(場次, 局數, 幾球)]
 LAST_XJUNK = []        # 最近一次 load 拿掉的 ⊗ 補開、沒有字卡的假球（v2.0.66）：[(場次, 幾球)]
+LAST_SAMEDUP = []      # 最近一次 load 拿掉的「同一球記了兩筆」（v2.0.72，outcome.same_pitch_dups）：[(場次, 幾筆)]
 
 
 def x_junk(r):
@@ -961,6 +979,9 @@ def stats(db_folder=None, include_other=False):
     if LAST_XJUNK:
         lines.append(f'看到 ⊗ 補開、沒有字卡的假球（2.0.64／2.0.65，火焰特效、球場上紅色的東西）不算：'
                      f'{sum(n for _, n in LAST_XJUNK)} 球（{len(LAST_XJUNK)} 場）')
+    if LAST_SAMEDUP:
+        lines.append(f'同一球記了兩筆（同一個球數、隔不到 4 秒、其中一筆是被打出去）只算一筆：拿掉 '
+                     f'{sum(n for _, n in LAST_SAMEDUP)} 筆（{len(LAST_SAMEDUP)} 場）')
     ex = excluded(db_folder)
     if ex:
         lines.append('不算的場次：' + '、'.join(f"{k}（{v.get('reason') or '沒寫原因'}）" for k, v in ex.items()))

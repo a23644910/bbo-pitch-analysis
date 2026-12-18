@@ -119,6 +119,7 @@ class HudServer:
         self.updating = False
         self._upd = (0.0, None)           # (什麼時候查的, 結果)
         self.perf = None                  # 即時效能監看（perfmon.Link，收集器設；v2.0.70「效能」頁）
+        self.learn = None                 # 打完的背景學習（v2.0.72，aftergame.wait）：state／step／sec／summary
 
     # ---- 一鍵更新（tools\\updater.py，從 GitHub 下載，data\\ 不會動）
     def _updater(self):
@@ -293,6 +294,14 @@ class HudServer:
                 self.v += 1
 
     # ---- 手機來問的時候才整理
+    def set_learn(self, d):
+        """打完的背景學習狀態（aftergame.Printer 每秒給）：換步驟、結束才換版本號（秒數手機自己往上加）"""
+        with self.lock:
+            old = self.learn or {}
+            self.learn = dict(d)
+            if (old.get('state'), old.get('step'), old.get('summary')) != (d.get('state'), d.get('step'), d.get('summary')):
+                self.v += 1
+
     def _payload(self):
         with self.lock:
             v, live, last_opp = self.v, dict(self.live), self.last_opp
@@ -311,7 +320,8 @@ class HudServer:
         out = {'v': f'{self.boot}.{v}', 'side': live['side'], 'mode': live['mode'], 'hand': live.get('hand'),
                'sb': {k: sb.get(k) for k in ('inning', 'half', 'balls', 'strikes', 'outs', 'score_away',
                                              'score_home', 'batting', 'weather', 'wind_kind', 'wind_speed')} if sb else None,
-               'game_n': len(rows), 'pitcher': None, 'player': None, 'pitches': [], 'recent': [], 'chase': []}
+               'game_n': len(rows), 'pitcher': None, 'player': None, 'pitches': [], 'recent': [], 'chase': [],
+               'learn': dict(self.learn) if self.learn else None}
         gno = str(self.game_no)
         mine_rows = [r for r in rows
                      if (pid and r.get('pitcher_id') == pid) or (player and r.get('pitcher_player') == player)]

@@ -10,7 +10,8 @@ GitHub issue 隔 DIGEST_EVERY_HOURS 小時以上才整理一次（沒整理的�
 
 1. 出手判斷重新學：所有有整條藍圈路線（tracks_full.jsonl）的場次——比賽當下 data\\captures\\bbo_*（2.0.43 以後）
    ＋自己的直播 data\\video\\captures\\bbo_*——重新做 kNN 資料。
-   先拿「最新、現在用的那份沒學過的」幾個場次當考題：新的（不含考題學的）比現在用的準（好球帶內外猜對率不低於 0.5 個百分點以上），
+   有現在用的那份沒學過的場次才重學。考法（v2.0.72）：最近 EXAM_GAMES 個場次輪流拿出來當考題（考的那場兩邊都不學），
+   A＝只用現在學過的場次、B＝全部場次（多了新的）；B 的好球帶內外猜對率不比 A 低 0.5 個百分點以上，
    才用全部場次重學、換上去（data\\learned\\release_model.npz，舊的留 release_model.prev.npz，刪掉就回到內建的）。
    沒有新的場次就不重學。每次結果記在 learned\\model_history.json。
    只換學出來的資料，程式本身不改（AGENTS.md：程式不自己改自己的程式碼）。
@@ -44,11 +45,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'engine'))
 sys.path.insert(0, os.path.join(ROOT, 'tools', 'dev'))
 import paths  # noqa: E402
+import aftergame  # noqa: E402
 import movement  # noqa: E402
 import trainset  # noqa: E402
 import build_release_model as brm  # noqa: E402
 
-MIN_GAIN = -0.005      # 新的猜對率至少不比現在的低 0.5 個百分點
+MIN_GAIN = -0.005      # 加上新場次的猜對率至少不比只用舊的低 0.5 個百分點
+EXAM_GAMES = 6         # 最近幾個場次輪流當考題（v2.0.72）
 JUDGE_MAX_CALLS = 250  # 每晚 Gemini 判讀最多問幾次（免費額度）
 ONE_PER_HOURS = 18     # 別台電腦這麼久之內跑過就不跑（兩台都設了排程也只跑一次；--after-game 不看）
 AFTER_JUDGE_GAMES = 3  # --after-game：Gemini 判讀最多幾場
@@ -135,7 +138,8 @@ def _stamp(g):
     return b[4:19] if b.startswith('bbo_') else b
 
 
-def retrain(holdout=2, dry=False, log=print):
+def retrain(holdout=EXAM_GAMES, dry=False, log=print):
+    """出手判斷重學：有現在用的模型沒學過的場次才學；考過才換上（考法見檔案開頭 1.）"""
     dirs = game_dirs()
     if not dirs:
         log('出手判斷：沒有整條藍圈路線的場次，不重學')
@@ -145,26 +149,55 @@ def retrain(holdout=2, dry=False, log=print):
     import numpy as np
     z = np.load(cur_path, allow_pickle=False)
     cur_games = set(str(x) for x in z['games']) if 'games' in z.files else set()
-    names = [os.path.basename(g) for g in dirs]
     new = [g for g in dirs if os.path.basename(g) not in cur_games]
     if not new:
         log(f'出手判斷：沒有新的場次（現在用的學過 {len(cur_games)} 個），不重學')
         return {'promoted': False, 'reason': 'no new games'}
-    test = sorted(new, key=_stamp)[-holdout:]
-    train = [g for g in dirs if g not in test]
+    # v2.0.72：以前拿「新的場次」當考題、比「現在用的」vs「不含考題重學的」——新的只有一兩場時兩邊學的一模一樣，一定過
+    # （12/15～12/18 好幾次 75.5% → 75.5%）。現在：最近 holdout 個場次（新的、舊的都有）輪流拿出來當考題，
+    # 兩邊都不學考的那場：A＝只用現在學過的場次、B＝全部場次（多了新的）→ 加了新場次沒有變差才換上。
+    exam = sorted(dirs, key=_stamp)[-max(1, holdout):]
     groups = {g: (os.path.basename(g),) + brm.load_game(g) for g in dirs}
-    n_cur, acc_cur, sure_cur = brm.evaluate(cur, [groups[g] for g in test])
+    known = [g for g in dirs if os.path.basename(g) in cur_games]
     tmp = os.path.join(paths.LEARNED, 'release_model.candidate.npz')
     os.makedirs(paths.LEARNED, exist_ok=True)
-    brm.build([groups[g] for g in train], tmp)
-    cand = movement.ReleaseModel(tmp)
-    n_new, acc_new, sure_new = brm.evaluate(cand, [groups[g] for g in test])
-    promote = n_new > 0 and acc_new - acc_cur >= MIN_GAIN and not dry
-    rec = {'date': datetime.datetime.now().isoformat(timespec='seconds'), 'games': len(dirs), 'test': [os.path.basename(g) for g in test],
-           'n_test': n_new, 'acc_current': round(acc_cur, 4), 'acc_new': round(acc_new, 4),
+    tot = {'A': [0, 0, 0, 0], 'B': [0, 0, 0, 0]}
+
+    def _score(train, f):
+        if not train:
+            return None
+        brm.build([groups[g] for g in train], tmp)
+        return brm.evaluate_counts(movement.ReleaseModel(tmp), [groups[f]])
+
+    for f in exam:
+        a_tr = [g for g in known if g != f]
+        b_tr = [g for g in dirs if g != f]
+        sb = _score(b_tr, f)
+        if sb is None:
+            continue
+        if a_tr == b_tr:
+            sa = sb
+        elif a_tr:
+            sa = _score(a_tr, f)
+        elif os.path.basename(f) not in cur_games:
+            sa = brm.evaluate_counts(cur, [groups[f]])     # 現在用的學過的場次這台都沒有（例如內建的）：直接考它
+        else:
+            continue
+        for k, sc in (('A', sa), ('B', sb)):
+            tot[k] = [x + y for x, y in zip(tot[k], sc)]
+    n_a, ok_a, su_a, so_a = tot['A']
+    n_b, ok_b, su_b, so_b = tot['B']
+    acc_cur, acc_new = (ok_a / n_a if n_a else 0.0), (ok_b / n_b if n_b else 0.0)
+    sure_cur, sure_new = (so_a / su_a if su_a else 0.0), (so_b / su_b if su_b else 0.0)
+    promote = n_b > 0 and n_a == n_b and acc_new - acc_cur >= MIN_GAIN and not dry
+    rec = {'date': datetime.datetime.now().isoformat(timespec='seconds'), 'games': len(dirs), 'method': 'folds',
+           'new': [os.path.basename(g) for g in new], 'test': [os.path.basename(g) for g in exam],
+           'n_test': n_b, 'acc_current': round(acc_cur, 4), 'acc_new': round(acc_new, 4),
            'sure_current': round(sure_cur, 4), 'sure_new': round(sure_new, 4), 'promoted': bool(promote)}
-    log(f"出手判斷：考 {', '.join(rec['test'])}（{n_new} 球）：現在用的 {100 * acc_cur:.1f}%、重學的 {100 * acc_new:.1f}%"
-        f"（很有把握說壞球的準度 {100 * sure_cur:.0f}% → {100 * sure_new:.0f}%）→ {'換上（用全部 ' + str(len(dirs)) + ' 個場次重學）' if promote else '不換'}")
+    log(f"出手判斷：加上新的 {len(new)} 場有沒有比較準——最近 {len(exam)} 場輪流當考題（考的那場兩邊都不學，{n_b} 球）："
+        f"只用現在學過的 {100 * acc_cur:.1f}% → 加上新的 {100 * acc_new:.1f}%"
+        f"（很有把握說壞球的準度 {100 * sure_cur:.0f}% → {100 * sure_new:.0f}%）"
+        f"→ {'換上（用全部 ' + str(len(dirs)) + ' 個場次重學）' if promote else '不換'}")
     if promote:
         dst = os.path.join(paths.LEARNED, 'release_model.npz')
         if os.path.exists(dst):
@@ -203,6 +236,7 @@ def judge_step(a, log=print):
             try:
                 n, res = judge.run_pending(max_games=AFTER_JUDGE_GAMES if after else None, client=client, log=log)
                 ap = {k: sum((r.get('applied') or {}).get(k, 0) for r in res) for k in ('alias', 'card', 'player')}
+                a.judge_applied = ap
                 out.append(f'Gemini 判讀：{n} 場、問了 {client.calls} 次；新球種自動取正名 {ap["alias"]} 種、'
                            f'投手卡取名字 {ap["card"]} 張、玩家 {ap["player"]} 位' + (f'（停：{client.dead}）' if client.dead else ''))
             except Exception as e:
@@ -218,7 +252,7 @@ def judge_step(a, log=print):
 def main(argv=None):
     ap = argparse.ArgumentParser(description='自我學習：出手判斷重新學（考過比較準才換）＋學習報告＋整理成 GitHub issue')
     ap.add_argument('--after-game', action='store_true', help='收集器打完自動開的（不看別台跑過沒；GitHub issue 隔 12 小時以上才整理）')
-    ap.add_argument('--holdout', type=int, default=2, help='拿最新的幾個場次當考題（預設 2）')
+    ap.add_argument('--holdout', type=int, default=EXAM_GAMES, help=f'最近幾個場次輪流當考題（預設 {EXAM_GAMES}）')
     ap.add_argument('--dry-run', action='store_true', help='只考試、不換、不寫報告')
     ap.add_argument('--force', action='store_true', help=f'別台電腦 {ONE_PER_HOURS} 小時內跑過也照跑')
     ap.add_argument('--export-only', action='store_true', help='只把這台的場次放到雲端 learned\\train（給別台重學用）')
@@ -234,9 +268,13 @@ def main(argv=None):
         return 0
     if not take_lock():
         print('[學習] 這台另一個學習還在跑，這次不跑')
+        aftergame.write_status('skipped', '另一個學習還在跑')
         return 0
     try:
         return _run(a)
+    except BaseException as e:      # v2.0.72：收集器、手機看得到「沒學完」
+        aftergame.write_status('failed', f'{type(e).__name__}: {e}'[:120])
+        raise
     finally:
         release_lock()
 
@@ -250,9 +288,12 @@ def _run(a):
     mode = 'after-game' if a.after_game else 'scheduled'
     if a.after_game:
         print(f"[學習] 打完自動跑（{_host()}，{paths.version()}）")
+    aftergame.write_status('running', '把這場放雲端（重學用）')
     if not a.dry_run:
         trainset.export_all()
+    aftergame.write_status('running', 'Gemini 判讀（新球種、投手卡、玩家名字）')
     judge_lines, extra = judge_step(a)
+    aftergame.write_status('running', '球種表取正名、場次放雲端')
     try:      # v2.0.64（P1-7）：最近幾場判讀完再放一次雲端小包（判讀的 judge.json 也放進去；沒變不放）
         import glob as _glob
         import cloudpack
@@ -267,11 +308,14 @@ def _run(a):
         judge_lines += mlines
     except Exception as e:
         judge_lines.append(f'球種表取正名失敗：{e}')
+    aftergame.write_status('running', '出手判斷重學')
     rec = retrain(a.holdout, a.dry_run)
     line = ''
     if rec and rec.get('n_test'):
-        line = (f"出手判斷重學：考 {rec['n_test']} 球，現在用的 {100 * rec['acc_current']:.1f}% → 重學的 {100 * rec['acc_new']:.1f}%"
+        line = (f"出手判斷重學：加上新的 {len(rec.get('new') or [])} 場，考最近 {len(rec['test'])} 場 {rec['n_test']} 球："
+                f"只用以前的 {100 * rec['acc_current']:.1f}% → 加上新的 {100 * rec['acc_new']:.1f}%"
                 f"（{'換上' if rec['promoted'] else '沒換'}）")
+    aftergame.write_status('running', '學習報告')
     try:   # v2.0.64：同一張卡的不同編號重算一次（新的卡、新讀到的球種表）
         mp = store.update_card_merge(paths.DB)
         judge_lines.append(f'同一張卡被記成好幾個編號：合併 {len(mp)} 個編號（card_merge.json）')
@@ -281,6 +325,7 @@ def _run(a):
     lines = learn.report(rows, cardfamily.load(paths.DB), line)
     do_digest = not a.after_game or a.force or digest_due()
     if do_digest:
+        aftergame.write_status('running', '整理成 GitHub issue')
         try:
             _, dlines = digest.run(dry=a.dry_run or a.no_github, host=_host(), extra=extra)
         except Exception as e:
@@ -300,7 +345,20 @@ def _run(a):
         os.replace(tmp, out)
         print(f'[學習] 報告寫到 {out}')
         mark_run(mode, digested=do_digest and not a.no_github)
+    aftergame.write_status('done', summary=_summary(a, rec))
     return 0
+
+
+def _summary(a, rec):
+    """學完那一行（黑色視窗、手機）：Gemini 取了幾個名字、出手判斷換了沒"""
+    out = []
+    ap = getattr(a, 'judge_applied', None)
+    if ap and any(ap.values()):
+        out.append('Gemini 取名字：' + '、'.join(f'{t} {ap[k]}' for k, t in (('alias', '球種'), ('card', '投手卡'), ('player', '玩家'))
+                                              if ap.get(k)))
+    if rec and rec.get('n_test'):
+        out.append('出手判斷' + ('換上新的' if rec.get('promoted') else '沒換'))
+    return '；'.join(out)
 
 
 if __name__ == '__main__':

@@ -147,18 +147,34 @@ def main():
     ln = m.lines()
     ck('整場摘要寫壞在哪、幾秒', any('不穩的時間：你這邊' in x for x in ln), ln)
     ck('揮棒網路卡', m.swing_stats()['net'] == 1 and m.swing_stats()['ok'] == 1, m.swing_stats())
+    m, _ = play(200, inet_bad=[(40, 70), (120, 150)])
+    eps = m.final()['net_episodes']
+    ln = m.lines()
+    ck('網路不穩的時段（v2.0.72）：兩段分開、記外網最高、這台沒在傳 → 說可能是家裡別的裝置或外線',
+       len(eps) == 2 and all(e['sec'] >= 20 and (e['max_ms'] or 0) > 40 for e in eps)
+       and any('網路不穩的時段' in x and '家裡別的裝置' in x for x in ln), (eps, ln))
+    m.iface['up'] = 12.0
+    ck('比賽中這台在上傳 → 提醒（上傳塞滿也會讓 ping 跳高）', any('背景在上傳 12 Mbps' in w for w in m.warnings(200)), m.warnings(200))
+    ck('每 10 秒那一列多記上傳', perfmon.Monitor.ROW[-1] == 'up_mbps' and len(m.rows[-1]) == len(perfmon.Monitor.ROW), m.rows[-1])
 
     print('分析程式有沒有拖慢遊戲')
-    m, now = play(100)
+    m, now = play(200)
     c = m.capture()
-    ck('沒影響 → 不怪它', c['n'] >= 300 and c['hurt'] is False and not m.yielded, c)
-    m, now = play(100, grab_hurt=6.0)
+    ck('沒影響 → 不怪它', c['n'] >= perfmon.CAP_MIN and c['hurt'] is False and not m.yielded, c)
+    m, now = play(200, grab_hurt=6.0)
     c = m.capture()
     ck('截圖時每幀多 6 ms → 抓得到、叫它慢下來', c['hurt'] and c['what'] == 'grab' and m.yielded and c['busy'] - c['idle'] > 4, c)
-    m, now = play(100, fps=60, hz=60, capped=True, hitch=[(x + .37, 40, .3) for x in range(5, 95, 3)])
+    m, now = play(200, fps=60, hz=60, capped=True, hitch=[(x + .37, 40, .3) for x in range(5, 195, 3)])
     ck('60 幀、隨便哪裡都會卡（跟截圖無關）→ 不怪它', m.capture()['hurt'] is False, m.capture())
-    m, now = play(20, grab_hurt=6.0)
-    ck('次數不夠不下結論', m.capture()['hurt'] is None, m.capture())
+    m, now = play(60, grab_hurt=6.0)
+    ck('次數不夠不下結論（v2.0.72：1 分鐘還不夠，12/17 開場 35 秒就判定拖慢）', m.capture()['hurt'] is None, m.capture())
+    flagged = []
+    for sd in range(1, 6):      # 常常亂卡（跟截圖無關、每 0.1 秒 15% 機會卡 30～90 ms）→ 不怪它
+        rr = random.Random(100 + sd)
+        hs = [(x / 10 + rr.random() / 10, rr.uniform(30, 90), .3) for x in range(20, 1990) if rr.random() < 0.15]
+        m, now = play(200, fps=140, hitch=hs, seed=sd)
+        flagged.append(m.capture()['hurt'])
+    ck('常常亂卡、跟截圖無關（5 種亂數）→ 都不怪它', not any(flagged), flagged)
 
     print('提醒')
     m, now = scene('ok')

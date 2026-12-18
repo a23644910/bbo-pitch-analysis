@@ -255,3 +255,25 @@ assert n >= 9, n
 live_like = half(1, '上', 0, 0) + half(1, '下', 0, [0, 1, 1, 1]) + half(2, '上', 0, 1)
 assert outcome.smooth_scores(live_like) == 0                    # 讀對的不改
 print(f'直播比分修正測試通過（改了 {n} 格：讀成 7、3、讀不到的都修好，真的得分留著）')
+
+# v2.0.72：同一球記了兩筆（12/15、12/17 筆電：按 TAB 蓋住字卡、藍圈不見又出現、投球前瞄準）
+def pr(idx, t, res, b=0, s=0, o=0, inn=1, half='上', ring_ok='', track_n=5):
+    return {'idx': str(idx), 'unix_time': str(1797518000 + t), 'result': res, 'inning': str(inn), 'half': half,
+            'balls': str(b), 'strikes': str(s), 'outs': str(o), 'ring_ok': ring_ok, 'track_n': str(track_n)}
+
+
+seq = [pr(1, 0, 'STRIKE'),
+       pr(2, 20, 'CONTACT', s=1, ring_ok='1', track_n=15), pr(3, 21.8, 'CONTACT', s=1, track_n=17),    # 藍圈不見又出現：留停在本壘那筆
+       pr(4, 40, 'CONTACT', s=2, track_n=2), pr(5, 43.8, 'STRIKE', s=2, track_n=6),                     # 按 TAB 字卡晚出現：留有字卡那筆
+       pr(6, 60, 'CONTACT', b=1, s=2, track_n=1), pr(7, 61.9, 'BALL', b=1, s=2),                        # 瞄準時藍圈一樣的東西
+       pr(8, 80, 'STRIKE', b=2, s=2), pr(9, 82, 'CONTACT', b=2, s=3),                                   # 球數不一樣：不動
+       pr(10, 100, 'CONTACT', inn=2), pr(11, 104.5, 'CONTACT', inn=2),                                   # 隔 4 秒以上：不動
+       pr(12, 120, 'STRIKE', inn=3), pr(13, 122, 'STRIKE', inn=3),                                      # 兩筆都有字卡：不是這種情況，不動
+       pr(14, 140, 'CONTACT', inn=4, half='', track_n=3), pr(15, 141, 'CONTACT', inn=4, half='')]       # 讀不到球數：不動
+gone = sorted(int(r['idx']) for r in outcome.same_pitch_dups(seq))
+assert gone == [3, 4, 6], gone
+import store  # noqa: E402
+src = open(os.path.join(ROOT, 'engine', 'bbo_collector.py'), encoding='utf-8').read()
+assert 'outcome.same_pitch_dups(rs_)' in src and '"same_pitch_dropped"' in src
+assert 'outcome.same_pitch_dups(rs)' in open(os.path.join(ROOT, 'engine', 'store.py'), encoding='utf-8').read()
+print(f'同一球記兩筆測試通過（拿掉 {gone}：留有字卡的、藍圈停在本壘的；球數不一樣、隔 4 秒以上、兩筆都有字卡、讀不到球數的不動）')
