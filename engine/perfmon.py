@@ -38,7 +38,12 @@ SWING_FROM, SWING_TO = -0.40, 0.20    # 按揮棒鍵前後這段時間算「揮�
 FLIGHT_FROM, FLIGHT_TO = -0.3, 0.7    # ◎ 出現前後：球在飛
 NET_SPAN = 20.0
 PING_EVERY, TCP_EVERY, RES_EVERY, GUARD_EVERY, WIFI_EVERY = 0.5, 0.5, 3.0, 15.0, 10.0
-CAP_MIN = 300               # 分析程式的影響：比過這麼多次才下結論
+CAP_MIN = 1500              # 分析程式的影響：比過這麼多次才下結論（v2.0.72：300 → 1500；12/17 筆電開場 35 秒就判定拖慢、
+                            # 整場降成每秒 5 次，最後量的卻是 9.5 vs 9.0 ms 看不出影響）
+CAP_Z = 3.0                 # 而且差要夠明顯（平均差÷標準誤；v2.0.72 平均多幾 ms 那條也要看）
+EP_GAP, EP_MIN = 20.0, 5.0  # 網路不穩的時段：隔不到 20 秒連成一段、至少 5 秒才列（v2.0.72）
+EP_BUSY = 3.0               # 這台下載／上傳超過幾 Mbps 算「這台在傳東西」
+UP_WARN = 3.0               # 比賽中這台上傳超過幾 Mbps 就提醒
 INET = ('8.8.8.8', '1.1.1.1')
 
 # PresentMon 2.6.0（GameTechDev/PresentMon 的 GitHub 官方發佈、MIT 授權）：手機按「安裝」才下載，檔案指紋不一樣就不用
@@ -228,7 +233,7 @@ class Monitor:
         self.res_sum = collections.defaultdict(list)
         self.in_match, self.match_sec, self.game_on, self.flying = False, 0.0, False, False
         self.loops = collections.deque()
-        self.cap = {k: [0, 0.0, 0.0, 0, 0] for k in ('grab', 'proc')}    # 次數, 忙的時候最慢一幀合計, 沒在忙的, 忙的時候慢的次數, 沒在忙的
+        self.cap = {k: [0, 0.0, 0.0, 0, 0, 0.0] for k in ('grab', 'proc')}    # 次數, 忙的時候最慢一幀合計, 沒在忙的, 忙的時候慢的次數, 沒在忙的, 兩邊差的平方合計
         self.pend, self.swings, self.pitches = [], [], []
         self.off = 0.0                     # unix 時間 − perf_counter
         self.last_tick = None
@@ -239,6 +244,7 @@ class Monitor:
         self.task = None                   # 手機按的：安裝中／測速中的那句話
         self.yielded = False
         self.nv = collections.Counter()    # 比賽中網路不穩幾秒、壞在哪
+        self.episodes = []                 # 比賽中網路不穩的時段（v2.0.72）：[開始, 結束, 壞在哪, 外網最高 ms, 這台下載最多, 上傳最多]
         self.warn_seen = collections.Counter()
 
     # ---- 進來的資料
@@ -366,18 +372,21 @@ class Monitor:
                 x[2] += c
                 x[3] += w >= late
                 x[4] += c >= late
+                x[5] += (w - c) ** 2
 
     def capture(self):
         """→ {'n', 'busy' 忙的時候最慢一幀平均, 'idle', 'late', 'late0'（%）, 'hurt'（None＝還不夠次數）, 'what'}"""
         best = None
-        for k, (n, a, b, la, lb) in self.cap.items():
+        for k, (n, a, b, la, lb, ss) in self.cap.items():
             if not n:
                 continue
             hurt = None
             if n >= CAP_MIN:
                 pa, pb = la / n, lb / n
                 se = math.sqrt(max((pa * (1 - pa) + pb * (1 - pb)) / n, 1e-9))
-                hurt = (pa - pb >= 0.03 and (pa - pb) / se >= 3) or ((a - b) / n >= max(1.0, 0.15 * (self.med or 5)))
+                d = (a - b) / n                                       # 忙的時候最慢一幀平均多幾 ms（同一圈兩段比）
+                se_d = math.sqrt(max(ss / n - d * d, 1e-9) / n)
+                hurt = (pa - pb >= 0.03 and (pa - pb) / se >= CAP_Z) or (d >= max(1.0, 0.15 * (self.med or 5)) and d / se_d >= CAP_Z)
             d = {'what': k, 'n': n, 'busy': round(a / n, 1), 'idle': round(b / n, 1), 'late': round(la * 100 / n, 1),
                  'late0': round(lb * 100 / n, 1), 'hurt': hurt}
             if best is None or (bool(d['hurt']), d['busy'] - d['idle']) > (bool(best['hurt']), best['busy'] - best['idle']):
@@ -423,6 +432,7 @@ class Monitor:
             nl, nk, _ = self.net_verdict(now)
             if nl:
                 self.nv[nk] += dt
+                self._episode(now, nk)
         if self.fr:
             i = bisect.bisect_left(self.fe, now - SPAN - 5)
             if i > 2000:
@@ -462,6 +472,25 @@ class Monitor:
                 'max5': round(max((f[2] for f in self.between(now - 5, now + 1)), default=0), 1), 'hit': len(n60),
                 'inp': _r(statistics.median(inp)) if len(inp) >= 5 else None}
 
+    def _episode(self, now, kind):
+        """網路不穩的時段：隔不到 EP_GAP 秒的連成一段；記外網最高幾 ms、這台那時在下載／上傳多少（v2.0.72：
+        12/17 筆電 4 段外網 150～340 ms、路由器 2 ms——要分得出是這台在傳東西、還是家裡別的裝置／外線）"""
+        last = [r for t, r in self.net['inet'].d if t >= now - 2 and r is not None]
+        hi = max(last, default=0)
+        dn, up = self.iface.get('down') or 0, self.iface.get('up') or 0
+        e = self.episodes[-1] if self.episodes else None
+        if e and now - e[1] <= EP_GAP:
+            e[1], e[3], e[4], e[5] = now, max(e[3], hi), max(e[4], dn), max(e[5], up)
+            if kind not in e[2]:
+                e[2] += [kind]
+        else:
+            self.episodes.append([now, now, [kind], hi, dn, up])
+
+    def episodes_out(self):
+        """→ [{'t' 開始（unix）, 'sec', 'kind', 'max_ms', 'down', 'up'}]（至少 EP_MIN 秒的）"""
+        return [{'t': round(a + self.off, 1), 'sec': round(b - a + 1), 'kind': '/'.join(k), 'max_ms': _r(hi), 'down': _r(dn), 'up': _r(up)}
+                for a, b, k, hi, dn, up in self.episodes if b - a + 1 >= EP_MIN]
+
     def _row(self, now):
         f = self.frames_now(now) or {}
         s = {k: v.stats(now, 10) or {} for k, v in self.net.items()}
@@ -469,9 +498,10 @@ class Monitor:
         r = self.res
         return [round(now + self.off, 1), f.get('fps'), round(low1(ms10)) if ms10 else None, _r(max(ms10, default=None)),
                 s['gw'].get('med'), s['inet'].get('med'), s['inet'].get('lost'), s['game'].get('med'), _r(r.get('cpu')), _r(r.get('game')),
-                _r(r.get('ours')), _r(r.get('ghz'), 2), r.get('gpu'), r.get('gt'), _r(self.iface.get('down')), self.iface.get('sig')]
+                _r(r.get('ours')), _r(r.get('ghz'), 2), r.get('gpu'), r.get('gt'), _r(self.iface.get('down')), self.iface.get('sig'),
+                _r(self.iface.get('up'))]
     ROW = ['time', 'fps', 'low1_10s', 'worst_ms', 'router_ms', 'internet_ms', 'internet_lost', 'server_ms', 'cpu_pct', 'game_cpu_pct',
-           'tool_cpu_pct', 'cpu_ghz', 'gpu_pct', 'gpu_temp', 'down_mbps', 'wifi_signal']
+           'tool_cpu_pct', 'cpu_ghz', 'gpu_pct', 'gpu_temp', 'down_mbps', 'wifi_signal', 'up_mbps']
 
     # ---- 判斷
     def net_verdict(self, now):
@@ -535,6 +565,9 @@ class Monitor:
         if self.in_match and (i.get('down') or 0) >= 5:
             io = [n for n, _, b in r.get('others', ()) if b >= 3e5]
             out.append(f"背景在下載 {i['down']:.0f} Mbps" + (f"（可能是 {io[0]}）" if io else ''))
+        if self.in_match and (i.get('up') or 0) >= UP_WARN:      # v2.0.72：上傳把線塞滿也會讓 ping 跳高（家裡上傳通常比較小）
+            io = [n for n, _, b in r.get('others', ()) if b >= 3e5]
+            out.append(f"背景在上傳 {i['up']:.0f} Mbps" + (f"（可能是 {io[0]}）" if io else ''))
         if r.get('free') is not None and r['free'] < 1.2:
             out.append(f"記憶體快滿（剩 {r['free']} GB）：關掉瀏覽器分頁")
         if self.in_match and f and r.get('gpu') is not None and r['gpu'] <= 3 and f['fps'] >= 30:
@@ -614,6 +647,16 @@ class Monitor:
             who = {'wifi': '你這邊（Wi‑Fi／路由器）', 'isp': '外線', 'server': '遊戲伺服器'}
             bad = [f'{who[k]} {v:.0f} 秒' for k, v in self.nv.most_common() if v >= 3]
             out.append('網路：' + '；'.join(p) + (' → 不穩的時間：' + '、'.join(bad) if bad else ' → 全程正常' if n['inet']['med'] is not None or n['game'] else '，這場看不出網路好壞'))
+            eps = self.episodes_out()
+            if eps:      # v2.0.72：哪幾段、那時這台有沒有在傳東西（沒有 → 家裡別的裝置在用網路，或外線）
+                def _hm(t):
+                    return time.strftime('%H:%M', time.localtime(t))
+                quiet = all((e['down'] or 0) < EP_BUSY and (e['up'] or 0) < EP_BUSY for e in eps)
+                out.append('網路不穩的時段：' + '、'.join(
+                    f"{_hm(e['t'])}（{e['sec'] // 60} 分 {e['sec'] % 60} 秒" + (f"，外網最高 {e['max_ms']:g} ms" if e['max_ms'] else '')
+                    + (f"，這台在下載 {e['down']:g} Mbps" if (e['down'] or 0) >= EP_BUSY else '')
+                    + (f"，這台在上傳 {e['up']:g} Mbps" if (e['up'] or 0) >= EP_BUSY else '') + '）' for e in eps[:6])
+                    + ('（這台那時沒在傳東西 → 可能是家裡別的裝置在用網路，或外線）' if quiet else ''))
         s = self.swing_stats()
         if s['n']:
             t = f"揮棒 {s['n']} 次：順 {s['ok']}、畫面卡 {s['frame']}、網路卡 {s['net']}"
@@ -628,7 +671,8 @@ class Monitor:
         if c and c['hurt'] is not None:
             w = '截圖' if c['what'] == 'grab' else '處理'
             out.append(f"分析程式的影響：{w}那一瞬間遊戲最慢一幀平均 {c['busy']} ms、沒在忙時 {c['idle']} ms → "
-                       + ('有拖慢遊戲，已經自動放慢' if c['hurt'] else '看不出影響'))
+                       + ('有拖慢遊戲，已經自動放慢' if c['hurt'] else
+                          '看不出影響' + ('（中途一度判定拖慢，這次已經放慢成每秒 5 次）' if self.yielded else '')))
         return out
 
     def final(self):
@@ -638,7 +682,8 @@ class Monitor:
                 'frame_msg': self.fmsg, 'res_avg': {k: round(sum(v) / len(v), 1) for k, v in self.res_sum.items() if v},
                 'res_max': {k: round(max(v), 1) for k, v in self.res_sum.items() if v},
                 'iface': {k: v for k, v in self.iface.items() if k in ('wifi', 'sig', 'band', 'rate')},
-                'net_bad_sec': {k: round(v) for k, v in self.nv.items()}, 'warn': [k for k, n in self.warn_seen.most_common(6) if n >= 2],
+                'net_bad_sec': {k: round(v) for k, v in self.nv.items()}, 'net_episodes': self.episodes_out(),
+                'warn': [k for k, n in self.warn_seen.most_common(6) if n >= 2],
                 'lines': self.lines()}
 
 
