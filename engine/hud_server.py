@@ -16,6 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import guess
+import habits
 import opponents
 import paths
 import predict
@@ -107,6 +108,7 @@ class HudServer:
         self.pred = predict.Predictor()   # 預測下一球（P4）：以前的球＋這次記到的
         self.pred_n = 0                   # 這次記到的球已經放進預測的有幾球
         self.sug = guess.Suggester()      # 建議放框（跟賽後比的「程式猜」同一個算法）
+        self.hab = habits.Habits()        # 對手的配球習慣（v2.0.74：建議框、好球帶內 % 照這個調）
         self.mvp = None                   # 每張卡每個球種最後怎麼跑（v2.0.43，movement.Profile）
         self.alias = {}                   # 比賽當下的投手卡 → 直播裡接上的編號（預測要一起算）
         self.alias_pl = {}                # 比賽當下的玩家 → 直播裡接上的編號（預測球種看「這個人用這張卡」）
@@ -187,14 +189,29 @@ class HudServer:
             family = cardfamily.update(self.db.folder)
         except Exception as e:
             print(f'[手機] 同選手的卡沒算成（照舊一張一張算）：{e}')
-        try:
-            self.pred = predict.Predictor(predict.sort_rows(rows), family=family)
+        srt = predict.sort_rows(rows)
+        try:   # v2.0.74：預測、建議框、對手習慣一起照時間放（習慣要知道每一球投之前「本來」的機率）
+            mm = None
+            try:
+                mm = predict.MenuModel(rows)
+            except Exception as e:                # 球種表學不成不影響預測
+                print(f'[預測] 球種表模型沒學成：{e}')
+            self.pred = predict.Predictor(family=family, menu_model=mm)
+            self.sug = guess.Suggester()
+            self.hab = habits.Habits()
+            for r in srt:
+                habits.feed(r, self.sug, self.pred, self.hab, family)
         except Exception as e:
-            print(f'[手機] 預測下一球沒辦法用：{e}')
-        try:
-            self.sug = guess.Suggester(predict.sort_rows(rows))
-        except Exception as e:
-            print(f'[手機] 建議放框沒辦法用：{e}')
+            print(f'[手機] 對手習慣沒算成（照舊）：{e}')
+            self.hab = habits.Habits()
+            try:
+                self.pred = predict.Predictor(srt, family=family)
+            except Exception as e:
+                print(f'[手機] 預測下一球沒辦法用：{e}')
+            try:
+                self.sug = guess.Suggester(srt)
+            except Exception as e:
+                print(f'[手機] 建議放框沒辦法用：{e}')
         try:
             import movement
             self.mvp = movement.Profile(rows)
@@ -235,6 +252,11 @@ class HudServer:
                     self.hist_bat.setdefault(mid, []).append(r)
             print(f'[手機] {mid} 接上直播裡的 {key}')
 
+    def _cards(self, pid):
+        """這張卡＋直播裡接上的編號＋同選手的卡（建議框、對手習慣用）"""
+        cards = [pid] + self.alias.get(pid, [])
+        return cards + [d for c in cards for d in self.pred.family.get(c, ())]
+
     def _card_info(self, c):
         if c and ':' in c:
             sp, vid = c.split(':', 1)
@@ -256,6 +278,12 @@ class HudServer:
                 self._attach('P', pid)        # 這場用的卡：直播裡同一張卡的球也算到這個編號（卡的清單才不會重複）
             d = opponents.profile(self.hist_pl.get(uid, []) + now, self._card_info)
             d.update(id=uid, img=f'/pimg/{uid}.png' if uid[:1] in ('S', 'U') else '', box=self._box(uid, rows))
+            try:   # v2.0.74：這個人過門檻的配球習慣（兩場都有的先）
+                d['hab'] = [{'t': h['text'], 'k': h['k'], 'n': h['n'], 'sure': h['sure'], 'z': h['key'].startswith('z:'),
+                             'pct': h['pct'], 'base': h['base']}
+                            for h in self.hab.found([uid] + self.alias_pl.get(uid, []))[:2]]
+            except Exception as e:
+                print(f'[手機] 對手習慣失敗：{e}')
             out.append(d)
         return out
 
@@ -365,8 +393,8 @@ class HudServer:
                              'eye': opponents.eye_profile(mine)}
         try:   # 預測下一球（P4）：這張卡在這個球數群會丟什麼、好球帶內的機率
             for r in rows[self.pred_n:]:
-                self.pred.add(r)
-                self.sug.add(r)
+                c = r.get('pitcher_id')
+                habits.feed(r, self.sug, self.pred, self.hab, self.pred.family, cards=self._cards(c) if c else None)
                 if self.mvp is not None:
                     self.mvp.add(r)
             self.pred_n = len(rows)
@@ -399,11 +427,21 @@ class HudServer:
                                        and (not player or (r.get('pitcher_player') or player) == player))
         except Exception as e:
             print(f'[手機] 預測下一球失敗：{e}')
-        try:   # 建議放框：這張卡（＋同選手的卡）在這個球數群最常來的那一格
+        try:   # 建議放框：這張卡（＋同選手的卡）在這個球數群最常來的那一格，再照這個人的配球習慣調（v2.0.74）
             if pid and sb.get('balls') is not None and sb.get('strikes') is not None:
-                cards = [pid] + self.alias.get(pid, [])
-                cards += [d for c in cards for d in self.pred.family.get(c, ())]
-                out['box'] = self.sug.suggest(cards, sb.get('balls'), sb.get('strikes'), live.get('hand'))
+                cards = self._cards(pid)
+                pls = ([player] + self.alias_pl.get(player, [])) if player else ['card:' + pid]
+                ctx = self.hab.ctx_next(f'live{gno}', sb.get('inning'), sb.get('half'), sb.get('balls'), sb.get('strikes'),
+                                        [k for k in (player, 'card:' + pid) if k])
+                out['box'] = self.sug.suggest(cards, sb.get('balls'), sb.get('strikes'), live.get('hand'),
+                                              habits=self.hab, players=pls, ctx=ctx)
+                pr = out.get('pred')
+                p0 = self.pred.zone_p(cards, sb.get('balls'), sb.get('strikes'))
+                if pr is not None and p0 is not None:     # 好球帶內 %：這個人整體、兩好球前後、上一球之後
+                    p1, zw = self.hab.zone(p0, pls, ctx, predict.group(sb.get('balls'), sb.get('strikes')))
+                    pr['zone_base'], pr['zone_in'] = round(p0 * 100), round(p1 * 100)
+                    if zw:
+                        pr['zone_why'] = {'text': zw['text'], 'pct': zw['pct'], 'n': zw['n'], 'sure': zw['sure']}
         except Exception as e:
             print(f'[手機] 建議放框失敗：{e}')
         data = json.dumps(out, ensure_ascii=False, default=_plain).encode('utf-8')

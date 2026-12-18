@@ -280,10 +280,25 @@ class Predictor:
                 nn = sum(fa.values())
                 p = {k: (nn * p.get(k, 0) + A_MENU * pr.get(k, 0)) / (nn + A_MENU) for k in set(p) | set(pr)}
             out['mix'] = [[k, round(v * 100)] for k, v in sorted(p.items(), key=lambda x: -x[1])[:3]]
+        out['zone_in'] = round(self._zone(zy, zn, g) * 100)
+        return out
+
+    def _zone(self, zy, zn, g):
         pa, _ = self._zp(('all',), 0.5, 1.0)
         pg, _ = self._zp(('g', g), pa, A_ZONE_GRP)
-        out['zone_in'] = round((zy + A_ZONE_CARD * pg) / (zn + A_ZONE_CARD) * 100)
-        return out
+        return (zy + A_ZONE_CARD * pg) / (zn + A_ZONE_CARD)
+
+    def zone_p(self, cards, balls, strikes):
+        """好球帶內的機率（0～1，跟 predict 的 zone_in 一樣、沒四捨五入；v2.0.74 habits 用）"""
+        g = group(balls, strikes)
+        if g is None:
+            return None
+        zn = zy = 0
+        for c in dict.fromkeys(c for c in (cards if isinstance(cards, (list, tuple)) else [cards]) if c):
+            if ('cg', c, g) in self.zone:
+                n, y = self.zone[('cg', c, g)]
+                zn, zy = zn + n, zy + y
+        return self._zone(zy, zn, g)
 
 
 def exam(rows, only=None, is_target=None, family=None):

@@ -96,13 +96,24 @@ for i in range(300):
                    my=(rng.randint(0, 2), rng.randint(0, 2)), res=rng.choice(['STRIKE', 'BALL']),
                    hand=rng.choice('RL'), b=rng.randint(0, 3), s=rng.randint(0, 2)))
 det = G.compare(mix)['pitches']
-S = G.Suggester()
+import habits as HB  # noqa: E402
+S, HAB = G.Suggester(), HB.Habits()     # v2.0.74：手機那套（含對手的配球習慣）
 diff = 0
 for r, d in zip(mix, det):
-    sg = S.suggest([r['card']], r['balls'], r['strikes'], r['zone_hand'])
+    sg = S.suggest([r['card']], r['balls'], r['strikes'], r['zone_hand'], habits=HAB, players=HB.players_of(r), ctx=HAB.ctx(r))
     diff += (sg['name'] if sg else '正中') != d['prog']
-    S.add(r)
+    HB.feed(r, S, None, HAB)
 check('建議放框＝程式猜（300 球）', diff == 0 and len(det) == 300, f'不一樣 {diff}')
+S0 = G.Suggester()                        # 沒有習慣時跟以前的算法（_best）一樣
+diff0 = 0
+for r in mix:
+    sg = S0.suggest([r['card']], r['balls'], r['strikes'], r['zone_hand'])
+    g = __import__('predict').group(r['balls'], r['strikes'])
+    pts = [x for x in S0.hist.get((r['card'], g), [])]
+    old = G._io(G._best(pts, S0.hist.get(('g', g), [])), r['zone_hand']) if (pts or S0.hist.get(('g', g))) else None
+    diff0 += ((sg['u'], sg['v']) if sg else None) != old
+    S0.add(r)
+check('建議放框：沒有習慣時跟以前一樣（300 球）', diff0 == 0, f'不一樣 {diff0}')
 S = G.Suggester([row(2000 + i, 'g3', 0.1, 0.1, b=0, s=0) for i in range(6)])     # 右打者都投畫面左上（靠近打者那邊）
 sr, sl = S.suggest(['P0001'], 0, 0, 'R'), S.suggest(['P0001'], 0, 0, 'L')
 check('建議放框：左打翻回畫面上的格子', (sr['col'], sr['row'], sr['name'], sr['pct'], sr['n']) == (0, 0, '左上', 100, 6)

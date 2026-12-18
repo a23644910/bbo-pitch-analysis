@@ -37,6 +37,8 @@ for i in range(4):
     write(os.path.join(g, 'pitches', f'p{i:04d}_card.png'), 600000)
 write(os.path.join(g, 'tab', 'tab0001.png'), 3000000)
 write(os.path.join(g, 'count', 'c0001.png'), 3000000)
+for i in range(1, 41):        # v2.0.74：記球數時的整張畫面平均挑 24 張
+    write(os.path.join(g, 'count', f'c{i:04d}_full.jpg'), 1000)
 write(os.path.join(g, 'swing', 'p0001.jpg'), 70000)
 write(os.path.join(g, 'issues', 'U0001_bar.png'), 5000)
 cloud = os.path.join(TMP, 'cloud', 'captures')
@@ -51,7 +53,10 @@ for z in zs:
 check('分成好幾包、每包不超過上限', n >= 2 and len(zs) == n and all(os.path.getsize(os.path.join(out, z)) <= 1.5 * 1048576 for z in zs), str(zs))
 check('放了：最上層的 csv／json／md／jsonl、字卡、名字條', {'bbo_20261214_200000/pitches.csv', 'bbo_20261214_200000/meta.json',
       'bbo_20261214_200000/issues/U0001_bar.png', 'bbo_20261214_200000/pitches/p0003_card.png'} <= names, str(sorted(names)[:5]))
-check('沒放：tab、count、揮棒小圖', not any(('/tab/' in x or '/count/' in x or '/swing/' in x) for x in names))
+check('沒放：tab、count 的小圖、揮棒小圖', not any(('/tab/' in x or ('/count/' in x and not x.endswith('_full.jpg')) or '/swing/' in x) for x in names))
+full = sorted(x for x in names if x.endswith('_full.jpg'))
+check('記球數時的整張畫面平均挑 24 張（第一張、最後一張都有）', len(full) == 24 and full[0].endswith('c0001_full.jpg')
+      and full[-1].endswith('c0040_full.jpg'), f'{len(full)} 張')
 check('放過、沒變 → 不再放', cloudpack.pack(g, dest=cloud, max_mb=1.5, log=lambda *a: None) == 0)
 os.remove(os.path.join(g, 'pitches', 'p0003_card.png'))
 os.remove(os.path.join(g, 'pitches', 'p0002_card.png'))

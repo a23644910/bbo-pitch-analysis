@@ -1289,6 +1289,7 @@ def run(args, source, hotkeys=None):
             except Exception as e:
                 print(f"[紀錄] 同選手的卡沒算成：{e}")
         exam_line = ''
+        hab_lines = []
         guess_line = ''
         chase_line = ''
         move_line = rel_line = ''
@@ -1321,6 +1322,29 @@ def run(args, source, hotkeys=None):
                     json.dump({'this': dict(this), 'all': {k: v for k, v in ex.items() if k != 'games'}}, f, ensure_ascii=False)
             except Exception as e:
                 print(f"[紀錄] 預測考試失敗：{e}")
+            try:   # 對手的配球習慣（v2.0.74）：這場的對手每個人過門檻的習慣＋照時間考（建議框、好球帶內加上習慣準多少）
+                import opponents
+                import predict
+                import habits
+                allr = predict.sort_rows(opponents.load(db.folder))
+                gids = {gid for gid, _ in games}
+                hres, hab = habits.exam(allr, family)
+                this = collections.Counter()
+                for gid in gids:
+                    this.update(hres['games'].get(gid, {}))
+                if this.get('n') or this.get('zn'):
+                    hab_lines.append(habits.summary(this).replace('對手習慣：', '對手習慣（這次）：') +
+                                     '；全部紀錄 ' + habits.summary(hres['all']).replace('對手習慣：', ''))
+                pls = [p for p, _ in collections.Counter(habits.who(r) for r in allr if r.get('game') in gids
+                                                          and r.get('pitcher_side') == 'opp').most_common() if p]
+                hab_lines += ['對手習慣｜' + x for x in habits.game_lines(hab, pls)]
+                for x in hab_lines:
+                    print(f"[紀錄] {x}")
+                with open(os.path.join(out_dir, "habits.json"), "w", encoding="utf-8") as f:
+                    json.dump({'this': dict(this), 'all': hres['all'], 'players': {p: hab.found([p], all_=True)[:20] for p in pls}},
+                              f, ensure_ascii=False)
+            except Exception as e:
+                print(f"[紀錄] 對手習慣沒算成：{e}")
             try:   # 藍圈整條路線（v2.0.43，P5）：對手的球最後怎麼跑＋出手判斷（只記錄，沒出聲）
                 import opponents
                 import predict
@@ -1361,11 +1385,11 @@ def run(args, source, hotkeys=None):
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt)
             perf_lines = ['電腦、網路｜' + x for x in (perf_fin or {}).get('lines', ())]
-            if exam_line or guess_line or move_line or rel_line or perf_lines:
+            if exam_line or guess_line or move_line or rel_line or perf_lines or hab_lines:
                 import html as _html
                 with open(rp, encoding="utf-8") as f:
                     html_txt = f.read()
-                extra = ''.join(f"<p>{_html.escape(x)}</p>" for x in (*perf_lines, exam_line, guess_line, chase_line, move_line, rel_line) if x)
+                extra = ''.join(f"<p>{_html.escape(x)}</p>" for x in (*perf_lines, exam_line, *hab_lines, guess_line, chase_line, move_line, rel_line) if x)
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt.replace("</h1>", f"</h1>{extra}", 1))
             print(f"[紀錄] 賽後摘要：{rp}")

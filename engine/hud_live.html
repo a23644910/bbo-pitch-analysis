@@ -103,13 +103,14 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 .z5 div{display:grid;place-items:center;border-radius:4px;font-size:20px;font-weight:700;color:#fff}
 .z5 .in{outline:0}
 .z5 .zone-frame{grid-area:2/2/5/5;border:3px solid var(--ink);border-radius:4px;pointer-events:none;z-index:1}
-.zin{margin:-6px 0 4px;font-size:16px;font-weight:700;border-radius:8px;padding:4px 10px;flex:none;border:2px solid var(--line)}
+.zin{margin:-6px 0 4px;font-size:16px;font-weight:700;border-radius:8px;padding:4px 10px;flex:none;border:2px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .zin b{font-size:20px}
 .zin.low{border-color:var(--warn);color:var(--warn)}
 .zin.high{border-color:var(--keep);color:var(--keep)}
 .btip{margin:0 0 4px;font-size:16px;font-weight:700;border-radius:8px;padding:4px 10px;flex:none;border:2px solid var(--box);display:flex;align-items:baseline;gap:8px;white-space:nowrap;overflow:hidden}
 .btip>b{font-size:20px;color:var(--box)}
-.btip .bp{margin-left:auto;font-size:14px;color:var(--dim)}
+.btip .bp{margin-left:auto;font-size:14px;color:var(--dim);flex:none}
+.btip .bw{flex:0 1 auto;font-size:14px;overflow:hidden;text-overflow:ellipsis}
 .btip .bp b{font-size:17px;color:var(--ink)}
 .z5 .mybox{position:absolute;display:block;border:3px solid var(--box);border-radius:6px;background:rgba(255,255,255,.22);box-shadow:inset 0 0 0 1px rgba(255,255,255,.6),0 0 0 1px rgba(0,0,0,.3);pointer-events:none;z-index:2}
 .filt{display:flex;gap:8px;overflow-x:auto;padding:2px 0 4px;scrollbar-width:none;flex:none}
@@ -325,7 +326,7 @@ function renderLoc(){
   else $('loc-top').innerHTML=m.top.length?`最常丟 ${esc(m.top[0][0])} <span class="num">${pct(m.top[0][1],m.n)}%</span>`:'還沒有資料';
   const zi=$('loc-zin');
   if(pr&&pr.zone_in!=null){ const z=pr.zone_in; zi.hidden=false; zi.className='zin'+(z<=35?' low':z>=65?' high':'');
-    zi.innerHTML=`好球帶內 <b class="num">${z}%</b>｜${z<=35?'多半好球帶外，別追':z>=65?'多半會進好球帶':'一半一半'}`; }
+    zi.innerHTML=`好球帶內 <b class="num">${z}%</b>｜${z<=35?'多半好球帶外，別追':z>=65?'多半會進好球帶':'一半一半'}${pr.zone_why?`<span class="muted">・${esc(pr.zone_why.text)}</span>`:''}`; }
   else zi.hidden=true;
   const types=['全部',...m.top.map(x=>x[0])];
   if(!types.includes(st.filter)) st.filter='全部';
@@ -339,7 +340,8 @@ function renderLoc(){
     return `<div class="num" style="grid-area:${Math.floor(i/5)+1}/${i%5+1};background:rgba(var(--hot),${a.toFixed(2)})">${n||''}</div>`;}).join('')+'<div class="zone-frame"></div><div class="mybox" id="mybox" style="display:none"></div>';
   const out=rs.filter(p=>p.u!=null&&(st.filter==='全部'||p.k===st.filter)&&isOut(p)).length;
   const B=st.d&&st.d.box, bt=$('loc-box');   // 建議放框（程式猜的那一格；賽後跟你放的比）
-  if(B){ bt.style.display=''; bt.innerHTML=`建議框 <b>${boxName(B.col,B.row)}</b><span class="bp">${B.n>=5&&B.pct!=null?`<b class="num">${B.pct}%</b>`:'樣本少'}</span>`; }
+  // v2.0.74：用到這個對手過門檻的配球習慣就寫出來（例如「・常投同一格 9/20」；兩場都有的多一個 ✓）
+  if(B){ bt.style.display=''; bt.innerHTML=`建議框 <b>${boxName(B.col,B.row)}</b>${B.why?`<span class="bw">・${esc(B.why.text)} <span class="num">${B.why.k}/${B.why.n}</span>${B.why.sure?'✓':''}</span>`:''}<span class="bp">${B.n>=5&&B.pct!=null?`<b class="num">${B.pct}%</b>`:'樣本少'}</span>`; }
   else bt.style.display='none';
   $('loc-note').textContent=`${tot} 球｜好球帶外 ${pct(out,tot)}%｜粗框＝好球帶${B?'、淡藍框＝建議放框':'，外圈是好球帶外'}`;
   fitZone();
@@ -425,12 +427,13 @@ function renderOpp(){
     const L=[`<div class="ol"><b>招牌</b><span>${o.mix_n>=5?mixs(o.mix):`有球種的只有 ${o.mix_n} 球`}</span></div>`];
     if(o.move&&o.move.length) L.push(`<div class="ol p6"><b>變化</b><span>${o.move.map(([k,t])=>`${esc(k)} ${esc(t)}`).join('｜')}</span></div>`);
     if(o.first) L.push(`<div class="ol p3"><b>第一球</b><span>${o.first.mix.length?mixs(o.first.mix):`只有 ${o.first.n} 球`}${o.first.zone!=null?`｜好球帶內 <b class="num">${o.first.zone}%</b>`:''}</span></div>`);
+    if(o.hab&&o.hab.length) L.push(`<div class="ol p4"><b>習慣</b><span>${o.hab.map(h=>`${esc(h.t)} ${h.z?`<b class="num">${h.pct}%</b>`:`<b class="num">${h.k}/${h.n}</b>`}${h.sure?'✓':''}`).join('｜')}</span></div>`);
     if(o.box&&o.box.n) L.push(`<div class="ol p5"><b>框</b><span>${o.box.top.map(([k,v])=>`${esc(k)} <b class="num">${v}%</b>`).join('、')}（打出去 ${o.box.n} 次${o.box.small?`、縮框 ${o.box.small}`:''}）</span></div>`);
     if(o.two) L.push(`<div class="ol p1"><b>兩好球</b><span>${o.two.mix.length?mixs(o.two.mix):`只有 ${o.two.n} 球`}${o.two.zone!=null?`｜好球帶外 <b class="num">${100-o.two.zone}%</b>`:''}</span></div>`);
     return `<div class="opp">${head}${cards}${L.join('')}</div>`;}).join('');
-  // 放不下（3v3、小手機）：先拿掉球的變化、卡的圖，再拿掉第一球、框、兩好球（整頁不捲動）
+  // 放不下（3v3、小手機）：先拿掉球的變化、卡的圖，再拿掉第一球、習慣、框、兩好球（整頁不捲動）
   const page=$('p-opp');
-  for(const cls of ['p6','p2','p3','p5','p1']){ if(page.scrollHeight<=page.clientHeight+1) break; page.querySelectorAll('.'+cls).forEach(e=>e.remove()); }
+  for(const cls of ['p6','p2','p3','p4','p5','p1']){ if(page.scrollHeight<=page.clientHeight+1) break; page.querySelectorAll('.'+cls).forEach(e=>e.remove()); }
 }
 function renderBat(){
   const B=st.d&&st.d.batter, img=$('bat-img');

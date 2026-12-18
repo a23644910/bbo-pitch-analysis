@@ -6,6 +6,8 @@
 - 放：場次資料夾最上層的 csv／json／jsonl／md／html／txt（pitches.csv、events.csv、meta.json、issues.*、judge.*、guess.json、
   exam.json、tracks_full.jsonl、keys.jsonl…）＋ pitches\\（字卡）、unknown\\、issues\\（新玩家／新投手卡的名字條）、tab_unknown\\。
 - 不放：tab\\、count\\（大圖）、swing\\（揮棒小圖，一場幾十 MB；--swing 才放）。
+  v2.0.74：count\\ 的整張畫面（cNNNN_full.jpg）平均挑 COUNT_SAMPLE 張放（一張約 100～200 KB）——程式還不知道畫面上哪裡顯示
+  壘上有人（記分板上沒有），Claude 要看整張畫面找出來才能讀壘包（使用者 12/19：配球習慣也要看壘上有人）。
 - 讀影片的場次不放（在桌機、影片本身就有）；沒設雲端（local_settings.json）不放；BBO_DATA（測試）要給 dest 才放。
 - 同一場放過、檔沒變就不再放（場次資料夾的 cloud_pack.json）。
 `python engine/cloudpack.py 場次… [--swing]`：以前的場次手動放。
@@ -19,6 +21,7 @@ import paths
 MAX_MB = 9.0
 TOP_EXT = ('.csv', '.json', '.jsonl', '.md', '.html', '.txt')
 SUBDIRS = ('pitches', 'unknown', 'issues', 'tab_unknown')
+COUNT_SAMPLE = 24
 STATE = 'cloud_pack.json'
 
 
@@ -37,6 +40,14 @@ def files_of(game_dir, swing=False):
         p = os.path.join(game_dir, f)
         if os.path.isfile(p) and f.lower().endswith(TOP_EXT) and f != STATE:
             out.append((f, p, os.path.getsize(p)))
+    cd = os.path.join(game_dir, 'count')
+    if os.path.isdir(cd):        # 記球數時的整張畫面：平均挑 COUNT_SAMPLE 張
+        fs = sorted(f for f in os.listdir(cd) if f.endswith('_full.jpg'))
+        if len(fs) > COUNT_SAMPLE:
+            fs = [fs[round(i * (len(fs) - 1) / (COUNT_SAMPLE - 1))] for i in range(COUNT_SAMPLE)]
+        for f in fs:
+            p = os.path.join(cd, f)
+            out.append((os.path.join('count', f), p, os.path.getsize(p)))
     for sub in SUBDIRS + (('swing',) if swing else ()):
         d = os.path.join(game_dir, sub)
         if not os.path.isdir(d):

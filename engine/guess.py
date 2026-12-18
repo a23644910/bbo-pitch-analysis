@@ -9,6 +9,7 @@
 - 程式的框：這張卡（含同一個選手的卡）在這個球數群以前的落點，往所有對手這個球數群的落點靠（8 球），挑九格裡球最常來的那一格。
   學的時候左打者的球左右翻過來跟右打者一起算（靠近打者那一邊對靠近打者那一邊），猜完再翻回畫面上的格子。
   每一球只用它之前的資料（跟預測考試一樣）。
+  v2.0.74：再照這個對手的配球習慣調（habits.py：同點、左右交替、上下交替、對角、來回…每個人分開學）＝手機的建議框。
 - 格子一律用畫面上的位置：左上、中上、右上、左中、正中、右中、左下、中下、右下（使用者 12/10：不講內外角，左右打不一樣）。
 - 比的是「猜中」：球（藍圈）最靠近九格裡哪一格的中心，那一格跟你（程式）放的一樣。兩好球你多半把框放中間那一列
   （左中、右中，蓋比較多），所以兩好球另外看「左右（哪一行）對不對」。
@@ -101,10 +102,13 @@ def _best(pts, base):
 
 class Suggester:
     """手機 HUD 的「建議放框」（v2.0.36）：跟賽後比的「程式猜」同一個算法（_best），一球一球加進來。
-    學的時候左打翻過來跟右打一起算，suggest() 再翻回畫面上的格子，HUD 拿去畫淡藍框。"""
+    學的時候左打翻過來跟右打一起算，suggest() 再翻回畫面上的格子，HUD 拿去畫淡藍框。
+    v2.0.74：dist() 給九格的機率；suggest(habits=…) 再照這個對手的配球習慣調（habits.Habits.cells），
+    pct 改成調過之後這一格的機率（沒有習慣時＝這張卡往所有對手靠過的比例）、why＝用到的過門檻習慣。"""
 
     def __init__(self, rows=()):
         self.hist = defaultdict(list)
+        self.cnt = defaultdict(Counter)       # 同一個 key 每一格幾球（翻過的；算機率用，比每次重數快）
         for r in rows:
             self.add(r)
 
@@ -118,26 +122,53 @@ class Suggester:
         if not g or not c or p is None:
             return
         pi = _io(p, _hand(r))
-        self.hist[(c, g)].append(pi)
-        self.hist[('g', g)].append(pi)
+        ci = _cell(pi)
+        for k in ((c, g), ('g', g)):
+            self.hist[k].append(pi)
+            self.cnt[k][ci] += 1
 
-    def suggest(self, cards, balls, strikes, hand=None):
-        """cards：這張卡＋直播裡接上的編號＋同選手的卡。回傳
-        {'col', 'row'（畫面左→右、上→下 0～2）, 'u', 'v'（框中心，相對好球帶）, 'name'（畫面上九格的名字）,
-         'pct'（這張卡這個球數群最常來這格幾 %）, 'n'（這張卡這個球數群幾球）}；沒資料回傳 None"""
+    def dist(self, cards, balls, strikes, hand=None):
+        """九格的機率（跟 _best 同一個算法：這張卡的落點往所有對手這個球數群靠 PRIOR_N 球）→
+        ({(畫面上左→右 0～2, 上→下 0～2): 機率}, 這張卡這個球數群幾球)；沒資料 (None, 0)"""
         import predict
         g = predict.group(balls, strikes)
         if not g:
+            return None, 0
+        cp = Counter()
+        for k in dict.fromkeys(c for c in cards if c):
+            cp.update(self.cnt.get((k, g), {}))
+        cb = self.cnt.get(('g', g), Counter())
+        n, nb = sum(cp.values()), sum(cb.values())
+        if not n and not nb:
+            return None, 0
+        h = hand if hand in ('R', 'L') else 'R'
+        d = {}
+        for ct in CENTERS:
+            u, v = _io(ct, h)
+            d[(GRID.index(u), GRID.index(v))] = (cp[ct] + PRIOR_N * (cb[ct] / nb if nb else 0)) / (n + PRIOR_N)
+        t = sum(d.values()) or 1.0
+        return {k: x / t for k, x in d.items()}, n
+
+    def suggest(self, cards, balls, strikes, hand=None, habits=None, players=(), ctx=None):
+        """cards：這張卡＋直播裡接上的編號＋同選手的卡。habits／players／ctx：這個對手的配球習慣（habits.Habits）、
+        誰投的（玩家編號＋別名）、上一球（Habits.ctx_next）。回傳
+        {'col', 'row'（畫面左→右、上→下 0～2）, 'u', 'v'（框中心，相對好球帶）, 'name'（畫面上九格的名字）,
+         'pct'（這一格的機率 %）, 'n'（這張卡這個球數群幾球）, 'why'（用到的習慣 或 None）}；沒資料回傳 None"""
+        d, n = self.dist(cards, balls, strikes, hand)
+        if d is None:
             return None
-        pts = [x for k in dict.fromkeys(c for c in cards if c) for x in self.hist.get((k, g), [])]
-        base = self.hist.get(('g', g), [])
-        if not pts and not base:
-            return None
-        cell = _best(pts, base)
-        u, v = _io(cell, hand if hand in ('R', 'L') else 'R')
-        hit = sum(1 for x in pts if _cell(x) == cell)
-        return {'col': GRID.index(u), 'row': GRID.index(v), 'u': u, 'v': v, 'name': where((u, v)),
-                'pct': round(hit * 100 / len(pts)) if pts else None, 'n': len(pts)}
+        why = None
+        if habits is not None and ctx and players:
+            d, why = habits.cells(d, list(players), ctx)
+        h = hand if hand in ('R', 'L') else 'R'
+        # 挑最大的一格；一樣大挑靠中間的（跟 _best 一樣在翻過的座標裡比，一樣大時挑的格子跟以前一樣）
+        best = max(CENTERS, key=lambda ct: (d[tuple(GRID.index(x) for x in _io(ct, h))], -_d(ct, MID)))
+        u, v = _io(best, h)
+        col, row = GRID.index(u), GRID.index(v)
+        out = {'col': col, 'row': row, 'u': u, 'v': v, 'name': where((u, v)), 'pct': round(d[(col, row)] * 100), 'n': n}
+        if why:
+            out['why'] = {'text': why['text'], 'k': why['k'], 'n': why['n'], 'sure': why['sure']}
+        return out
 
 
 def me_ids(rows):
@@ -187,66 +218,72 @@ def compare(rows, family=None, only=None):
     回傳 {'all': 統計, 'games': {場次: 統計}, 'habit': {左右打: {球數群: Counter(格子)}}, 'size': {左右打: {球數群: Counter}},
     'sizes': [出手前量到的框大小], 'pitches': [每一球], 'chase': [球離框很遠還揮的每一球]}"""
     import predict
+    import habits as H
     from batbox import swing_of
     family = family or {}
     me = me_ids(rows)
-    hist = defaultdict(list)
+    sug, hab = Suggester(), H.Habits()       # v2.0.74：程式猜＝手機的建議框（含對手的配球習慣）
     tot, games = Counter(), defaultdict(Counter)
     habit = defaultdict(lambda: defaultdict(Counter))
     size = defaultdict(lambda: defaultdict(Counter))
     sizes, detail, chase, far = [], [], [], []
     for r in rows:
-        g = predict.group(r.get('balls'), r.get('strikes'))
-        p = _uv(r)
-        if not g or p is None:
-            continue
-        c = predict._card(r)
-        h = _hand(r)
-        pn = _io(p, h)            # 程式學配球用（左打翻過來）
-        m = mybox(r)
-        side = r.get('pitcher_side') or ''
-        mine = bool(m) and ((m[1] == 'pre' and side in ('opp', '')) or
-                            (m[1] == 'contact' and side == 'opp' and (r.get('result') in ('STRIKE', 'BALL') or _bat(r) in me)))
-        if mine and (only is None or r.get('game') in only):
-            cards = [c] + list(family.get(c, [])) if c else []
-            prog = _io(_best([x for k in cards for x in hist[(k, g)]], hist[('g', g)]), h)   # 翻回畫面上的格子
-            you = m[0]
-            cell = _cell(p)
-            st = Counter(n=1, you_hit=you == cell, prog_hit=prog == cell, pre=m[1] == 'pre')
-            if g in ('two', 'full'):   # 兩好球多半放中間那一列（左中、右中）蓋比較多：再看左右（哪一行）對不對
-                st.update(n_two=1, you_side=you[0] == cell[0], prog_side=prog[0] == cell[0])
-            else:
-                st.update(n_early=1, you_early=you == cell, prog_early=prog == cell)
-            if m[1] == 'pre':   # 球離框很遠還揮（只算出手前看得到的框；打出去那一刻的框是對了才看得到）
-                d, way = off_box(r, you)
-                sw = swing_of(r)
-                if d is not None and d > FAR and sw in ('1', '0'):
-                    two = g in ('two', 'full')
-                    st.update({'far_two' if two else 'far_early': 1})
-                    far.append(r.get('pitch') or '')
-                    if sw == '1':
-                        st.update({'chase_two' if two else 'chase_early': 1})
-                        chase.append({'game': r.get('game'), 'idx': r.get('idx'), 'group': g, 'two': two,
-                                      'pitch': r.get('pitch') or '', 'speed': _f(r.get('speed')), 'side': way,
-                                      'd': round(d, 2), 'result': r.get('result'), 'zone_out': _outside(r)})
-            tot.update(st)
-            games[r.get('game', '')].update(st)
-            habit[h][g][where(you)] += 1
-            col = r.get('mybox_color') if m[1] == 'pre' else r.get('box_color')
-            size[h][g]['縮框' if col == 'yellow' else '放框'] += 1
-            w, hh = (_f(r.get('mybox_w')), _f(r.get('mybox_h'))) if m[1] == 'pre' else (None, None)
-            if w or hh:
-                sizes.append({'game': r.get('game'), 'idx': r.get('idx'), 'w': w, 'h': hh, 'color': col or '',
-                              'weather': r.get('weather') or '', 'hand': h})
-            detail.append({'game': r.get('game'), 'idx': r.get('idx'), 'group': g, 'hand': h, 'you': where(you),
-                           'prog': where(prog), 'actual': where(cell), 'src': m[1], 'w': w, 'h': hh})
-        if side in ('opp', '') and c:
-            hist[(c, g)].append(pn)
-            hist[('g', g)].append(pn)
+        _compare_one(r, sug, hab, family, me, only, tot, games, habit, size, sizes, detail, chase, far, swing_of)
+        H.feed(r, sug, None, hab, family)
     return {'all': dict(tot), 'games': {k: dict(v) for k, v in games.items()},
             'habit': {k: {g: dict(c) for g, c in v.items()} for k, v in habit.items()},
             'size': {k: {g: dict(c) for g, c in v.items()} for k, v in size.items()}, 'sizes': sizes, 'pitches': detail,
             'chase': chase, 'far': far}
+
+
+def _compare_one(r, sug, hab, family, me, only, tot, games, habit, size, sizes, detail, chase, far, swing_of):
+    """compare 的一球（v2.0.74 拆出來：每一球不管算不算，最後都要放進建議框和對手習慣）"""
+    import predict
+    import habits as H
+    g = predict.group(r.get('balls'), r.get('strikes'))
+    p = _uv(r)
+    if not g or p is None:
+        return
+    c = predict._card(r)
+    h = _hand(r)
+    m = mybox(r)
+    side = r.get('pitcher_side') or ''
+    mine = bool(m) and ((m[1] == 'pre' and side in ('opp', '')) or
+                        (m[1] == 'contact' and side == 'opp' and (r.get('result') in ('STRIKE', 'BALL') or _bat(r) in me)))
+    if mine and (only is None or r.get('game') in only):
+        cards = [c] + list(family.get(c, [])) if c else []
+        sg = sug.suggest(cards, r.get('balls'), r.get('strikes'), h, habits=hab, players=H.players_of(r), ctx=hab.ctx(r))
+        prog = (sg['u'], sg['v']) if sg else MID
+        you = m[0]
+        cell = _cell(p)
+        st = Counter(n=1, you_hit=you == cell, prog_hit=prog == cell, pre=m[1] == 'pre')
+        if g in ('two', 'full'):   # 兩好球多半放中間那一列（左中、右中）蓋比較多：再看左右（哪一行）對不對
+            st.update(n_two=1, you_side=you[0] == cell[0], prog_side=prog[0] == cell[0])
+        else:
+            st.update(n_early=1, you_early=you == cell, prog_early=prog == cell)
+        if m[1] == 'pre':   # 球離框很遠還揮（只算出手前看得到的框；打出去那一刻的框是對了才看得到）
+            d, way = off_box(r, you)
+            sw = swing_of(r)
+            if d is not None and d > FAR and sw in ('1', '0'):
+                two = g in ('two', 'full')
+                st.update({'far_two' if two else 'far_early': 1})
+                far.append(r.get('pitch') or '')
+                if sw == '1':
+                    st.update({'chase_two' if two else 'chase_early': 1})
+                    chase.append({'game': r.get('game'), 'idx': r.get('idx'), 'group': g, 'two': two,
+                                  'pitch': r.get('pitch') or '', 'speed': _f(r.get('speed')), 'side': way,
+                                  'd': round(d, 2), 'result': r.get('result'), 'zone_out': _outside(r)})
+        tot.update(st)
+        games[r.get('game', '')].update(st)
+        habit[h][g][where(you)] += 1
+        col = r.get('mybox_color') if m[1] == 'pre' else r.get('box_color')
+        size[h][g]['縮框' if col == 'yellow' else '放框'] += 1
+        w, hh = (_f(r.get('mybox_w')), _f(r.get('mybox_h'))) if m[1] == 'pre' else (None, None)
+        if w or hh:
+            sizes.append({'game': r.get('game'), 'idx': r.get('idx'), 'w': w, 'h': hh, 'color': col or '',
+                          'weather': r.get('weather') or '', 'hand': h})
+        detail.append({'game': r.get('game'), 'idx': r.get('idx'), 'group': g, 'hand': h, 'you': where(you),
+                       'prog': where(prog), 'actual': where(cell), 'src': m[1], 'w': w, 'h': hh})
 
 
 def _outside(r):
