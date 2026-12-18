@@ -324,9 +324,14 @@ class DATA_ROD(ctypes.Structure):
                [('ThruAcked', ctypes.c_ulonglong), ('RcvNxt', ctypes.c_ulong), ('ThruRecv', ctypes.c_ulonglong)]
 
 
+def _pids(pid):
+    return {pid} if isinstance(pid, int) else set(pid or ())
+
+
 def tcp_rows(pid):
-    """這個程式連到外面的 TCP 連線 [TCPROW]（不含本機）"""
-    if not IS_WIN or not pid:
+    """這個程式（或這幾個程式，2.0.73）連到外面的 TCP 連線 [TCPROW]（不含本機）；每一條的 .owner＝哪個程式"""
+    want = _pids(pid)
+    if not IS_WIN or not want:
         return []
     n = DWORD(0)
     iph.GetExtendedTcpTable(None, ctypes.byref(n), False, 2, 4, 0)
@@ -338,14 +343,17 @@ def tcp_rows(pid):
     out = []
     for i in range(cnt):
         st, la, lp, ra, rp, p = struct.unpack_from('<6L', buf.raw, 4 + i * 24)
-        if p == pid and st == 5 and (ra & 0xFF) not in (0, 127):
-            out.append(TCPROW(st, la, lp, ra, rp))
+        if p in want and st == 5 and (ra & 0xFF) not in (0, 127):
+            r = TCPROW(st, la, lp, ra, rp)
+            r.owner = p
+            out.append(r)
     return out
 
 
 def udp_ports(pid):
-    """這個程式開了幾個 UDP 連接埠（UDP 沒有「連到誰」的紀錄，只知道有在用）"""
-    if not IS_WIN or not pid:
+    """這個程式（或這幾個程式）開了幾個 UDP 連接埠（UDP 沒有「連到誰」的紀錄，只知道有在用）"""
+    want = _pids(pid)
+    if not IS_WIN or not want:
         return 0
     n = DWORD(0)
     iph.GetExtendedUdpTable(None, ctypes.byref(n), False, 2, 1, 0)
@@ -354,7 +362,7 @@ def udp_ports(pid):
     if iph.GetExtendedUdpTable(buf, ctypes.byref(n), False, 2, 1, 0) != 0:
         return 0
     cnt = struct.unpack_from('<L', buf.raw, 0)[0]
-    return sum(1 for i in range(cnt) if struct.unpack_from('<3L', buf.raw, 4 + i * 12)[2] == pid)
+    return sum(1 for i in range(cnt) if struct.unpack_from('<3L', buf.raw, 4 + i * 12)[2] in want)
 
 
 class TcpWatch:
@@ -366,8 +374,9 @@ class TcpWatch:
     def _key(self, r):
         return r.laddr, r.lport, r.raddr, r.rport
 
-    def read(self, pid):
-        """→ {'n' 幾條連線, 'ip', 'port', 'rtt' 最近一次來回 ms, 'srtt', 'retr' 這段時間重傳幾個, 'rate' 每秒 byte}；沒有連線 None"""
+    def read(self, pid, names=None):
+        """pid：遊戲（或遊戲那一家的幾個程式）→ {'n' 幾條連線, 'ip', 'port', 'rtt' 最近一次來回 ms, 'srtt', 'retr' 這段時間重傳幾個,
+        'rate' 每秒 byte, 'proc' 連線是哪個程式的（names 有給才有）}；沒有連線 None"""
         rows = tcp_rows(pid)
         if not rows:
             return None
@@ -392,7 +401,8 @@ class TcpWatch:
             ok = e1 == 0 and k in self.on and 0 < p.SmoothedRtt < 60000
             row = {'n': len(rows), 'ip': ip_str(r.raddr), 'port': socket.ntohs(r.rport & 0xFFFF), 'rate': rate,
                    'rtt': float(p.SampleRtt) if ok and 0 < p.SampleRtt < 60000 else None, 'srtt': float(p.SmoothedRtt) if ok else None,
-                   'retr': (p.PktsRetrans - pr[2]) if pr and ok else 0, 'fresh': bool(pr and ok and p.CountRtt != pr[3]), 'ok': ok}
+                   'retr': (p.PktsRetrans - pr[2]) if pr and ok else 0, 'fresh': bool(pr and ok and p.CountRtt != pr[3]), 'ok': ok,
+                   'proc': (names or {}).get(getattr(r, 'owner', None))}
             if best is None or (row['rate'], row['ok']) > (best['rate'], best['ok']):
                 best = row
         for k in list(self.last):

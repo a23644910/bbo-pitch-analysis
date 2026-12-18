@@ -38,7 +38,16 @@ SWING_FROM, SWING_TO = -0.40, 0.20    # 按揮棒鍵前後這段時間算「揮�
 FLIGHT_FROM, FLIGHT_TO = -0.3, 0.7    # ◎ 出現前後：球在飛
 NET_SPAN = 20.0
 PING_EVERY, TCP_EVERY, RES_EVERY, GUARD_EVERY, WIFI_EVERY = 0.5, 0.5, 3.0, 15.0, 10.0
-CAP_MIN = 300               # 分析程式的影響：比過這麼多次才下結論
+CAP_MIN = 1500              # 分析程式的影響：比過這麼多次才下結論（v2.0.73：300 → 1500；12/17 筆電開場 35 秒就判定拖慢、
+                            # 整場降成每秒 5 次，最後量的卻是 9.5 vs 9.0 ms 看不出影響）
+CAP_Z = 3.0                 # 而且差要夠明顯（平均差÷標準誤；v2.0.73 平均多幾 ms 那條也要看）
+EP_GAP, EP_MIN = 20.0, 5.0  # 網路不穩的時段：隔不到 20 秒連成一段、至少 5 秒才列（v2.0.73）
+EP_BUSY = 3.0               # 這台下載／上傳超過幾 Mbps 算「這台在傳東西」
+UP_WARN = 3.0               # 比賽中這台上傳超過幾 Mbps 就提醒
+CAP_SKIP = 120.0            # v2.0.73：每場開頭這麼多秒不拿來判斷拖慢（載入卡 2～3 秒、前幾球也常卡；12/17 開場 42 秒就判成拖慢）
+CAP_GAP = 60.0              # 這麼久沒在比賽＝新的一場（大廳、選單）
+PHASES = (('pre', -2.5, -0.3), ('flight', FLIGHT_FROM, FLIGHT_TO), ('after', FLIGHT_TO, 4.0))   # v2.0.73：離記球（◎）幾秒：出手前、球在飛、結果
+PHASE_NAMES = {'pre': '出手前 2 秒', 'flight': '球在飛', 'after': '結果出來', 'between': '兩球之間'}
 INET = ('8.8.8.8', '1.1.1.1')
 
 # PresentMon 2.6.0（GameTechDev/PresentMon 的 GitHub 官方發佈、MIT 授權）：手機按「安裝」才下載，檔案指紋不一樣就不用
@@ -228,7 +237,12 @@ class Monitor:
         self.res_sum = collections.defaultdict(list)
         self.in_match, self.match_sec, self.game_on, self.flying = False, 0.0, False, False
         self.loops = collections.deque()
-        self.cap = {k: [0, 0.0, 0.0, 0, 0] for k in ('grab', 'proc')}    # 次數, 忙的時候最慢一幀合計, 沒在忙的, 忙的時候慢的次數, 沒在忙的
+        self.cap = self._cap0()            # 現在拿來判斷的這一段（v2.0.73：每比滿 CAP_MIN 次判斷一次、再重算下一段）
+        self.cap_all = self._cap0()        # 整場（摘要用）
+        self.match_t0, self.last_loop_t = None, None
+        self.yield_log = []                # v2.0.73：[(unix 時間, True 慢下來／False 改回來, 那時候比的數字)]
+        self.hit_log = []                  # v2.0.73：每一次卡頓 (開始時間 perf, ms, 原因)
+        self.game_net = {}                 # v2.0.73：遊戲連線在哪個程式：{'names', 'tcp', 'udp', 'proc'}
         self.pend, self.swings, self.pitches = [], [], []
         self.off = 0.0                     # unix 時間 − perf_counter
         self.last_tick = None
@@ -239,6 +253,7 @@ class Monitor:
         self.task = None                   # 手機按的：安裝中／測速中的那句話
         self.yielded = False
         self.nv = collections.Counter()    # 比賽中網路不穩幾秒、壞在哪
+        self.episodes = []                 # 比賽中網路不穩的時段（v2.0.73）：[開始, 結束, 壞在哪, 外網最高 ms, 這台下載最多, 上傳最多]
         self.warn_seen = collections.Counter()
 
     # ---- 進來的資料
@@ -255,6 +270,8 @@ class Monitor:
             if thr and f[2] >= thr:
                 c = self.cause(f)
                 self.hits.append((f[1], f[2], c))
+                if len(self.hit_log) < 50000:
+                    self.hit_log.append((f[0], f[2], c))         # 從這一幀開始畫面停住
                 self.hit_n += 1
                 self.hit_by[c] += 1
                 self.hit_max = max(self.hit_max, f[2])
@@ -295,6 +312,8 @@ class Monitor:
             self.game_kind = 'udp' if udp else None
             return
         self.game_kind = 'tcp'
+        if row.get('proc'):
+            self.game_net['proc'] = row['proc']
         if row.get('ip') != self.game_ip:       # 換伺服器：平常多快要重新算
             self.game_ip = row.get('ip')
             self.net['game'].reset()
@@ -320,9 +339,16 @@ class Monitor:
         if m.get('ut') is not None and m.get('pc') is not None:
             self.off = m['ut'] - m['pc']
 
+    @staticmethod
+    def _cap0():
+        return {k: [0, 0.0, 0.0, 0, 0, 0.0] for k in ('grab', 'proc')}    # 次數, 忙的時候最慢一幀合計, 沒在忙的, 忙的時候慢的次數, 沒在忙的, 兩邊差的平方合計
+
     def on_loop(self, t0, grab, busy, nxt):
         """收集器一圈：開始、抓圖幾秒、整圈幾秒、到下一圈開始幾秒"""
         if self.in_match:
+            if self.last_loop_t is None or t0 - self.last_loop_t > CAP_GAP:
+                self.match_t0 = t0                 # 新的一場：開頭 CAP_SKIP 秒不拿來判斷
+            self.last_loop_t = t0
             self.loops.append((t0, grab, busy, nxt))
 
     def on_pitch(self, m):
@@ -351,6 +377,8 @@ class Monitor:
         兩邊拿一樣長的時間比——不然慢的幀本來就比較容易剛好碰到（長的東西占的時間多）"""
         while self.loops and self.loops[0][0] < now - 3:
             t0, grab, busy, nxt = self.loops.popleft()
+            if self.match_t0 is not None and t0 < self.match_t0 + CAP_SKIP:
+                continue                            # v2.0.73：每場開頭不算
             for k, a, n in (('grab', t0, grab), ('proc', t0 + grab, busy - grab)):
                 idle = nxt - busy
                 if n < 0.002 or idle < n + 0.004:
@@ -360,24 +388,30 @@ class Monitor:
                 if w is None or c is None or not self.med:
                     continue
                 late = max(self.med * 1.5, self.med + 4)
-                x = self.cap[k]
-                x[0] += 1
-                x[1] += w
-                x[2] += c
-                x[3] += w >= late
-                x[4] += c >= late
+                top = max(self.med * 3, self.med + 20)      # v2.0.73：先封頂，一次載入卡頓（2.8 秒）不能左右平均
+                w, c = min(w, top), min(c, top)
+                for x in (self.cap[k], self.cap_all[k]):
+                    x[0] += 1
+                    x[1] += w
+                    x[2] += c
+                    x[3] += w >= late
+                    x[4] += c >= late
+                    x[5] += (w - c) ** 2
 
-    def capture(self):
-        """→ {'n', 'busy' 忙的時候最慢一幀平均, 'idle', 'late', 'late0'（%）, 'hurt'（None＝還不夠次數）, 'what'}"""
+    def capture(self, whole=False):
+        """→ {'n', 'busy' 忙的時候最慢一幀平均, 'idle', 'late', 'late0'（%）, 'hurt'（None＝還不夠次數）, 'what'}
+        whole：整場（摘要）；不然是現在拿來判斷的這一段"""
         best = None
-        for k, (n, a, b, la, lb) in self.cap.items():
+        for k, (n, a, b, la, lb, ss) in (self.cap_all if whole else self.cap).items():
             if not n:
                 continue
             hurt = None
             if n >= CAP_MIN:
                 pa, pb = la / n, lb / n
                 se = math.sqrt(max((pa * (1 - pa) + pb * (1 - pb)) / n, 1e-9))
-                hurt = (pa - pb >= 0.03 and (pa - pb) / se >= 3) or ((a - b) / n >= max(1.0, 0.15 * (self.med or 5)))
+                d = (a - b) / n                                       # 忙的時候最慢一幀平均多幾 ms（同一圈兩段比）
+                se_d = math.sqrt(max(ss / n - d * d, 1e-9) / n)
+                hurt = (pa - pb >= 0.03 and (pa - pb) / se >= CAP_Z) or (d >= max(1.0, 0.15 * (self.med or 5)) and d / se_d >= CAP_Z)
             d = {'what': k, 'n': n, 'busy': round(a / n, 1), 'idle': round(b / n, 1), 'late': round(la * 100 / n, 1),
                  'late0': round(lb * 100 / n, 1), 'hurt': hurt}
             if best is None or (bool(d['hurt']), d['busy'] - d['idle']) > (bool(best['hurt']), best['busy'] - best['idle']):
@@ -392,7 +426,8 @@ class Monitor:
         thr = self.threshold()
         out = {'idx': m.get('idx'), 't': round(m['t0'], 3), 'k': m.get('name') or '', 'sp': m.get('sp') or '', 'side': m.get('side') or '',
                'res': m.get('res') or '', 'swing': int(sw), 'key': int(m.get('kt') is not None), 'kt': m.get('kt'),
-               'fl_ms': _r(max((f[2] for f in fl), default=None)), 'fl_fps': _r(1000 * len(fl) / sum(f[2] for f in fl), 0) if fl else None}
+               'fl_ms': _r(max((f[2] for f in fl), default=None)), 'fl_fps': _r(1000 * len(fl) / sum(f[2] for f in fl), 0) if fl else None,
+               'pre_ms': _r(self.worst(t0 + PHASES[0][1], t0 + PHASES[0][2]))}
         a, b = (ts + SWING_FROM, ts + SWING_TO) if sw else (t0 + FLIGHT_FROM, t0 + FLIGHT_TO)
         fs = self.between(a, b)
         out['ms'] = _r(max((f[2] for f in fs), default=None))
@@ -423,6 +458,7 @@ class Monitor:
             nl, nk, _ = self.net_verdict(now)
             if nl:
                 self.nv[nk] += dt
+                self._episode(now, nk)
         if self.fr:
             i = bisect.bisect_left(self.fe, now - SPAN - 5)
             if i > 2000:
@@ -442,8 +478,12 @@ class Monitor:
                 self.swings.append(e)
         self.pend = keep
         c = self.capture()
-        if c and c['hurt']:
-            self.yielded = True
+        if c and c['hurt'] is not None:
+            # v2.0.73：每比滿 CAP_MIN 次判斷一次、再重算下一段：真的拖慢 → 叫收集器慢下來；之後有一段看不出影響 → 改回來
+            if bool(c['hurt']) != self.yielded:
+                self.yielded = bool(c['hurt'])
+                self.yield_log.append((round(now + self.off, 1), self.yielded, {k: c[k] for k in ('what', 'n', 'busy', 'idle', 'late', 'late0')}))
+            self.cap = self._cap0()
         if self.in_match and (self.row_t is None or now - self.row_t >= 10):
             self.row_t = now
             self.rows.append(self._row(now))
@@ -462,6 +502,37 @@ class Monitor:
                 'max5': round(max((f[2] for f in self.between(now - 5, now + 1)), default=0), 1), 'hit': len(n60),
                 'inp': _r(statistics.median(inp)) if len(inp) >= 5 else None}
 
+    def _episode(self, now, kind):
+        """網路不穩的時段：隔不到 EP_GAP 秒的連成一段；記外網最高幾 ms、這台那時在下載／上傳多少（v2.0.73：
+        12/17 筆電 4 段外網 150～340 ms、路由器 2 ms——要分得出是這台在傳東西、還是家裡別的裝置／外線）"""
+        last = [r for t, r in self.net['inet'].d if t >= now - 2 and r is not None]
+        hi = max(last, default=0)
+        dn, up = self.iface.get('down') or 0, self.iface.get('up') or 0
+        top = self.top_io()                     # v2.0.73：那時讀寫最多的別的程式（含硬碟，只當線索）
+        e = self.episodes[-1] if self.episodes else None
+        if e and now - e[1] <= EP_GAP:
+            e[1], e[3], e[4], e[5] = now, max(e[3], hi), max(e[4], dn), max(e[5], up)
+            if kind not in e[2]:
+                e[2] += [kind]
+        else:
+            e = [now, now, [kind], hi, dn, up, collections.Counter()]
+            self.episodes.append(e)
+        if top:
+            e[6][top[0]] += 1
+
+    def top_io(self):
+        """讀寫最多的別的程式 → (名稱, MB/s)；都不到 0.3 MB/s 就 None（讀寫含硬碟，只當線索）"""
+        o = [x for x in self.res.get('others', ()) if len(x) > 2 and x[2] >= 3e5]
+        if not o:
+            return None
+        n, _, b = max(o, key=lambda x: x[2])
+        return n, b / 1e6
+
+    def episodes_out(self):
+        """→ [{'t' 開始（unix）, 'sec', 'kind', 'max_ms', 'down', 'up'}]（至少 EP_MIN 秒的）"""
+        return [{'t': round(e[0] + self.off, 1), 'sec': round(e[1] - e[0] + 1), 'kind': '/'.join(e[2]), 'max_ms': _r(e[3]), 'down': _r(e[4]),
+                 'up': _r(e[5]), 'io': [n for n, _ in e[6].most_common(2)]} for e in self.episodes if e[1] - e[0] + 1 >= EP_MIN]
+
     def _row(self, now):
         f = self.frames_now(now) or {}
         s = {k: v.stats(now, 10) or {} for k, v in self.net.items()}
@@ -469,9 +540,10 @@ class Monitor:
         r = self.res
         return [round(now + self.off, 1), f.get('fps'), round(low1(ms10)) if ms10 else None, _r(max(ms10, default=None)),
                 s['gw'].get('med'), s['inet'].get('med'), s['inet'].get('lost'), s['game'].get('med'), _r(r.get('cpu')), _r(r.get('game')),
-                _r(r.get('ours')), _r(r.get('ghz'), 2), r.get('gpu'), r.get('gt'), _r(self.iface.get('down')), self.iface.get('sig')]
+                _r(r.get('ours')), _r(r.get('ghz'), 2), r.get('gpu'), r.get('gt'), _r(self.iface.get('down')), self.iface.get('sig'),
+                _r(self.iface.get('up')), (lambda x: f'{x[0]} {x[1]:.1f}' if x else '')(self.top_io())]
     ROW = ['time', 'fps', 'low1_10s', 'worst_ms', 'router_ms', 'internet_ms', 'internet_lost', 'server_ms', 'cpu_pct', 'game_cpu_pct',
-           'tool_cpu_pct', 'cpu_ghz', 'gpu_pct', 'gpu_temp', 'down_mbps', 'wifi_signal']
+           'tool_cpu_pct', 'cpu_ghz', 'gpu_pct', 'gpu_temp', 'down_mbps', 'wifi_signal', 'up_mbps', 'busy_io_mbs']
 
     # ---- 判斷
     def net_verdict(self, now):
@@ -535,6 +607,9 @@ class Monitor:
         if self.in_match and (i.get('down') or 0) >= 5:
             io = [n for n, _, b in r.get('others', ()) if b >= 3e5]
             out.append(f"背景在下載 {i['down']:.0f} Mbps" + (f"（可能是 {io[0]}）" if io else ''))
+        if self.in_match and (i.get('up') or 0) >= UP_WARN:      # v2.0.73：上傳把線塞滿也會讓 ping 跳高（家裡上傳通常比較小）
+            io = [n for n, _, b in r.get('others', ()) if b >= 3e5]
+            out.append(f"背景在上傳 {i['up']:.0f} Mbps" + (f"（可能是 {io[0]}）" if io else ''))
         if r.get('free') is not None and r['free'] < 1.2:
             out.append(f"記憶體快滿（剩 {r['free']} GB）：關掉瀏覽器分頁")
         if self.in_match and f and r.get('gpu') is not None and r['gpu'] <= 3 and f['fps'] >= 30:
@@ -568,6 +643,31 @@ class Monitor:
                 'marks': [m for m in marks if 0 <= m[0] <= 60], 'cap': self.capture(), 'yield': self.yielded, 'task': self.task}
 
     # ---- 整場
+    def hit_phases(self):
+        """v2.0.73：每一次卡頓在一球的哪個時候 → (每一次 [unix 時間, ms, 原因, 離 ◎ 幾秒, 時段], {時段: {'n', 'per_min'}})。
+        一次卡頓同時在兩球的範圍裡（上一球結果、下一球出手前）時，球在飛 > 出手前 > 結果"""
+        ts = sorted(p['t'] for p in self.pitches if p.get('t') is not None)
+        rank = {'flight': 0, 'pre': 1, 'after': 2}
+        rows, cnt = [], collections.Counter()
+        for a, ms, c in self.hit_log:
+            u = a + self.off
+            i = bisect.bisect_left(ts, u - PHASES[-1][2])
+            best = None
+            while i < len(ts) and ts[i] <= u - PHASES[0][1] + 0.001:
+                d = u - ts[i]
+                for k, lo, hi in PHASES:
+                    if lo <= d < hi and (best is None or rank[k] < rank[best[0]]):
+                        best = (k, d)
+                i += 1
+            k, d = best if best else ('between', None)
+            cnt[k] += 1
+            rows.append([round(u, 3), round(ms, 1), c, _r(d, 2), k])
+        if not ts or not self.hit_log:
+            return rows, {}
+        span = {k: len(ts) * (hi - lo) for k, lo, hi in PHASES}
+        span['between'] = max(60.0, self.match_sec - sum(span.values()))
+        return rows, {k: {'n': cnt[k], 'per_min': round(cnt[k] * 60 / max(span[k], 1.0), 1)} for k in ('pre', 'flight', 'after', 'between')}
+
     def whole_frames(self):
         n = sum(self.hist.values())
         if not n:
@@ -614,6 +714,17 @@ class Monitor:
             who = {'wifi': '你這邊（Wi‑Fi／路由器）', 'isp': '外線', 'server': '遊戲伺服器'}
             bad = [f'{who[k]} {v:.0f} 秒' for k, v in self.nv.most_common() if v >= 3]
             out.append('網路：' + '；'.join(p) + (' → 不穩的時間：' + '、'.join(bad) if bad else ' → 全程正常' if n['inet']['med'] is not None or n['game'] else '，這場看不出網路好壞'))
+            eps = self.episodes_out()
+            if eps:      # v2.0.73：哪幾段、那時這台有沒有在傳東西（沒有 → 家裡別的裝置在用網路，或外線）
+                def _hm(t):
+                    return time.strftime('%H:%M', time.localtime(t))
+                quiet = all((e['down'] or 0) < EP_BUSY and (e['up'] or 0) < EP_BUSY for e in eps)
+                out.append('網路不穩的時段：' + '、'.join(
+                    f"{_hm(e['t'])}（{e['sec'] // 60} 分 {e['sec'] % 60} 秒" + (f"，外網最高 {e['max_ms']:g} ms" if e['max_ms'] else '')
+                    + (f"，這台在下載 {e['down']:g} Mbps" if (e['down'] or 0) >= EP_BUSY else '')
+                    + (f"，這台在上傳 {e['up']:g} Mbps" if (e['up'] or 0) >= EP_BUSY else '')
+                    + (f"，讀寫最多：{e['io'][0]}" if e.get('io') and max(e['down'] or 0, e['up'] or 0) >= EP_BUSY else '') + '）' for e in eps[:6])
+                    + ('（這台那時沒在傳東西 → 可能是家裡別的裝置在用網路，或外線）' if quiet else ''))
         s = self.swing_stats()
         if s['n']:
             t = f"揮棒 {s['n']} 次：順 {s['ok']}、畫面卡 {s['frame']}、網路卡 {s['net']}"
@@ -624,21 +735,28 @@ class Monitor:
             if bt:
                 t += '。揮棒那一下最慢一幀：' + '、'.join(f"{x['k']} {x['ms']:g} ms（{x['n']} 次" + (f"卡 {x['bad']}" if x['bad'] else '') + '）' for x in bt)
             out.append(t)
-        c = self.capture()
+        _, ph = self.hit_phases()
+        if ph:
+            out.append('卡頓在什麼時候（每分鐘幾次）：' + '、'.join(f"{PHASE_NAMES[k]} {v['per_min']:g}" for k, v in ph.items()))
+        c = self.capture(whole=True)
         if c and c['hurt'] is not None:
             w = '截圖' if c['what'] == 'grab' else '處理'
-            out.append(f"分析程式的影響：{w}那一瞬間遊戲最慢一幀平均 {c['busy']} ms、沒在忙時 {c['idle']} ms → "
-                       + ('有拖慢遊戲，已經自動放慢' if c['hurt'] else '看不出影響'))
+            t = f"分析程式的影響：{w}那一瞬間遊戲最慢一幀平均 {c['busy']} ms、沒在忙時 {c['idle']} ms → " + ('有拖慢遊戲' if c['hurt'] else '看不出影響')
+            if self.yield_log:
+                t += '；' + '、'.join(time.strftime('%H:%M', time.localtime(x[0])) + (' 放慢' if x[1] else ' 改回來') for x in self.yield_log[:6])
+            out.append(t)
         return out
 
     def final(self):
         return {'frames': self.whole_frames(), 'net': {k: s.whole() for k, s in self.net.items()}, 'server_kind': self.game_kind,
-                'retransmits': self.retr, 'swings': self.swing_stats(), 'by_type': self.by_type(), 'capture': self.capture(),
-                'yielded': self.yielded, 'hz': self.hz, 'guard': self.guard, 'speed': self.speed, 'frame_state': self.fstate,
+                'game_net': self.game_net, 'retransmits': self.retr, 'swings': self.swing_stats(), 'by_type': self.by_type(),
+                'capture': self.capture(whole=True), 'yielded': any(x[1] for x in self.yield_log) or self.yielded, 'yield_log': self.yield_log,
+                'hit_phase': self.hit_phases()[1], 'hz': self.hz, 'guard': self.guard, 'speed': self.speed, 'frame_state': self.fstate,
                 'frame_msg': self.fmsg, 'res_avg': {k: round(sum(v) / len(v), 1) for k, v in self.res_sum.items() if v},
                 'res_max': {k: round(max(v), 1) for k, v in self.res_sum.items() if v},
                 'iface': {k: v for k, v in self.iface.items() if k in ('wifi', 'sig', 'band', 'rate')},
-                'net_bad_sec': {k: round(v) for k, v in self.nv.items()}, 'warn': [k for k, n in self.warn_seen.most_common(6) if n >= 2],
+                'net_bad_sec': {k: round(v) for k, v in self.nv.items()}, 'net_episodes': self.episodes_out(),
+                'warn': [k for k, n in self.warn_seen.most_common(6) if n >= 2],
                 'lines': self.lines()}
 
 
@@ -900,14 +1018,51 @@ class Service:
                     self.mon.on_ping(which, t, r)
             self.quit.wait(max(0.05, PING_EVERY - (time.perf_counter() - t)))
 
+    def game_family(self, pid, procs=None, paths=None):
+        """v2.0.73：遊戲連線可能不在遊戲視窗那個程式上（12/17 筆電：視窗那個程式 TCP、UDP 都沒有）→ 遊戲開出來的程式＋裝在遊戲資料夾的程式。
+        → {pid: 名稱}；paths 是 pid → (開始時間, 路徑) 的快取，同一個程式不重查"""
+        procs = W.processes() if procs is None else procs
+        paths = {} if paths is None else paths
+
+        def path_of(p):
+            g = W.get_priority(p)
+            return (g[2], (g[3] or '').lower()) if g else (None, '')
+        fam = family(procs, pid, up=False)
+        name = {p: n for p, _, n in procs}
+        gpath = path_of(pid)[1]
+        gdir = gpath.rsplit('\\', 1)[0] + '\\' if '\\' in gpath else None
+        out = {p: name.get(p, '') for p in fam}
+        if gdir:
+            for p, _, n in procs:
+                if p in out or p <= 4:
+                    continue
+                if p not in paths:
+                    paths[p] = path_of(p)
+                if paths[p][1].startswith(gdir):
+                    out[p] = n
+        for p in [p for p in paths if p not in name]:
+            paths.pop(p)
+        return out
+
     def _net_loop(self):
         tcp, wifi, last, wt = W.TcpWatch(), W.Wifi(), None, -1e9
+        fam, fam_pid, fam_t, paths = {}, None, -1e9, {}
         while not self.quit.is_set():
             t = time.perf_counter()
             try:
                 pid = self.game_pid
-                row = tcp.read(pid) if pid else None
-                n = W.udp_ports(pid) if pid and row is None else 0
+                if pid and (pid != fam_pid or t - fam_t >= GUARD_EVERY):
+                    fam_pid, fam_t = pid, t
+                    fam = self.game_family(pid, paths=paths) or {pid: self.game_exe}
+                pids = set(fam) if pid else set()
+                row = tcp.read(pids, fam) if pids else None
+                n = W.udp_ports(pids) if pids and row is None else 0
+                if pid:
+                    with self.lock:
+                        g = self.mon.game_net
+                        g['names'] = sorted({v for v in fam.values() if v})[:8]
+                        g['tcp'] = row['n'] if row else 0
+                        g['udp'] = max(n, g.get('udp', 0)) if row is None else g.get('udp', 0)
                 nic = W.net_if(W.route()[1])
                 upd = {}
                 if nic:
@@ -1085,6 +1240,10 @@ def write_game(out_dir, mon, fin):
                 w = csv.DictWriter(f, fieldnames=list(mon.pitches[0]))
                 w.writeheader()
                 w.writerows(mon.pitches)
+        rows, _ = mon.hit_phases()
+        if rows:
+            with open(os.path.join(out_dir, 'perf_hitches.csv'), 'w', newline='', encoding='utf-8-sig') as f:
+                csv.writer(f).writerows([['time', 'ms', 'cause', 'from_pitch_s', 'phase']] + rows)
     except OSError as e:
         log(f'寫檔失敗：{e}')
 
@@ -1165,6 +1324,8 @@ class Link:
             self.ver += 1
             if b'"yield":true' in line:
                 self.yielded = True
+            elif b'"yield":false' in line:        # v2.0.73：再比過看不出影響 → 改回來
+                self.yielded = False
         self.why = self.why or '監看程式停了'
         self.done.set()
 
