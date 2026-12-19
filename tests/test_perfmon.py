@@ -32,7 +32,7 @@ UT = 1797426000.0         # unix − perf_counter（假的）
 
 
 def play(sec=90, fps=180, hitch=(), gw_bad=(), inet_bad=(), game_bad=(), pitches=(), grab_hurt=0.0, seed=1, hz=144, udp=False,
-         capped=False, frames=True, hurt_until=None):
+         capped=False, frames=True, hurt_until=None, marks=(), fg_off=None):
     """假的一段比賽：hitch＝[(第幾秒, ms, gpu 幾成)]；*_bad＝[(從, 到)] 那段網路掉包、跳高；pitches＝[(◎ 第幾秒, 球種, 揮棒時間 or None)]"""
     rnd, m = random.Random(seed), Monitor(hz)
     m.game_on, m.fstate = True, 'run' if frames else 'need_pm'
@@ -40,7 +40,12 @@ def play(sec=90, fps=180, hitch=(), gw_bad=(), inet_bad=(), game_bad=(), pitches
     m.iface = {'wifi': True, 'sig': 78, 'band': '5G', 'rate': 866, 'down': 0.4, 'up': 0.2}
     t, hs, nextp, nextl, nextr = 0.0, sorted(hitch), 0.0, 0.0, 0.0
     grabs = []
+    mk = sorted(marks)
     for s in range(int(sec)):
+        m.fg = not (fg_off and fg_off[0] <= s < fg_off[1])      # v2.0.75：遊戲不在前面
+        while mk and mk[0][0] < s + 1:                              # v2.0.75：收集器說「遊戲換畫面」（開 TAB、◎）
+            a, w = mk.pop(0)
+            m.on_mark({'w': w, 't': a + UT})
         while nextl < s + 1:
             m.on_loop(nextl, 0.013, 0.028, 0.1)
             grabs.append((nextl, nextl + 0.013))
@@ -83,7 +88,7 @@ SWINGS = [(6 + i * 5.5, 'AP卡特球' if i % 2 else '四縫線', None if i % 5 =
 
 
 def scene(name):
-    kw = {'ok': {}, 'frame': {'hitch': [(33.55, 64, .9), (50.1, 48, .3), (87.2, 71, .9)]}, 'wifi': {'gw_bad': [(70, 90)]},
+    kw = {'ok': {}, 'frame': {'hitch': [(33.55, 64, .9), (50.1, 48, .3), (87.2, 71, .9)], 'marks': [(50.15, 'tab')]}, 'wifi': {'gw_bad': [(70, 90)]},
           'isp': {'inet_bad': [(72, 90)]}, 'server': {'game_bad': [(70, 90)]}, 'new': {'frames': False}}[name]
     m, now = play(pitches=SWINGS, **kw)
     m.guard = {'on': True, 'n': 14, 'names': ['chrome', 'LINE', 'OneDrive']}
@@ -121,7 +126,7 @@ def main():
     print('遊戲卡')
     m, now = scene('frame')
     s = m.snapshot(now)
-    ck('三次卡頓、原因', m.hit_n == 3 and m.hit_by['gpu'] == 2 and m.hit_by['game'] == 1, (m.hit_n, dict(m.hit_by)))
+    ck('三次卡頓、原因（第 50 秒那次剛好在開 TAB）', m.hit_n == 3 and m.hit_by['gpu'] == 2 and m.hit_by['tab'] == 1, (m.hit_n, dict(m.hit_by)))
     ck('剛剛卡了 71 ms：顯示卡', s['v']['lv'] == 2 and '71' in s['v']['t'] and s['v']['s'].startswith('顯示卡'), s['v'])
     bad = [(x['k'], x['ms']) for x in m.swings if x['bad'] == 'frame']
     ck('那一下揮棒標成畫面卡（第 33、50 秒）', bad == [('AP卡特球', 64), ('四縫線', 48)], bad)
@@ -236,6 +241,61 @@ def main():
         W.get_priority = old
     ck('遊戲開出來的＋裝在遊戲資料夾的（啟動器）都找；別的程式不找', set(fam) == {10, 11, 5, 7}, fam)
 
+    print('遊戲換畫面、沒畫面、伺服器晚 40 ms 回應（v2.0.75，12/18 筆電）')
+    m, now = play(40, hitch=[(37.05, 45, .2)], marks=[(37.1, 'tab')])
+    v = m.verdict(now)
+    ck('開 TAB 那一下卡（卡頓在收集器看到 TAB 前一點）→ 標成開 TAB、手機不亮紅、寫是遊戲換畫面',
+       m.hit_by['tab'] == 1 and v['lv'] == 0 and '開 TAB' in v['s'] and '正常' in v['s'], (dict(m.hit_by), v))
+    f = m.frames_now(now)
+    ck('最近一分鐘「卡幾次」不算換畫面的（另外數）', f['hit'] == 0 and f['sc'] == 1, f)
+    sn = m.snapshot(now)
+    ck('手機 60 秒的長條：換畫面那一格標灰', sn['sc'] and sum(sn['sc']) == 1 and sn['ser'][sn['sc'].index(1)] >= 45, sum(sn['sc'] or []))
+    m, now = play(40, hitch=[(37.05, 45, .2)])
+    ck('沒有換畫面的卡頓 → 照舊亮紅', m.verdict(now)['lv'] == 2 and m.hit_by['game'] == 1, m.verdict(now))
+    m.on_mark({'w': 'tab', 't': 37.15 + UT})
+    ck('換畫面的標記比那一幀晚到 → 再看一次也算', m.verdict(now)['lv'] == 0 and m.hit_by['tab'] == 1, m.verdict(now))
+    m, now = play(40, hitch=[(36.5, 500, .2)])
+    m.on_mark({'w': 'tab', 't': 37.05 + UT})
+    ck('開 TAB 停很久（0.5 秒，開始得比範圍早、結束在 TAB 畫好時）→ 也算開 TAB', m.hit_by['tab'] == 1 and m.verdict(now)['lv'] == 0,
+       (dict(m.hit_by), m.verdict(now)))
+    m, now = play(40, hitch=[(30.05, 45, .2)])
+    m.on_mark({'w': 'tab', 't': 30.1 + UT})
+    for j in range(500):
+        m.on_mark({'w': 'ring', 't': 41 + j * 0.01 + UT})
+    rows, _ = m.hit_phases()
+    ck('晚到的標記改過的原因，之後再多標記也不會變回去（perf_hitches.csv 也是）', m.hit_by['tab'] == 1 and m.hit_by['game'] == 0
+       and rows[0][2] == 'tab', (dict(m.hit_by), rows[:1]))
+    m, now = play(40, hitch=[(37.5, 60, .2)], marks=[(36.0, 'ring')])
+    ck('好壞球後（◎ 後 1.5 秒）換畫面 → 標成好壞球後換畫面', m.hit_by['scene'] == 1 and m.verdict(now)['lv'] == 0, dict(m.hit_by))
+    m, now = play(40, hitch=[(39.0, 60, .2)], marks=[(36.0, 'ring')])
+    ck('◎ 後 3 秒才卡 → 不算換畫面', m.hit_by['game'] == 1 and m.verdict(now)['lv'] == 2, dict(m.hit_by))
+    m, now = play(60, hitch=[(10.05, 45, .2), (20.6, 50, .2), (30.0, 70, .2)], marks=[(10.1, 'tab'), (19.1, 'ring')])
+    ln = m.lines()[0]
+    ck('摘要：卡幾次、其中遊戲換畫面幾次（開 TAB、好壞球後）', '遊戲換畫面 2（開 TAB 1、好壞球後 1，正常）' in ln and '遊戲自己停了一下 1' in ln, ln)
+    m, now = play(40, hitch=[(20.0, 30500, .1)])
+    wf = m.whole_frames()
+    ck('一幀 30 秒（遊戲在背景、沒在畫）→ 不算卡頓、不算 1% low，摘要另外寫', wf['hit'] == 0 and wf['gaps'] == 1 and wf['max'] < 1000
+       and '沒畫面 1 次' in m.lines()[0], (wf, m.lines()[0]))
+    m, now = play(40, hitch=[(37.05, 45, .2)], fg_off=(36, 39))
+    ck('遊戲不在前面時卡 → 不算', m.hit_n == 0, m.hit_n)
+    m = Monitor(144)
+    m.in_match = True
+    for i in range(40):
+        m.on_tcp(i * .5, {'rtt': 26 + (i % 2), 'retr': 0, 'fresh': True})
+    for i, r in enumerate((66, 67, 68, 74, 140, 27)):
+        m.on_tcp(20 + i * .5, {'rtt': r, 'retr': 0, 'fresh': True})
+    ck('遊戲連線剛好多 40 ms（伺服器晚回「收到」）不算跳高，真的 140 ms 照算',
+       m.dack == 4 and m.net['game'].spikes == 1 and m.final()['game_net']['dack'] == 4, (m.dack, m.net['game'].spikes))
+    for i in range(30):
+        m.on_tcp(30 + i * .5, {'rtt': 66, 'retr': 0, 'fresh': True})
+    st_ = m.net['game'].stats(45)
+    ck('一直都多 40 ms（真的變慢了）→ 前幾次不算、之後照算（量得到、看得出不穩）',
+       st_ and st_['n'] >= 20 and m.net['game'].spikes > 10 and m.net_verdict(45)[1] == 'server', (st_, m.net_verdict(45)))
+    m, now = play(200, game_bad=[(40, 70), (120, 150)])
+    ln = [x for x in m.lines() if '時段' in x]
+    ck('只有遊戲伺服器那段不穩 → 時段寫「遊戲伺服器」，不寫「家裡別的裝置」',
+       ln and '遊戲伺服器' in ln[0] and '家裡別的裝置' not in ln[0], ln)
+
     print('提醒')
     m, now = scene('ok')
     m.res.update(ac=False, dvr=True, others=[('chrome', 12, 5e6)], free=.8, gpu=1)
@@ -317,6 +377,8 @@ def main():
     link.pitch({'unix_time': time.time() - 3, 'idx': 1, 'pitch': 'AP卡特球', 'speed': '170', 'result': 'STRIKE', 'pitcher_side': 'opp', 'swing': '1',
                 'key_swing': 'S', 'key_t': '0.2'})
     link.pitch({'unix_time': '', 'idx': 2})
+    link.mark('tab', time.time())                       # v2.0.75
+    link.loop(time.perf_counter(), .01, .02, .1, True, False, 4321, fg=False)
     d = json.loads(urllib.request.urlopen(f'http://127.0.0.1:{port}/perf').read())
     ck('手機拿得到', d.get('on') is True and d.get('in') is True and 'v' in d, d)
 

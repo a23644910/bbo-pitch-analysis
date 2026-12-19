@@ -506,14 +506,14 @@ function renderPerf(){
   $('pf-g2').innerHTML=arc(ms==null?0:Math.min(1,ms/150),null,col)+`<div class="v num">${nn(ms)}<span class="u">ms</span></div>`
     +`<div class="l${ls>=2?' hot':''}">掉包 <b class="num">${nn(ls,ls&&ls<10?1:0)}%</b></div><div class="k">${g?'到遊戲伺服器':'到外網'}・抖動 ${m?nn(m.jit,m.jit<10?1:0):'–'} ms</div>`;
   // 60 秒：每半秒最慢的一幀；超過門檻（卡頓）紅色
-  const S=d.ser, c1=$('pf-c1'), thr=d.thr||33; const H=60;
+  const S=d.ser, SC=d.sc||[], c1=$('pf-c1'), thr=d.thr||33; const H=60;
   const marks=(d.marks||[]).map(([a,l])=>{const x=((60-a)/60*240).toFixed(1); return `<path d="M${x} 0V${H}" stroke="${l===2?'var(--warn)':'var(--dim)'}" stroke-width="1" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>`;}).join('');
   const mx=S?Math.max(thr*1.5,...S.map(x=>Math.min(x,120))):1;
   c1.setAttribute('viewBox',`0 0 240 ${H}`);
-  c1.innerHTML=S?marks+S.map((x,i)=>x?`<rect x="${i*2+.25}" width="1.5" y="${(H-Math.max(1,Math.min(x,mx)/mx*H)).toFixed(1)}" height="${Math.max(1,Math.min(x,mx)/mx*H).toFixed(1)}" fill="${x>=thr?'var(--warn)':'rgb(var(--hot))'}"/>`:'').join('')
+  c1.innerHTML=S?marks+S.map((x,i)=>x?`<rect x="${i*2+.25}" width="1.5" y="${(H-Math.max(1,Math.min(x,mx)/mx*H)).toFixed(1)}" height="${Math.max(1,Math.min(x,mx)/mx*H).toFixed(1)}" fill="${x>=thr?(SC[i]?'var(--dim)':'var(--warn)'):'rgb(var(--hot))'}"/>`:'').join('')
     +`<path d="M0 ${(H-thr/mx*H).toFixed(1)}H240" stroke="var(--dim)" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>`:marks;
   c1.style.display=S?'':'none';
-  $('pf-h1').textContent=f?`　最慢 ${nn(Math.max(...S))} ms・卡 ${f.hit} 次`:''; $('pf-h2').textContent=f?`虛線 ${nn(thr)} ms 以上算卡`:d.fs==='need_pm'?'按下面藍色按鈕裝了才有':'還沒量到';
+  $('pf-h1').textContent=f?`　最慢 ${nn(Math.max(...S))} ms・卡 ${f.hit} 次`:''; $('pf-h2').textContent=f?(SC.some(x=>x)?`虛線 ${nn(thr)} ms・灰＝換畫面`:`虛線 ${nn(thr)} ms 以上算卡`):d.fs==='need_pm'?'按下面藍色按鈕裝了才有':'還沒量到';
   // 網路 60 秒：跟上面同一條時間軸
   const K=g?'game':'inet', R=(d.nser||{})[K]||[], c2=$('pf-c2'), H2=40, big=Math.max(40,...R.filter(x=>x>0).map(x=>Math.min(x,300)))*1.1;
   c2.setAttribute('viewBox',`0 0 240 ${H2}`);

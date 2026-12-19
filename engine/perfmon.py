@@ -56,7 +56,18 @@ PM_SHA256 = 'b2a706bc6ad475749e3b7e3409263aa1e6906d45bdcf993f6dbc0f660188f1af'
 PM_NAME = 'PresentMon-2.6.0-x64.exe'
 
 CAUSES = {'gpu': '顯示卡來不及畫', 'hot': '過熱降頻', 'bg': '背景程式搶 CPU', 'cpu': 'CPU 滿載', 'net': '跟網路跳高同時',
-          'game': '遊戲自己停了一下'}
+          'game': '遊戲自己停了一下', 'tab': '開 TAB（遊戲換畫面）', 'scene': '好壞球後換畫面（遊戲自己）'}
+# v2.0.75（12/18 筆電）：遊戲自己換畫面那一下會停一下，不影響揮棒 → 標出來、手機不亮紅、不算「幀數不太穩」
+#   開 TAB：收集器第一次看到 TAB 畫面前 0.35 秒（畫面出現到收集器看到最多一圈 0.1 秒，再留一點）～後 0.8 秒（卡片淡入）；
+#     卡頓的那一幀只要有一段碰到這個範圍就算（停很久的那一幀開始得早、結束在 TAB 畫好的時候）；
+#     1,135 次有 9% 在打開那一下卡（隨便一段 0.2 秒約 3%），卡頓開始在收集器看到之前 → 是遊戲，不是收集器讀卡片
+#   好壞球後：◎ 後 0.9～2.3 秒（字卡之後換回下一球；好壞球 7 成有，有沒有按 TAB 都一樣；被打出去的球之後幾乎沒有）
+SCENE = ('tab', 'scene')
+MARK_WIN = {'tab': (-0.35, 0.8), 'ring': (0.9, 2.3)}
+GAP_MS = 3000.0             # v2.0.75：一幀 3 秒以上＝遊戲沒在畫（切到背景、最小化、載入），不算卡頓（12/18 一次 30.5 秒）
+DACK_LO, DACK_HI = 30.0, 52.0   # v2.0.75：遊戲連線來回時間剛好比平常多 40 ms 左右（12/18 筆電 26 → 66～68 ms 擠在一起）
+                                #   ＝伺服器等 40 ms 才回「收到」（TCP 延遲確認），不是網路塞住 → 不算跳高
+DACK_RUN = 6                    # 連續這麼多次都多 40 ms 左右 → 是真的變慢了（伺服器那段），照算
 
 
 def _r(x, n=1):
@@ -255,6 +266,10 @@ class Monitor:
         self.nv = collections.Counter()    # 比賽中網路不穩幾秒、壞在哪
         self.episodes = []                 # 比賽中網路不穩的時段（v2.0.73）：[開始, 結束, 壞在哪, 外網最高 ms, 這台下載最多, 上傳最多]
         self.warn_seen = collections.Counter()
+        self.marks = collections.deque(maxlen=400)   # v2.0.75：收集器說的「遊戲換畫面」時間點 (perf 時間, 'tab'／'ring')
+        self.fg = True                     # v2.0.75：遊戲在不在前面（收集器每 0.5 秒說一次）
+        self.gaps, self.gap_max = 0, 0.0   # v2.0.75：3 秒以上沒畫面幾次、最長幾 ms（不算卡頓）
+        self.dack, self.dack_run = 0, 0    # v2.0.75：遊戲連線剛好多 40 ms（延遲確認）幾次，不算跳高；連續幾次了
 
     # ---- 進來的資料
     def on_frame(self, f):
@@ -264,14 +279,17 @@ class Monitor:
             return
         self.fr.append(f)
         self.fe.append(f[1])
-        if self.in_match:
+        if self.in_match and f[2] >= GAP_MS:
+            self.gaps += 1                  # v2.0.75：遊戲沒在畫（切到背景、最小化、載入）→ 不算卡頓、不算 1% low
+            self.gap_max = max(self.gap_max, f[2])
+        elif self.in_match and self.fg:
             self.hist[min(50000, int(f[2] * 10))] += 1
             thr = self.threshold()
             if thr and f[2] >= thr:
                 c = self.cause(f)
-                self.hits.append((f[1], f[2], c))
+                self.hits.append([f[1], f[2], c])
                 if len(self.hit_log) < 50000:
-                    self.hit_log.append((f[0], f[2], c))         # 從這一幀開始畫面停住
+                    self.hit_log.append([f[0], f[2], c])         # 從這一幀開始畫面停住（v2.0.75：list，換畫面的標記晚到時改原因）
                 self.hit_n += 1
                 self.hit_by[c] += 1
                 self.hit_max = max(self.hit_max, f[2])
@@ -291,7 +309,41 @@ class Monitor:
             return 'cpu'
         if self.net_event(f[0] - 0.7, f[1] + 0.3):
             return 'net'
-        return 'game'
+        return self.scene_of(f[0], f[1]) or 'game'
+
+    def scene_of(self, a, b=None):
+        """v2.0.75：從 a 到 b（perf；一幀的開始、結束）有沒有碰到遊戲換畫面那一段 → 'tab'／'scene'／None"""
+        b = a if b is None else b
+        for m, w in reversed(self.marks):
+            if m < a - 3:
+                break
+            lo, hi = MARK_WIN[w]
+            if a <= m + hi and b >= m + lo:
+                return 'tab' if w == 'tab' else 'scene'
+        return None
+
+    def on_mark(self, m):
+        """v2.0.75：收集器看到 TAB 畫面（'tab'）、◎（'ring'）→ 記下來，之後那段的卡頓算遊戲換畫面。
+        開 TAB 的卡頓開始在收集器看到之前 → 這時候已經記成「遊戲自己停了一下」的，碰到範圍就改過來（原因的次數一起改）"""
+        if m.get('t') is None or m.get('w') not in ('tab', 'ring'):
+            return
+        w = 'tab' if m['w'] == 'tab' else 'ring'
+        t = m['t'] - self.off
+        self.marks.append((t, w))
+        lo, hi = t + MARK_WIN[w][0], t + MARK_WIN[w][1]
+        k = 'tab' if w == 'tab' else 'scene'
+        for h in reversed(self.hits):                  # [結束, ms, 原因]（最近 400 次；原因的次數照這個改）
+            if h[0] < lo - 1:
+                break
+            if h[2] == 'game' and h[0] - h[1] / 1000 <= hi and h[0] >= lo:
+                h[2] = k
+                self.hit_by['game'] -= 1
+                self.hit_by[k] += 1
+        for h in reversed(self.hit_log):               # [開始, ms, 原因]（perf_hitches.csv、卡頓時段）
+            if h[0] + h[1] / 1000 < lo - 1:
+                break
+            if h[2] == 'game' and h[0] <= hi and h[0] + h[1] / 1000 >= lo:
+                h[2] = k
 
     def net_event(self, a, b):
         """這段時間網路有沒有掉包、跳高 → 'gw'／'inet'／'game'／None"""
@@ -322,6 +374,15 @@ class Monitor:
             if self.in_match:
                 self.retr += row['retr']
         if row.get('fresh') and row.get('rtt') is not None:
+            b = self.net['game'].base()
+            if b is not None and DACK_LO <= row['rtt'] - b <= DACK_HI:
+                self.dack_run += 1
+                if self.dack_run <= DACK_RUN:
+                    if self.in_match:
+                        self.dack += 1      # v2.0.75：伺服器晚 40 ms 回「收到」，不是網路慢 → 不算（連續很多次才算真的變慢）
+                    return
+            else:
+                self.dack_run = 0
             self.net['game'].add(t, row['rtt'], self.in_match)
 
     def on_res(self, r):
@@ -336,6 +397,7 @@ class Monitor:
     def on_state(self, m):
         self.in_match = bool(m.get('in'))
         self.flying = bool(m.get('fly'))
+        self.fg = m.get('fg') is not False
         if m.get('ut') is not None and m.get('pc') is not None:
             self.off = m['ut'] - m['pc']
 
@@ -497,8 +559,9 @@ class Monitor:
         if not ms or not s1 or s1[-1][1] < now - 3:
             return None
         inp = [f[5] for f in self.between(now - SPAN, now + 1) if f[5]]
-        n60 = [h for h in self.hits if h[0] >= now - SPAN]
-        return {'fps': round(1000 * len(s1) / sum(f[2] for f in s1)), 'low': round(low1(ms)), 'med': round(self.med or 0, 1),
+        n60 = [h for h in self.hits if h[0] >= now - SPAN and h[2] not in SCENE]
+        sc60 = sum(1 for h in self.hits if h[0] >= now - SPAN and h[2] in SCENE)
+        return {'sc': sc60, 'fps': round(1000 * len(s1) / sum(f[2] for f in s1)), 'low': round(low1(ms)), 'med': round(self.med or 0, 1),
                 'max5': round(max((f[2] for f in self.between(now - 5, now + 1)), default=0), 1), 'hit': len(n60),
                 'inp': _r(statistics.median(inp)) if len(inp) >= 5 else None}
 
@@ -572,19 +635,22 @@ class Monitor:
     def verdict(self, now):
         f, (nl, nk, nt) = self.frames_now(now), self.net_verdict(now)
         hit = [h for h in self.hits if h[0] >= now - 6]
-        if hit:
-            h = max(hit, key=lambda x: x[1])
+        real = [h for h in hit if h[2] not in SCENE]     # v2.0.75：遊戲換畫面（開 TAB、好壞球後）不亮紅
+        if real:
+            h = max(real, key=lambda x: x[1])
             t = f'剛剛卡了 {h[1]:.0f} ms'
             return {'lv': 2, 'k': 'frame', 't': t, 's': CAUSES[h[2]] + ('｜' + nt if nl else '')}
+        sc = max(hit, key=lambda x: x[1]) if hit else None
+        note = f"剛剛{CAUSES[sc[2]].split('（')[0]}時停了 {sc[1]:.0f} ms（遊戲自己換畫面，正常）" if sc else None
         if nl:
             return {'lv': nl, 'k': nk, 't': {'wifi': '網路不穩：你這邊', 'isp': '網路不穩：外線', 'server': '網路不穩：遊戲伺服器'}[nk], 's': nt}
         if not self.game_on:
             return {'lv': None, 'k': 'wait', 't': '等遊戲開起來', 's': nt}
         if f is None:
             return {'lv': None if self.fstate != 'run' else 0, 'k': 'ok', 't': '網路正常', 's': self.fmsg or '幀數還沒量到'}
-        if f['hit'] >= 3 or (f['low'] < 0.4 * f['fps'] and f['low'] < 60):
+        if f['hit'] >= 3 or (f['low'] < 0.4 * f['fps'] and f['low'] < 60 and f['hit']):
             return {'lv': 1, 'k': 'low', 't': '幀數不太穩', 's': f"1% low 只有 {f['low']}，最近一分鐘卡 {f['hit']} 次"}
-        return {'lv': 0, 'k': 'ok', 't': '順', 's': nt}
+        return {'lv': 0, 'k': 'ok', 't': '順', 's': note or nt}
 
     def warnings(self, now):
         """可以自己處理的事，重要的在前"""
@@ -624,12 +690,16 @@ class Monitor:
     def snapshot(self, now):
         f = self.frames_now(now)
         ser = None
+        sc = None
         if f:
             ser = [0.0] * 120                     # 最近 60 秒，每半秒最慢的一幀
+            sc = [0] * 120                        # v2.0.75：那一格最慢的一幀是遊戲換畫面（開 TAB、好壞球後）或沒畫面 → 手機畫灰色
+            scene_end = {round(h[0], 4) for h in self.hits if h[2] in SCENE and h[0] >= now - 61}
             for x in self.between(now - 60, now + 1):
                 i = 119 - int((now - x[1]) * 2)
-                if 0 <= i < 120:
-                    ser[i] = max(ser[i], round(x[2], 1))
+                if 0 <= i < 120 and x[2] >= ser[i]:
+                    ser[i] = round(x[2], 1)
+                    sc[i] = int(round(x[1], 4) in scene_end or x[2] >= GAP_MS)
         marks = [[round(now - (s['t'] - self.off + (s['kt'] if s['kt'] is not None else .3)), 1), s['lv']] for s in self.swings[-30:]]
         net = {k: s.stats(now) for k, s in self.net.items()}
         return {'t': round(now + self.off, 1), 'in': self.in_match, 'on': self.game_on, 'v': self.verdict(now), 'f': f, 'fs': self.fstate,
@@ -640,7 +710,7 @@ class Monitor:
                             others=[[n, round(c, 1)] for n, c, _ in self.res.get('others', ())[:3]]),
                 'warn': self.warnings(now), 'g': self.guard, 'sw': dict(self.swing_stats(), last=[
                     {'k': s['k'], 'lv': s['lv'], 'bad': s['bad'], 'ms': s['ms'], 'rtt': s['rtt']} for s in self.swings[-14:]]),
-                'marks': [m for m in marks if 0 <= m[0] <= 60], 'cap': self.capture(), 'yield': self.yielded, 'task': self.task}
+                'marks': [m for m in marks if 0 <= m[0] <= 60], 'cap': self.capture(), 'yield': self.yielded, 'task': self.task, 'sc': sc}
 
     # ---- 整場
     def hit_phases(self):
@@ -680,8 +750,11 @@ class Monitor:
             c += v
             if c >= need:
                 break
+        by = self.hit_by
         return {'n': n, 'fps': round(1000 * n / tot), 'low': round(1000 * c / s), 'hit': self.hit_n, 'max': round(self.hit_max),
-                'by': dict(self.hit_by), 'min': round(self.match_sec / 60, 1)}
+                'by': dict(by), 'min': round(self.match_sec / 60, 1), 'scene': sum(by[k] for k in SCENE),
+                'gaps': self.gaps, 'gap_max': round(self.gap_max)}
+
 
     def by_type(self):
         """對手投的每個球種：幾次揮棒、卡幾次、最慢一幀的中位數（揮棒那一下）"""
@@ -696,9 +769,13 @@ class Monitor:
     def lines(self):
         out, f = [], self.whole_frames()
         if f:
-            by = '、'.join(f'{CAUSES[k]} {n}' for k, n in self.hit_by.most_common(3))
+            hb = self.hit_by
+            by = '、'.join([f'{CAUSES[k]} {n}' for k, n in hb.most_common() if k not in SCENE][:3])
+            sc = '、'.join(f"{'開 TAB' if k == 'tab' else '好壞球後'} {hb[k]}" for k in SCENE if hb[k])
             out.append(f"畫面：平均 {f['fps']} 幀、1% low {f['low']}，比賽 {f['min']:g} 分鐘卡 {f['hit']} 次"
-                       + (f"（最長 {f['max']} ms；{by}）" if f['hit'] else ''))
+                       + (f"（最長 {f['max']} ms；" + (f"遊戲換畫面 {f['scene']}（{sc}，正常）" + ('；' if by else '') if sc else '') + by + '）'
+                          if f['hit'] else '')
+                       + (f"；沒畫面 {f['gaps']} 次（最長 {f['gap_max'] / 1000:.0f} 秒，遊戲在背景或載入，不算卡頓）" if f['gaps'] else ''))
         elif self.match_sec > 60:
             out.append('畫面：這場沒量到幀數' + (f'（{self.fmsg}）' if self.fmsg else ''))
         n = {k: s.whole() for k, s in self.net.items()}
@@ -710,7 +787,8 @@ class Monitor:
             p = [one('路由器', n['gw'])] if n['gw'] and n['gw']['med'] is not None else []
             p.append(one('外網', n['inet']))
             if n['game']:
-                p.append(one('遊戲伺服器', n['game'], f'、重傳 {self.retr} 次' if self.retr else ''))
+                p.append(one('遊戲伺服器', n['game'], (f'、重傳 {self.retr} 次' if self.retr else '')
+                             + (f'（伺服器晚 40 ms 回應的 {self.dack} 次不算）' if self.dack else '')))
             who = {'wifi': '你這邊（Wi‑Fi／路由器）', 'isp': '外線', 'server': '遊戲伺服器'}
             bad = [f'{who[k]} {v:.0f} 秒' for k, v in self.nv.most_common() if v >= 3]
             out.append('網路：' + '；'.join(p) + (' → 不穩的時間：' + '、'.join(bad) if bad else ' → 全程正常' if n['inet']['med'] is not None or n['game'] else '，這場看不出網路好壞'))
@@ -719,12 +797,15 @@ class Monitor:
                 def _hm(t):
                     return time.strftime('%H:%M', time.localtime(t))
                 quiet = all((e['down'] or 0) < EP_BUSY and (e['up'] or 0) < EP_BUSY for e in eps)
+                outside = any(k in e['kind'] for e in eps for k in ('isp', 'wifi'))   # v2.0.75：只有遊戲伺服器那段的不寫「家裡別的裝置」
+                where = {'server': '遊戲伺服器', 'isp': '外線', 'wifi': '你這邊'}
                 out.append('網路不穩的時段：' + '、'.join(
-                    f"{_hm(e['t'])}（{e['sec'] // 60} 分 {e['sec'] % 60} 秒" + (f"，外網最高 {e['max_ms']:g} ms" if e['max_ms'] else '')
+                    f"{_hm(e['t'])}（{'／'.join(where.get(k, k) for k in e['kind'].split('/'))}，{e['sec'] // 60} 分 {e['sec'] % 60} 秒"
+                    + (f"，外網最高 {e['max_ms']:g} ms" if e['max_ms'] else '')
                     + (f"，這台在下載 {e['down']:g} Mbps" if (e['down'] or 0) >= EP_BUSY else '')
                     + (f"，這台在上傳 {e['up']:g} Mbps" if (e['up'] or 0) >= EP_BUSY else '')
                     + (f"，讀寫最多：{e['io'][0]}" if e.get('io') and max(e['down'] or 0, e['up'] or 0) >= EP_BUSY else '') + '）' for e in eps[:6])
-                    + ('（這台那時沒在傳東西 → 可能是家裡別的裝置在用網路，或外線）' if quiet else ''))
+                    + ('（這台那時沒在傳東西 → 可能是家裡別的裝置在用網路，或外線）' if quiet and outside else ''))
         s = self.swing_stats()
         if s['n']:
             t = f"揮棒 {s['n']} 次：順 {s['ok']}、畫面卡 {s['frame']}、網路卡 {s['net']}"
@@ -749,7 +830,7 @@ class Monitor:
 
     def final(self):
         return {'frames': self.whole_frames(), 'net': {k: s.whole() for k, s in self.net.items()}, 'server_kind': self.game_kind,
-                'game_net': self.game_net, 'retransmits': self.retr, 'swings': self.swing_stats(), 'by_type': self.by_type(),
+                'game_net': dict(self.game_net, dack=self.dack), 'retransmits': self.retr, 'swings': self.swing_stats(), 'by_type': self.by_type(),
                 'capture': self.capture(whole=True), 'yielded': any(x[1] for x in self.yield_log) or self.yielded, 'yield_log': self.yield_log,
                 'hit_phase': self.hit_phases()[1], 'hz': self.hz, 'guard': self.guard, 'speed': self.speed, 'frame_state': self.fstate,
                 'frame_msg': self.fmsg, 'res_avg': {k: round(sum(v) / len(v), 1) for k, v in self.res_sum.items() if v},
@@ -947,6 +1028,8 @@ class Service:
                     self.mon.on_loop(*x)
             elif k == 'p':
                 self.mon.on_pitch(m)
+            elif k == 'mk':
+                self.mon.on_mark(m)
             elif k == 'quit':
                 self.quit.set()
         if k == 'cmd':
@@ -1338,17 +1421,22 @@ class Link:
         except queue.Full:
             pass
 
-    def loop(self, t0, grab, busy, nxt, in_match, flying, pid):
-        """每一圈叫一次（很便宜）：每 0.5 秒、狀態變了才真的送"""
+    def loop(self, t0, grab, busy, nxt, in_match, flying, pid, fg=True):
+        """每一圈叫一次（很便宜）：每 0.5 秒、狀態變了才真的送（v2.0.75：fg＝遊戲在不在前面，不在前面時不算卡頓）"""
         if not self.alive():
             return
         self.loops.append((round(t0, 5), round(grab, 5), round(busy, 5), round(nxt, 5)))
-        st = (in_match, pid)
+        st = (in_match, pid, bool(fg))
         if st != self.last_state or t0 - self.last_flush >= 0.5:
             self.last_flush, self.last_state = t0, st
-            self.send({'k': 's', 'in': in_match, 'fly': flying, 'pid': pid, 'ut': time.time(), 'pc': time.perf_counter()})
+            self.send({'k': 's', 'in': in_match, 'fly': flying, 'pid': pid, 'fg': bool(fg), 'ut': time.time(), 'pc': time.perf_counter()})
             self.send({'k': 'l', 'v': self.loops})
             self.loops = []
+
+    def mark(self, what, t):
+        """v2.0.75：遊戲換畫面的時間點（'tab' 第一次看到 TAB 畫面、'ring' ◎ 出現；t＝unix 時間）→ 那段的卡頓標成遊戲自己換畫面"""
+        if self.alive():
+            self.send({'k': 'mk', 'w': what, 't': t})
 
     def pitch(self, r):
         """記完一球：pitches.csv 的那一列 → 監看程式對揮棒前後的幀數、網路"""

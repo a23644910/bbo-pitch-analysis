@@ -816,7 +816,8 @@ def run(args, source, hotkeys=None):
             t0 = time.perf_counter()
             perf.start()
             if link is not None and last_loop is not None:
-                link.loop(*last_loop, t0 - last_loop[0], now - in_game_t <= IN_MATCH, flying, getattr(source, 'game_pid', None))
+                link.loop(*last_loop, t0 - last_loop[0], now - in_game_t <= IN_MATCH, flying, getattr(source, 'game_pid', None),
+                          fg=source.is_foreground() if hasattr(source, 'is_foreground') else True)
                 if link.yielded != slowed:          # 量到分析程式真的拖慢遊戲 → 自己慢下來；v2.0.73：之後再比過看不出影響 → 改回來
                     slowed = link.yielded
                     if slowed:
@@ -913,6 +914,8 @@ def run(args, source, hotkeys=None):
                     writer.put(os.path.join(out_dir, "tab", f"tab{tab_idx:04d}.png"), frame.copy(), scale=save_scale)
                 log("tab", tab_idx, now)
                 tab_start, tab_read, menu_done = now, False, False
+                if link is not None:
+                    link.mark('tab', now)       # v2.0.75：開 TAB 那一下遊戲自己會停一下 → 效能監看標成遊戲換畫面
             tab_on = tab_now
             if tab_on:
                 in_game_t = now
@@ -1050,6 +1053,8 @@ def run(args, source, hotkeys=None):
                 tracker.start(now, sb_state, sb_time, tab_on, ptrack.current, team_tracker.current(now), name_tracker.pid,
                               pre=list(pre_buf), early=since(early_buf, tracker.x_kept_at),
                               charge_seen=since(charge_buf, tracker.x_kept_at))
+                if link is not None:
+                    link.mark('ring', now)      # v2.0.75：好壞球之後約 1.5 秒遊戲換畫面會停一下
                 charge_buf.clear()
                 early_buf.clear()
             xms = find_xmarks(crop(frame, regions["zone"]), ring_scale, trk_stride) if tracker.active is None else []   # 約 0.3 ms

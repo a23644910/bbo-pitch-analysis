@@ -9,6 +9,8 @@
 3. 你按鍵的時機（`key_lines`）：收集器 2.0.45 起記你打擊時按的 A／S／D（哪一種揮、什麼時候按），
    跟藍圈到達落點的時間比 → 每個球種、快慢你平均早／晚幾秒、打到幾 %。也拿來核對揮棒偵測（有按鍵＝有揮）。
 4. 每晚報告（`report`）：tools/nightly.py 叫它，寫進資料庫資料夾的 learn_report.md。
+5. 什麼時候揮、揮不揮（v2.0.75，P6-3；`swing_timing_lines`、`swing_decision_lines`）：有記到按鍵的場次，你打擊、出手前看得到框的球
+   → 按鍵比球到早幾秒 vs 打到幾 %；球離你的框多遠 × 好球帶內外 × 兩好球前後，揮了／沒揮各是什麼結果。
 
     python engine/learn.py          # 印報告
 """
@@ -22,6 +24,11 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FEATS = ('|左右|', '|上下|', '框外多遠', '轉幾格', '比平常快')
+# v2.0.75（P6-3）：按鍵比球到落點早幾秒（key_dt，負的＝早）分四段；球離你的框多遠（半個框＝1）
+TIMING = (('早', -9.0, -0.25), ('剛好', -0.25, -0.10), ('稍晚', -0.10, -0.03), ('太晚', -0.03, 9.0))
+TIMING_TXT = {'早': '早 0.25 秒以上', '剛好': '早 0.10～0.25 秒', '稍晚': '早 0.03～0.10 秒', '太晚': '早不到 0.03 秒或球過了才按'}
+NEAR_BOX, FAR_BOX = 1.2, 1.4     # 球離框中心不到 1.2 個半框＝往框來；1.4 以上＝框放錯（12/18 筆電：揮了打到 4%）
+MIN_GROUP = 5
 
 
 def _f(v):
@@ -271,6 +278,108 @@ def key_lines(rows):
         ok = agree[('1', True)] + agree[('0', False)]
         out.append(f"揮棒偵測 vs 你的按鍵：{ok}/{sum(agree.values())} 一樣（偵測說有揮、你沒按 {agree[('1', False)]}；"
                    f"偵測說沒揮、你有按 {agree[('0', True)]}）")
+    return out
+
+
+def box_dist(r):
+    """球（落點）離你出手前的框中心多遠：左右、上下各除以半個框取大的（框邊＝1）；不知道回傳 None。
+    被打出去的球是打到那一刻藍圈的位置（比本壘前面一點、偏上），只當參考"""
+    import guess
+    m = guess.mybox(r)
+    z = _uv(r)
+    if not m or m[1] != 'pre' or z is None:
+        return None
+    w, h = _f(r.get('mybox_w')) or guess.BOX_W, _f(r.get('mybox_h')) or guess.BOX_H
+    return max(abs(z[0] - m[0][0]) / (w / 2), abs(z[1] - m[0][1]) / (h / 2))
+
+
+def bat_rows(rows):
+    """有記到按鍵的場次，你打擊、出手前看得到你的框的球 → [{'r', 'd' 離框多遠, 'iz' 好球帶內, 'sw' 有揮, 'two' 兩好球}]
+    （有按揮棒鍵或打出去＝有揮；沒記到按鍵的場次不算——分不出沒揮還是沒記到）"""
+    import guess
+    keyed = {r.get('game') for r in rows if r.get('key_swing') or r.get('key_pitch')}
+    out = []
+    for r in rows:
+        if r.get('game') not in keyed or r.get('result') not in ('STRIKE', 'BALL', 'CONTACT') \
+                or r.get('pitcher_side') not in ('opp', ''):
+            continue
+        m = guess.mybox(r)
+        if not m or m[1] != 'pre':
+            continue
+        d, iz = box_dist(r), _in_zone(r)
+        if d is None or iz is None:
+            continue
+        out.append({'r': r, 'd': d, 'iz': iz, 'sw': bool(r.get('key_swing')) or r.get('result') == 'CONTACT',
+                    'two': (_f(r.get('strikes')) or 0) >= 2})
+    return out
+
+
+def _timing(dt):
+    return next((k for k, lo, hi in TIMING if lo <= dt < hi), '太晚')
+
+
+def swing_timing_lines(rows):
+    """v2.0.75（P6-3）：什麼時候揮——有記到按鍵、球往框來（離框中心 < NEAR_BOX）的揮棒，按鍵比球到早幾秒 vs 打到幾 %；
+    沒打到的分成：框放錯（球離框 ≥ FAR_BOX）、太早、太晚、時機對也沒打到"""
+    ks = [(x, _f(x['r'].get('key_dt'))) for x in bat_rows(rows) if x['r'].get('key_swing')]
+    ks = [(x, dt) for x, dt in ks if dt is not None and not math.isnan(dt)]
+    if len(ks) < 30:
+        return []
+    near = [(x, dt) for x, dt in ks if x['d'] < NEAR_BOX]
+    g = defaultdict(lambda: [0, 0, 0])
+    for x, dt in near:
+        c = g[_timing(dt)]
+        c[0] += 1
+        c[1] += x['r'].get('result') == 'CONTACT'
+        c[2] += x['r'].get('outcome') == 'safe'
+    parts = [f"{TIMING_TXT[k]} 打到 {100 * g[k][1] / g[k][0]:.0f}%（{g[k][0]} 次，上壘 {100 * g[k][2] / g[k][0]:.0f}%）"
+             for k, _, _ in TIMING if g[k][0] >= MIN_GROUP]
+    out = []
+    if parts:
+        best = max((k for k, _, _ in TIMING if g[k][0] >= MIN_GROUP), key=lambda k: g[k][1] / g[k][0])
+        left = sum(1 for r in rows if r.get('key_swing') and r.get('result') == 'CONTACT' and _uv(r) is None)
+        out.append(f"什麼時候揮（球往你的框來、有記到按鍵 {len(near)} 次；跟球到落點比）：" + '、'.join(parts)
+                   + f" → 最好{TIMING_TXT[best]}按" + (f"（打出去、落點不可靠的 {left} 次不算）" if left else ''))
+    miss = [(x, dt) for x, dt in ks if x['r'].get('result') != 'CONTACT']
+    if miss:
+        c = Counter('框放錯' if x['d'] >= FAR_BOX else '太早' if dt < -0.25 else '太晚' if dt >= -0.03 else '時機對' for x, dt in miss)
+        out.append(f"你揮了沒打到的 {len(miss)} 次：球離你的框很遠（框放錯）{c['框放錯']}、太早 {c['太早']}、太晚 {c['太晚']}、"
+                   f"時機對也沒打到 {c['時機對']}")
+    return out
+
+
+def swing_decision_lines(rows):
+    """v2.0.75（P6-3）：揮不揮——球離你的框很遠（≥ FAR_BOX，框放錯）時，揮了／沒揮的結果，兩好球前後、好球帶內外分開"""
+    xs = [x for x in bat_rows(rows) if x['d'] >= FAR_BOX]
+    if len(xs) < 30:
+        return []
+
+    def grp(two, iz, sw):
+        return [x for x in xs if x['two'] == two and x['iz'] == iz and x['sw'] == sw]
+
+    def pct(a, b):
+        return f"{100 * a / b:.0f}%" if b else '–'
+    out = []
+    so0, tk0, si0 = grp(False, False, True), grp(False, False, False), grp(False, True, True)
+    if len(so0) >= MIN_GROUP and len(tk0) >= MIN_GROUP:
+        t = (f"兩好球前、球離你的框很遠（框放錯）：好球帶外揮了 {len(so0)} 次打到 {sum(x['r'].get('result') == 'CONTACT' for x in so0)} 次、"
+             f"沒揮的 {len(tk0)} 次 {pct(sum(x['r'].get('result') == 'BALL' for x in tk0), len(tk0))} 是壞球")
+        if len(si0) >= MIN_GROUP:
+            t += (f"；好球帶內揮了 {len(si0)} 次打到 {sum(x['r'].get('result') == 'CONTACT' for x in si0)} 次"
+                  f"（上壘 {sum(x['r'].get('outcome') == 'safe' for x in si0)}；沒揮也是好球，差不多）")
+        out.append(t + ' → 框放錯時好球帶外的別揮')
+    so2, tk2 = grp(True, False, True), grp(True, False, False)
+    si2, ti2 = grp(True, True, True), grp(True, True, False)
+    p2 = []
+    if len(so2) >= MIN_GROUP and len(tk2) >= MIN_GROUP:
+        p2.append(f"好球帶外揮了 {len(so2)} 次三振 {sum(x['r'].get('outcome') == 'strikeout' for x in so2)}、沒揮的 {len(tk2)} 次 "
+                  f"{pct(sum(x['r'].get('result') == 'BALL' for x in tk2), len(tk2))} 是壞球")
+    if len(si2) >= MIN_GROUP:
+        p2.append(f"好球帶內揮了 {len(si2)} 次打到 {pct(sum(x['r'].get('result') == 'CONTACT' for x in si2), len(si2))}"
+                  f"（上壘 {pct(sum(x['r'].get('outcome') == 'safe' for x in si2), len(si2))}）"
+                  + (f"、沒揮的 {len(ti2)} 次三振 {sum(x['r'].get('outcome') == 'strikeout' for x in ti2)}" if ti2 else ''))
+    if p2:
+        out.append('兩好球、球離你的框很遠：' + '；'.join(p2) + ' → 兩好球好球帶內要揮（不揮就三振）、好球帶外別追')
     return out
 
 
@@ -664,6 +773,7 @@ def report(rows, family=None, model_line=''):
     lines.append('')
     lines.append('## 4. 你按鍵的時機')
     lines += ['- ' + x for x in key_lines(rows)]
+    lines += ['- ' + x for x in swing_timing_lines(rows) + swing_decision_lines(rows)]    # v2.0.75（P6-3）
     lines += ['- ' + x for x in pitch_key_lines(rows)]
     lines += [('  - ' + x.strip()) if x.startswith('  ') else '- ' + x for x in charge_lines(rows)]
     lines.append('')

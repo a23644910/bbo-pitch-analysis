@@ -251,6 +251,37 @@ old = [dict(data[i], game='old', result='STRIKE', swing='1', key_n='') for i in 
 kl2 = learn.key_lines(kr + [dict(data[2], key_n=0, result='STRIKE', swing='0')] + old)
 cmp_line = [x for x in kl2 if x.startswith('揮棒偵測 vs 你的按鍵')]
 check('揮棒偵測 vs 按鍵：沒記到按鍵的場次不算', cmp_line and '你沒按 0' in cmp_line[0] and '/22 ' not in cmp_line[0], str(cmp_line))
+
+
+# 什麼時候揮、揮不揮（v2.0.75，P6-3）：框在左上（0.25, 0.25）
+def kb(i, u, v, res, dt=None, two=False, out=None, game='gk'):
+    return {'game': game, 'idx': i, 'pitcher_side': 'opp', 'mybox_col': 0, 'mybox_row': 0, 'zone_hand': 'R',
+            'loc_x': str(867 + u * 166.7), 'loc_y': str(749 + v * 160), 'loc_source': 'mark', 'zone_u': str(u), 'zone_v': str(v),
+            'result': res, 'key_swing': 'S' if dt is not None else '', 'key_dt': '' if dt is None else str(dt), 'key_n': 1 if dt is not None else 0,
+            'strikes': 2 if two else 0, 'balls': 0, 'outcome': out or {'CONTACT': 'safe', 'BALL': 'ball', 'STRIKE': 'strike'}[res]}
+
+
+kd, i = [], 0
+for res, n, u, v, dt, two, out in [('CONTACT', 34, .3, .3, -.15, False, None), ('STRIKE', 6, .3, .3, -.15, False, None),
+                                   ('STRIKE', 10, .3, .3, .05, False, None), ('CONTACT', 5, .3, .3, -.35, False, None),
+                                   ('STRIKE', 5, .3, .3, -.35, False, None), ('STRIKE', 25, 1.3, .25, -.15, False, None),
+                                   ('BALL', 30, 1.3, .25, None, False, None), ('STRIKE', 6, 1.3, .25, -.15, True, 'strikeout'),
+                                   ('BALL', 10, 1.3, .25, None, True, None), ('CONTACT', 4, .25, .95, -.15, True, None),
+                                   ('STRIKE', 2, .25, .95, -.15, True, 'strikeout'), ('STRIKE', 5, .25, .95, None, True, 'strikeout')]:
+    for _ in range(n):
+        i += 1
+        kd.append(kb(i, u, v, res, dt, two, out))
+nokey = [dict(kb(900 + j, .3, .3, 'STRIKE'), game='old', key_n='') for j in range(20)]     # 沒記到按鍵的場次不算
+tl = learn.swing_timing_lines(kd + nokey)
+check('什麼時候揮：早 0.10～0.25 秒打到最多、寫出最好什麼時候按', tl and '早 0.10～0.25 秒 打到 85%（40 次' in tl[0]
+      and '最好早 0.10～0.25 秒按' in tl[0] and '早不到 0.03 秒或球過了才按 打到 0%（10 次' in tl[0], str(tl))
+check('揮了沒打到的分成框放錯、太早、太晚', len(tl) > 1 and '框放錯）33、太早 5、太晚 10、時機對也沒打到 6' in tl[1], str(tl))
+dl = learn.swing_decision_lines(kd + nokey)
+check('揮不揮：兩好球前框放錯、好球帶外揮了都沒打到、沒揮都是壞球',
+      dl and '好球帶外揮了 25 次打到 0 次、沒揮的 30 次 100% 是壞球' in dl[0] and '別揮' in dl[0], str(dl))
+check('揮不揮：兩好球好球帶內不揮就三振、好球帶外別追', len(dl) > 1 and '好球帶外揮了 6 次三振 6' in dl[1]
+      and '好球帶內揮了 6 次打到 67%' in dl[1] and '沒揮的 5 次三振 5' in dl[1], str(dl))
+check('沒有按鍵紀錄 → 不寫', learn.swing_timing_lines(nokey) == [] and learn.swing_decision_lines(nokey) == [])
 rep = learn.report(data)
 check('學習報告有五段', sum(1 for x in rep if x.startswith('## ')) == 5, str([x for x in rep if x.startswith('## ')]))
 
