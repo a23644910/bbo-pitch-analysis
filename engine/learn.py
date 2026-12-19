@@ -383,6 +383,37 @@ def swing_decision_lines(rows):
     return out
 
 
+def late_pitch_lines(rows):
+    """v2.0.77（使用者 12/19：強的投手只能提早揮，又被吊到）：你常太早按的球種（movement.Timing）＋這些球早按／沒早按打到幾次"""
+    import movement
+    if not any(r.get('pitch_guess') for r in rows):
+        try:
+            movement.guess_types(rows)       # 被打出去的球（沒有字卡）用路線猜球種
+        except Exception:
+            pass
+    tm = movement.Timing(rows)
+    flagged = [(p, tm.tip(p)) for p in tm.dt]
+    flagged = sorted([(p, t) for p, t in flagged if t and t['k'] == 'early'], key=lambda x: -x[1]['early'])
+    if not flagged:
+        return []
+    names = {p for p, _ in flagged}
+    e = [0, 0]
+    n = [0, 0]
+    for r in rows:
+        p = r.get('pitch') or r.get('pitch_guess') or ''
+        d = _f(r.get('key_dt'))
+        if p not in names or d is None or not r.get('key_swing') or r.get('pitcher_side') not in ('opp', ''):
+            continue
+        c = e if d < movement.Timing.EARLY_DT else n
+        c[0] += 1
+        c[1] += r.get('result') == 'CONTACT'
+    out = ['你常太早按的球種（比球到早 0.25 秒以上的佔 ' + f'{100 * movement.Timing.EARLY_SHARE:.0f}% 以上）：'
+           + '、'.join(f"{p}（{t['n']} 次裡 {t['early']} 次" + (f"，比四縫線晚到 {t['late']:.2f} 秒" if t.get('late') else '') + '）'
+                      for p, t in flagged[:6])
+           + f"；這些球早按 {e[0]} 次打到 {e[1]} 次、沒早按 {n[0]} 次打到 {n[1]} 次 → 手機「下一球」寫「晚點按」時晚一點按"]
+    return out
+
+
 def _rank_corr(x, y):
     if len(x) < 5:
         return float('nan')
@@ -774,6 +805,10 @@ def report(rows, family=None, model_line=''):
     lines.append('## 4. 你按鍵的時機')
     lines += ['- ' + x for x in key_lines(rows)]
     lines += ['- ' + x for x in swing_timing_lines(rows) + swing_decision_lines(rows)]    # v2.0.75（P6-3）
+    try:
+        lines += ['- ' + x for x in late_pitch_lines(rows)]          # v2.0.77：常太早按的球種
+    except Exception as e:
+        lines.append(f'- 常太早按的球種沒算成：{e}')
     lines += ['- ' + x for x in pitch_key_lines(rows)]
     lines += [('  - ' + x.strip()) if x.startswith('  ') else '- ' + x for x in charge_lines(rows)]
     lines.append('')

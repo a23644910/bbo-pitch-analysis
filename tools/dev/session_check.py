@@ -101,6 +101,9 @@ def check(g, log=print):
     log(f"  你們這隊打擊（對手投）{len(bat)} 球：記到揮棒鍵 {len(ks)} 球（" + '、'.join(f'{k} {v}' for k, v in Counter(r['key_swing'] for r in ks).most_common())
         + (f'；比球到 早晚中位數 {st.median(kdt):+.2f} 秒' if kdt else '') + '）；出手前看到你的框 '
         + f"{sum(1 for r in bat if str(r.get('mybox_col') or '') not in ('', 'None'))} 球")
+    bs = [r.get('bases') for r in rows if r.get('bases')]      # v2.0.77：壘包（左上角菱形小地圖）
+    log(f"  壘包：讀到 {len(bs)}/{len(rows)} 球" + (f"（壘上有人 {sum(1 for v in bs if v != '0')} 球：" + '、'.join(
+        f'{k} {v}' for k, v in Counter(b for b in bs if b != '0').most_common(4)) + '）' if bs else '（2.0.77 以前的場次沒有；add_bases.py 可以補）'))
     mv = [r for r in rows if r.get('mv_bu')]
     con = [r for r in rows if r.get('result') == 'CONTACT']
     try:      # 打出去的球：藍圈有沒有停在本壘（落點可不可靠，v2.0.54 的判斷；舊的場次照存下來的路線算）

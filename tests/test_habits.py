@@ -191,5 +191,20 @@ hud.update(dict(sb, balls=2, strikes=0), 'P0001', {'me_side': 'home', 'home': []
 hud._payload()
 check('手機：顯示過的建議記進那一球（sug_box、sug_mode、sug_zone）', nxt.get('sug_box') == d['box']['name'] and nxt.get('sug_mode') == 'guess'
       and nxt.get('sug_zone') == d['pred']['zone_in'], {k: v for k, v in nxt.items() if k.startswith('sug')})
+
+# v2.0.77：下一球是你常太早按的球種 →「晚點按」
+import movement  # noqa: E402
+k0 = (d.get('pred') or {}).get('mix', [[None]])[0][0]
+hud.timing = movement.Timing([{'pitch': k0, 'result': 'STRIKE', 'key_swing': 'S', 'key_dt': '-0.35' if i < 4 else '-0.15',
+                               'pitcher_side': 'opp'} for i in range(6)])
+hud.update(dict(sb, balls=1), 'P0001', {'me_side': 'home', 'home': [], 'away': []}, 'U0101', 'R', ['U0101'])
+d = json.loads(hud._payload())
+lt = (d.get('pred') or {}).get('late') or {}
+check('手機：下一球是你常太早按的球種 → 晚點按', k0 and lt.get('k') == k0 and lt.get('first') and lt.get('kind') == 'early', lt)
+hud.timing = movement.Timing([])
+hud.update(dict(sb, balls=2), 'P0001', {'me_side': 'home', 'home': [], 'away': []}, 'U0101', 'R', ['U0101'])
+d = json.loads(hud._payload())
+check('手機：沒有紀錄的球種不亂提醒', 'late' not in (d.get('pred') or {}), d.get('pred'))
+
 print('\n全部通過' if ok else '\n有失敗')
 sys.exit(0 if ok else 1)

@@ -485,6 +485,74 @@ def _brk(r):
     return None if bu is None or bv is None else (bu, bv)
 
 
+class Timing:
+    """v2.0.77（使用者 12/19：強的投手只能提早揮，又被吊到）：哪些球種「看起來快、其實晚到」、你打這些球是不是常太早按
+    → 手機「下一球」寫「晚點按」。
+    - 晚到：藍圈第一次看到到球到落點（rel_left＋REL_DT）的中位數比四縫線多幾秒（好壞球、≥`MIN_ARRIVE` 球；你沒打過的球種 ≥`LATE_ARRIVE` 才提醒）。
+      12/19 全部紀錄：四縫線 0.42 秒；AP卡特球 +0.15、BG伸卡球 +0.12、EC卡特球 +0.12、S-曲球 +0.21、強化s-curv +0.11、EP橫掃球 +0.10；V-二縫 +0.02。
+    - 你常太早：你打擊、按了揮棒鍵的球（球種＝字卡或路線猜的 pitch_guess），按鍵比球到落點早 `EARLY_DT` 0.25 秒以上（最好
+      早 0.10～0.25 秒）的佔 `EARLY_SHARE` 以上（≥`MIN_SWINGS` 次）。不用中位數：打到的球按鍵時間本來就在 −0.15 附近，會把中位數拉回來。
+      12/19 全部紀錄：你平常早按 18%；BG伸卡球 10/13、AP卡特球 10/24、EC卡特球 5/11；會轉的球早按 42 次只打到 3 次，沒早按 93 次打到 60 次。
+    你自己的紀錄說打這個球種時機沒問題就不提醒；沒有你的紀錄（不到 MIN_SWINGS 次）才看「晚到」。"""
+    LATE_ARRIVE, MIN_ARRIVE = 0.15, 8      # 沒有你的紀錄時：晚到 0.15 秒以上才提醒（0.10 的話一半的球種都會提醒；12/19 你打晚到 0.10 秒以上的球早按 27%、其他 16%）
+    EARLY_DT, EARLY_SHARE, MIN_SWINGS = -0.25, 0.35, 5
+    BASE = '四縫線'
+
+    def __init__(self, rows=()):
+        self.see = defaultdict(list)     # 球種 → [藍圈看到到落點幾秒]
+        self.dt = defaultdict(list)      # 球種 → [你按鍵比球到早幾秒（負＝早）]
+        self._cache = {}
+        for r in rows:
+            self.add(r)
+
+    def add(self, r):
+        p = r.get('pitch') or r.get('pitch_guess') or ''
+        if not p:
+            return
+        rl = _fl(r.get('rel_left'))
+        if rl is not None and r.get('result') in ('STRIKE', 'BALL'):
+            self.see[p].append(rl + REL_DT)
+        d = _fl(r.get('key_dt'))
+        if d is not None and r.get('key_swing') and r.get('pitcher_side') in ('opp', ''):
+            self.dt[p].append(d)
+        self._cache.pop(p, None)
+        if p == self.BASE:
+            self._cache.clear()
+
+    def late_by(self, pitch):
+        """這個球種比四縫線晚到幾秒（樣本不夠 None）"""
+        a, b = self.see.get(pitch, ()), self.see.get(self.BASE, ())
+        if len(a) < self.MIN_ARRIVE or len(b) < self.MIN_ARRIVE:
+            return None
+        return st.median(a) - st.median(b)
+
+    def tip(self, pitch):
+        """→ {'k': 'early'（你常太早按）／'late'（晚到的球）, 'dt' 你按鍵的中位數, 'n', 'late' 比四縫線晚到幾秒}；不用提醒 None"""
+        if not pitch:
+            return None
+        if pitch in self._cache:
+            return self._cache[pitch]
+        d = self.dt.get(pitch, ())
+        early = sum(1 for x in d if x < self.EARLY_DT)
+        late = self.late_by(pitch)
+        out = None
+        if len(d) >= self.MIN_SWINGS:
+            if early >= self.EARLY_SHARE * len(d):
+                out = {'k': 'early', 'early': early, 'n': len(d), 'late': None if late is None else round(late, 2)}
+        elif late is not None and late >= self.LATE_ARRIVE:
+            out = {'k': 'late', 'early': 0, 'n': len(d), 'late': round(late, 2)}
+        self._cache[pitch] = out
+        return out
+
+    def text(self, pitch):
+        t = self.tip(pitch)
+        if not t:
+            return ''
+        if t['k'] == 'early':
+            return f"你打 {pitch} 常太早按（{t['n']} 次裡 {t['early']} 次比球到早 0.25 秒以上；最好早 0.10～0.25 秒）→ 晚一點按"
+        return f"{pitch} 比四縫線晚到 {t['late']:.2f} 秒 → 晚一點按"
+
+
 class Profile:
     """每張卡每個球種最後轉多少（轉彎 mv_bu／mv_bv 的中位數），照球速分快慢（集氣多＝快＝轉越多）。
     一球一球加（HUD），`get` 回傳 dict、`text` 給一句話"""

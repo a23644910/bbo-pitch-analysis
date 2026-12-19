@@ -53,6 +53,7 @@ import movement
 import outcome
 import charge
 import tabcards
+import bases
 from dbreport import make_db_report
 
 # 好球帶（基準 1920x1080）。2026-12-03 用 146 顆好壞球的標記位置重新擬合：
@@ -289,7 +290,7 @@ class PitchTracker:
               'batter_hand', 'track_n', 'game_no',
               'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
               'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws'] + list(tabcards.BAT_FIELDS) + \
-        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS) + list(CHARGE_FIELDS) + [tabcards.MENU_FIELD, 'trigger'] + list(SUG_FIELDS)
+        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS) + list(CHARGE_FIELDS) + [tabcards.MENU_FIELD, 'trigger'] + list(SUG_FIELDS) + [bases.FIELD]
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -483,7 +484,7 @@ class PitchTracker:
         row = {k: '' for k in self.FIELDS}
         row.update(idx=self.idx, unix_time=f"{a['t0']:.3f}", game_no=a.get('game_no', self.game_no),
                    time=datetime.datetime.fromtimestamp(a['t0']).strftime('%H:%M:%S.%f')[:-3],
-                   tab_screen=int(bool(a['tab'])), trigger=a.get('trigger', ''))
+                   tab_screen=int(bool(a['tab'])), trigger=a.get('trigger', ''), bases=a.get('bases', ''))
         if sb.get('visible'):
             for k in ('inning', 'half', 'batting', 'me_row', 'balls', 'strikes', 'outs', 'score_away',
                       'score_home', 'weather', 'wind_kind', 'wind_dir', 'wind_speed'):
@@ -763,6 +764,8 @@ def run(args, source, hotkeys=None):
     early_buf = collections.deque(maxlen=60)   # ◎ 出現前在大範圍看到的藍圈 (時間, [[x, y, 大小], …])
     early_seen, trk_on_since = -1e9, None
     charge_buf = collections.deque(maxlen=120)   # (時間, 集了幾成)：你們這隊投球前畫面上的集氣條（v2.0.46）
+    bases_buf = collections.deque(maxlen=40)     # (時間, 壘上有人的壘 or None)：左上角菱形小地圖（v2.0.77，每 0.3 秒）
+    bases_t = 0.0
     # UI 放大倍率：即時遊戲不管解析度都是 1（UI 固定像素）；影片來源自己帶 ui_scale（記分板框寬 ÷ 331）
     ui_scale = float(getattr(source, "ui_scale", 1.0) or 1.0)
     tracker.ui_scale = ui_scale
@@ -1026,6 +1029,12 @@ def run(args, source, hotkeys=None):
                         charge_buf.append((now, cv_))
                 except Exception:
                     pass
+            if in_match and not tracker.busy() and now - bases_t >= bases.EVERY:
+                bases_t = now           # 壘包（v2.0.77）：左上角菱形小地圖的紫色圓圈，約 0.5 ms
+                try:
+                    bases_buf.append((now, bases.read(frame, ui_scale)))
+                except Exception:
+                    pass
             perf.lap('charge')
             ptrack.update(now, crop(frame, regions["players"]), (st0.get('inning'), st0.get('half')))
             if len(tracker.rows) != rows_seen:     # 記完一球：這張卡有球種表就看看能不能幫新球種取正名
@@ -1056,6 +1065,7 @@ def run(args, source, hotkeys=None):
                               charge_seen=since(charge_buf, tracker.x_kept_at))
                 if link is not None:
                     link.mark('ring', now)      # v2.0.75：好壞球之後約 1.5 秒遊戲換畫面會停一下
+                tracker.active['bases'] = bases.pick(bases_buf, now)   # v2.0.77：這一球投之前壘上的人
                 charge_buf.clear()
                 early_buf.clear()
             xms = find_xmarks(crop(frame, regions["zone"]), ring_scale, trk_stride) if tracker.active is None else []   # 約 0.3 ms
@@ -1064,6 +1074,7 @@ def run(args, source, hotkeys=None):
                 tracker.start(now - X_BACK, sb_state, sb_time, tab_on, ptrack.current, team_tracker.current(now), name_tracker.pid,
                               charge_seen=since(charge_buf, tracker.x_kept_at))
                 tracker.active['trigger'] = 'x'
+                tracker.active['bases'] = bases.pick(bases_buf, now - X_BACK)
                 tracker.active['ring'] = tuple(to_base(regions["zone"][0] + xx + xw / 2, regions["zone"][1] + xy + xh / 2, w, h))
                 # 集氣條、◎ 前的藍圈不清（v2.0.66）：可能不是球（火焰特效），那些是下一球的；真的是壞球的話下一球只拿這之後的（x_kept_at）
                 log("late_x", tracker.idx + 1, now)

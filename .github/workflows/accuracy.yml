@@ -63,3 +63,5 @@ jobs:
         run: python tests/test_perfmon.py
       - name: 開始前等雲端硬碟（v2.0.71）
         run: python tests/test_clouddrive.py
+      - name: 壘包、常太早按的球種「晚點按」（v2.0.77）
+        run: python tests/test_bases.py

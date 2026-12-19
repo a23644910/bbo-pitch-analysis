@@ -120,6 +120,7 @@ class HudServer:
         self.boxsize = guess.BoxSize()    # 你的框現在多大（v2.0.76：兩好球蓋兩個角還是猜角）
         self.shown = {}                   # 手機上顯示過的建議（第幾球, 壞, 好）→ 記進那一球（v2.0.76）
         self.mvp = None                   # 每張卡每個球種最後怎麼跑（v2.0.43，movement.Profile）
+        self.timing = None                # v2.0.77：你打哪些球種常太早按（movement.Timing）→「下一球」寫「晚點按」
         self.alias = {}                   # 比賽當下的投手卡 → 直播裡接上的編號（預測要一起算）
         self.alias_pl = {}                # 比賽當下的玩家 → 直播裡接上的編號（預測球種看「這個人用這張卡」）
         self.fam_tried = set()            # 已經找過同選手的卡的投手卡
@@ -228,6 +229,12 @@ class HudServer:
             self.mvp = movement.Profile(rows)
         except Exception as e:
             print(f'[手機] 球最後怎麼跑沒算成：{e}')
+        try:   # v2.0.77：被打出去的球用路線猜球種，你打哪些球種常太早按
+            import movement
+            movement.guess_types(rows)
+            self.timing = movement.Timing(rows)
+        except Exception as e:
+            print(f'[手機] 揮棒時機沒算成：{e}')
         nv = sum(1 for r in rows if str(r.get('source', '')).startswith('video'))
         if nv:
             print(f'[手機] 以前的球 {len(rows)} 球（含自己直播 {nv} 球），{time.time() - t0:.1f} 秒')
@@ -412,6 +419,8 @@ class HudServer:
                     r.update(shown)
                 if self.mvp is not None:
                     self.mvp.add(r)
+                if self.timing is not None:
+                    self.timing.add(r)
             self.pred_n = len(rows)
             if pid and pid not in self.fam_tried:      # 這次第一次出現的卡：當下找同一個選手的卡（一張約 0.3 秒，只做一次）
                 self.fam_tried.add(pid)
@@ -436,6 +445,12 @@ class HudServer:
                     cards = [pid] + self.alias.get(pid, [])
                     pr['move'] = self.mvp.text(cards, pr['mix'][0][0], short=True) or \
                         self.mvp.text(cards + [d for c in cards for d in self.pred.family.get(c, ())], pr['mix'][0][0], short=True) or ''
+                if pr and pr.get('mix') and self.timing is not None:   # v2.0.77：下一球（或第二可能、≥25%）是你常太早按的球種
+                    for i, (k, pct) in enumerate(pr['mix'][:2]):
+                        tp = self.timing.tip(k)
+                        if tp and (i == 0 or pct >= 25):
+                            pr['late'] = {'k': k, 'first': i == 0, 'kind': tp['k'], 'text': self.timing.text(k)}
+                            break
                 if pr is not None:   # 這個人用這張卡這場投到第幾球（體力：31 球以後轉得少一點，v2.0.44）
                     gno = str(self.game_no)
                     pr['pn'] = 1 + sum(1 for r in rows if str(r.get('game_no') or '1') == gno and r.get('pitcher_id') == pid
