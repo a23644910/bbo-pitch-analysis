@@ -341,7 +341,10 @@ function renderLoc(){
   const out=rs.filter(p=>p.u!=null&&(st.filter==='全部'||p.k===st.filter)&&isOut(p)).length;
   const B=st.d&&st.d.box, bt=$('loc-box');   // 建議放框（程式猜的那一格；賽後跟你放的比）
   // v2.0.74：用到這個對手過門檻的配球習慣就寫出來（例如「・常投同一格 9/20」；兩場都有的多一個 ✓）
-  if(B){ bt.style.display=''; bt.innerHTML=`建議框 <b>${boxName(B.col,B.row)}</b>${B.why?`<span class="bw">・${esc(B.why.text)} <span class="num">${B.why.k}/${B.why.n}</span>${B.why.sure?'✓':''}</span>`:''}<span class="bp">${B.n>=5&&B.pct!=null?`<b class="num">${B.pct}%</b>`:'樣本少'}</span>`; }
+  // v2.0.76：兩好球改看「打到上壘的機率」→ 框大時放邊的中間、一次蓋兩個角（「・蓋左上＋右上」；% ＝好球帶內的球在框附近的機率）
+  if(B){ const cv=B.mode==='cover'&&B.cover&&B.cover.length>1?`・蓋${B.cover.slice(0,2).map(esc).join('＋')}`:'';
+    const wy=B.why?`・${esc(B.why.text)} <span class="num">${B.why.k}/${B.why.n}</span>${B.why.sure?'✓':''}`:'';
+    bt.style.display=''; bt.innerHTML=`建議框 <b>${boxName(B.col,B.row)}</b>${cv||wy?`<span class="bw">${cv}${wy}</span>`:''}<span class="bp">${B.n>=5&&B.pct!=null?`<b class="num">${B.pct}%</b>`:'樣本少'}</span>`; }
   else bt.style.display='none';
   $('loc-note').textContent=`${tot} 球｜好球帶外 ${pct(out,tot)}%｜粗框＝好球帶${B?'、淡藍框＝建議放框':'，外圈是好球帶外'}`;
   fitZone();

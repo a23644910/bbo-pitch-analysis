@@ -37,6 +37,72 @@ GROUPS = ('first', 'ahead', 'even', 'behind', 'two', 'full')
 FAR = 1.25                      # 球離框中心超過幾個半框算「離框很遠」
 BOX_W, BOX_H = 0.92, 0.94       # 框的大小量不到時用（8 部直播量到的中位數，好球帶＝1）
 
+# ---- v2.0.76（使用者 12/19「好」）：兩好球的建議框改成看「打到上壘的機率」，不是猜最可能的那一格
+# 你 670 次揮棒（比賽當下＋4 部直播，出手前看得到框）：球離框中心的直線距離（半個框為 1）→ 揮了上壘
+#   <0.5 47%、0.5～0.8 52%、0.8～1.0 54%、1.0～1.15 25%、1.15～1.3 20%、1.3～1.5 4%、>1.5 4～8%
+# 對手好球帶內的球幾乎都在四個角的最邊邊 → 猜角猜錯一格（隔壁角）距離約 1.45＝幾乎沒機會；
+# 框大的時候放「邊的中間」（中上、中下、左中、右中）一次蓋兩個角比較划算，框小還是猜角（照上面的曲線算）。
+# 兩好球前不改：猜錯可以不揮（只多一個好球），猜角是對的。
+COVER_CURVE = ((0.9, 0.52), (1.05, 0.25), (1.3, 0.18), (1.5, 0.05), (2.0, 0.04))
+COVER_GOOD = 1.05        # 框附近＝直線距離 ≤ 這個（上面的曲線掉下來之前）
+COVER_MIN_CELL = 0.04    # 「蓋到哪幾格」只列機率 ≥ 這個的
+# 好球帶內的球每一格的平均位置（左打翻過來、好球帶＝1；12/19 比賽當下＋直播 2,516 球）；Suggester 學到的會蓋掉
+COVER_POS = {(0, 0): (0.07, 0.06), (2, 0): (0.93, 0.06), (0, 2): (0.07, 0.94), (2, 2): (0.93, 0.95),
+             (0, 1): (0.07, 0.48), (2, 1): (0.95, 0.50), (1, 0): (0.49, 0.10), (1, 2): (0.49, 0.96), (1, 1): (0.50, 0.50)}
+
+
+def cover_value(d):
+    """球離框中心的直線距離（半個框為 1）→ 揮了上壘的機率（COVER_CURVE 中間照直線補）"""
+    if d <= COVER_CURVE[0][0]:
+        return COVER_CURVE[0][1]
+    for (x0, y0), (x1, y1) in zip(COVER_CURVE, COVER_CURVE[1:]):
+        if d <= x1:
+            return y0 + (y1 - y0) * (d - x0) / (x1 - x0)
+    return COVER_CURVE[-1][1]
+
+
+def box_dist(p, box, size):
+    """球 p（好球帶座標）離框中心 box 的直線距離，半個框為 1；size＝(寬, 高)"""
+    w, h = size
+    return math.hypot((p[0] - box[0]) / (w / 2), (p[1] - box[1]) / (h / 2))
+
+
+def _zero(v):
+    return str(v) in ('0', '0.0')
+
+
+class BoxSize:
+    """你的框現在多大（v2.0.76）：同一個打席前幾球量到的（同一張打者卡、同一個天氣）→ 這場最近量到的 → 以前的中位數。
+    一球一球 feed（照時間）；size(場次, 局, 上下, 壞, 好) 給下一球用 → ((寬, 高), 'pa'|'game'|'default')"""
+
+    def __init__(self, default=None):
+        self.pa, self.game = {}, {}
+        self.default = default or (BOX_W, BOX_H)
+
+    def feed(self, r, game=None):
+        g = game or r.get('game') or f"live{r.get('game_no') or 1}"
+        key = (str(r.get('inning')), str(r.get('half')))
+        cur = self.pa.get(g)
+        if (_zero(r.get('balls')) and _zero(r.get('strikes'))) or not cur or cur[0] != key:
+            self.pa[g] = cur = [key, None]
+        w, h = _f(r.get('mybox_w')), _f(r.get('mybox_h'))
+        if w and h:
+            cur[1] = self.game[g] = (w, h)
+
+    def size(self, game, inning, half, balls=None, strikes=None):
+        cur = self.pa.get(game)
+        if cur and cur[1] and cur[0] == (str(inning), str(half)) and not (_zero(balls) and _zero(strikes)):
+            return cur[1], 'pa'
+        if self.game.get(game):
+            return self.game[game], 'game'
+        return self.default, 'default'
+
+    @staticmethod
+    def median_of(rows):
+        """以前量到的框（寬, 高）的中位數（≥10 次才算）"""
+        ws = sorted((_f(r.get('mybox_w')), _f(r.get('mybox_h'))) for r in rows if _f(r.get('mybox_w')) and _f(r.get('mybox_h')))
+        return ws[len(ws) // 2] if len(ws) >= 10 else None
+
 
 def _bat(r):
     return r.get('batter_u') or r.get('batter_player') or ''
@@ -109,6 +175,8 @@ class Suggester:
     def __init__(self, rows=()):
         self.hist = defaultdict(list)
         self.cnt = defaultdict(Counter)       # 同一個 key 每一格幾球（翻過的；算機率用，比每次重數快）
+        self.cin = defaultdict(Counter)       # 只算好球帶內的球（v2.0.76：兩好球蓋哪裡用）
+        self.pos = defaultdict(lambda: [0.0, 0.0, 0])   # 好球帶內的球每一格（翻過的）的位置加總
         for r in rows:
             self.add(r)
 
@@ -126,18 +194,27 @@ class Suggester:
         for k in ((c, g), ('g', g)):
             self.hist[k].append(pi)
             self.cnt[k][ci] += 1
+        import report
+        if report.reliable_loc(r) and report.outside(r) is False:
+            for k in ((c, g), ('g', g)):
+                self.cin[k][ci] += 1
+            ps = self.pos[ci]
+            ps[0] += pi[0]
+            ps[1] += pi[1]
+            ps[2] += 1
 
-    def dist(self, cards, balls, strikes, hand=None):
+    def dist(self, cards, balls, strikes, hand=None, inzone=False):
         """九格的機率（跟 _best 同一個算法：這張卡的落點往所有對手這個球數群靠 PRIOR_N 球）→
         ({(畫面上左→右 0～2, 上→下 0～2): 機率}, 這張卡這個球數群幾球)；沒資料 (None, 0)"""
         import predict
         g = predict.group(balls, strikes)
         if not g:
             return None, 0
+        src = self.cin if inzone else self.cnt       # inzone：只算好球帶內的球（v2.0.76）
         cp = Counter()
         for k in dict.fromkeys(c for c in cards if c):
-            cp.update(self.cnt.get((k, g), {}))
-        cb = self.cnt.get(('g', g), Counter())
+            cp.update(src.get((k, g), {}))
+        cb = src.get(('g', g), Counter())
         n, nb = sum(cp.values()), sum(cb.values())
         if not n and not nb:
             return None, 0
@@ -149,11 +226,56 @@ class Suggester:
         t = sum(d.values()) or 1.0
         return {k: x / t for k, x in d.items()}, n
 
-    def suggest(self, cards, balls, strikes, hand=None, habits=None, players=(), ctx=None):
+    def where_in(self, cell, hand):
+        """好球帶內的球在這一格（畫面）平均在哪（好球帶座標）：學到 ≥10 球用學到的，不然用 COVER_POS"""
+        h = hand if hand in ('R', 'L') else 'R'
+        ci = _io((GRID[cell[0]], GRID[cell[1]]), h)
+        ps = self.pos.get(ci)
+        key = (GRID.index(ci[0]), GRID.index(ci[1]))
+        p = (ps[0] / ps[2], ps[1] / ps[2]) if ps and ps[2] >= 10 else COVER_POS[key]
+        return _io(p, h)
+
+    def cover(self, cards, balls, strikes, hand=None, size=None, habits=None, players=(), ctx=None):
+        """兩好球（v2.0.76）：好球帶內的球照機率（這張卡＋同選手的卡，往所有對手靠；再照習慣調），九個放法各算
+        「揮了上壘」的期望（COVER_CURVE，框的大小 size），挑最大的。回傳跟 suggest 一樣的 dict，多 'mode'='cover'、
+        'cover'（框附近的格子名字，機率大的先）、'pct'（好球帶內的球在框附近的機率 %）、'ev'（估計揮了上壘 %）、'w'；
+        沒資料回傳 None"""
+        d, n = self.dist(cards, balls, strikes, hand, inzone=True)
+        if d is None:
+            return None
+        why = None
+        if habits is not None and ctx and players:
+            d, why = habits.cells(d, list(players), ctx)
+        size = size or (BOX_W, BOX_H)
+        h = hand if hand in ('R', 'L') else 'R'
+        at = {c: self.where_in(c, h) for c in d}
+        best, bev = None, -1.0
+        for ct in CENTERS:          # 一樣好挑靠中間的（翻過的座標裡比，左右打一樣）
+            u, v = _io(ct, h)
+            ev = sum(pc * cover_value(box_dist(at[c], (u, v), size)) for c, pc in d.items())
+            if ev > bev + 1e-9 or (abs(ev - bev) <= 1e-9 and best is not None and _d(ct, MID) < _d(best, MID)):
+                best, bev = ct, ev
+        u, v = _io(best, h)
+        col, row = GRID.index(u), GRID.index(v)
+        near = sorted((c for c, pc in d.items() if pc >= COVER_MIN_CELL and box_dist(at[c], (u, v), size) <= COVER_GOOD),
+                      key=lambda c: -d[c])
+        out = {'col': col, 'row': row, 'u': u, 'v': v, 'name': where((u, v)), 'n': n, 'mode': 'cover',
+               'cover': [where((GRID[c[0]], GRID[c[1]])) for c in near], 'pct': round(sum(d[c] for c in near) * 100),
+               'ev': round(bev * 100), 'w': round(size[0], 2)}
+        if why:
+            out['why'] = {'text': why['text'], 'k': why['k'], 'n': why['n'], 'sure': why['sure']}
+        return out
+
+    def suggest(self, cards, balls, strikes, hand=None, habits=None, players=(), ctx=None, size=None, cover=True):
         """cards：這張卡＋直播裡接上的編號＋同選手的卡。habits／players／ctx：這個對手的配球習慣（habits.Habits）、
         誰投的（玩家編號＋別名）、上一球（Habits.ctx_next）。回傳
         {'col', 'row'（畫面左→右、上→下 0～2）, 'u', 'v'（框中心，相對好球帶）, 'name'（畫面上九格的名字）,
-         'pct'（這一格的機率 %）, 'n'（這張卡這個球數群幾球）, 'why'（用到的習慣 或 None）}；沒資料回傳 None"""
+         'pct'（這一格的機率 %）, 'n'（這張卡這個球數群幾球）, 'why'（用到的習慣 或 None）}；沒資料回傳 None。
+        v2.0.76：兩好球（cover=True 時）改用 cover()：框多大（size＝(寬, 高)，BoxSize）決定蓋兩個角還是猜角"""
+        if cover and str(strikes) in ('2', '2.0'):
+            out = self.cover(cards, balls, strikes, hand, size, habits, players, ctx)
+            if out is not None:
+                return out
         d, n = self.dist(cards, balls, strikes, hand)
         if d is None:
             return None
@@ -252,7 +374,8 @@ def _compare_one(r, sug, hab, family, me, only, tot, games, habit, size, sizes, 
                         (m[1] == 'contact' and side == 'opp' and (r.get('result') in ('STRIKE', 'BALL') or _bat(r) in me)))
     if mine and (only is None or r.get('game') in only):
         cards = [c] + list(family.get(c, [])) if c else []
-        sg = sug.suggest(cards, r.get('balls'), r.get('strikes'), h, habits=hab, players=H.players_of(r), ctx=hab.ctx(r))
+        sg = sug.suggest(cards, r.get('balls'), r.get('strikes'), h, habits=hab, players=H.players_of(r), ctx=hab.ctx(r),
+                         cover=False)       # 程式猜＝猜一格（兩好球蓋兩個角另外考：cover_exam）
         prog = (sg['u'], sg['v']) if sg else MID
         you = m[0]
         cell = _cell(p)
@@ -285,6 +408,81 @@ def _compare_one(r, sug, hab, family, me, only, tot, games, habit, size, sizes, 
         detail.append({'game': r.get('game'), 'idx': r.get('idx'), 'group': g, 'hand': h, 'you': where(you),
                        'prog': where(prog), 'actual': where(cell), 'src': m[1], 'w': w, 'h': hh})
 
+
+
+def cover_exam(rows, family=None, only=None):
+    """v2.0.76：兩好球、好球帶內的球照時間考「框放哪」（每一球只用之前的資料）：
+    猜一格（以前的建議框）vs 照框大小挑上壘最多的（現在的建議框）vs 你實際放的，
+    用 cover_value 估「揮了上壘」的機率（球的真正位置、那時候量到的框大小）。only：只算這些場次"""
+    import predict
+    import habits as H
+    import report
+    family = family or {}
+    sug, hab, bs = Suggester(), H.Habits(), BoxSize()
+    tot, games = Counter(), defaultdict(Counter)
+    for r in rows:
+        g = predict.group(r.get('balls'), r.get('strikes'))
+        c = predict._card(r)
+        if (g in ('two', 'full') and c and r.get('pitcher_side') == 'opp' and report.reliable_loc(r)
+                and report.outside(r) is False and (only is None or r.get('game') in only)):
+            p = _uv(r)
+            if p is not None:
+                h = _hand(r)
+                game = r.get('game') or f"live{r.get('game_no') or 1}"
+                size, _ = bs.size(game, r.get('inning'), r.get('half'), r.get('balls'), r.get('strikes'))
+                cards = [c] + list(family.get(c, []))
+                kw = dict(habits=hab, players=H.players_of(r), ctx=hab.ctx(r), size=size)
+                old = sug.suggest(cards, r.get('balls'), r.get('strikes'), h, cover=False, **kw)
+                new = sug.suggest(cards, r.get('balls'), r.get('strikes'), h, **kw)
+                if old and new:
+                    st = Counter(n=1, old=cover_value(box_dist(p, (old['u'], old['v']), size)),
+                                 new=cover_value(box_dist(p, (new['u'], new['v']), size)),
+                                 edge=(new['col'] == 1) != (new['row'] == 1))
+                    m = mybox(r)
+                    if m and m[1] == 'pre':
+                        ms = (_f(r.get('mybox_w')) or size[0], _f(r.get('mybox_h')) or size[1])
+                        st.update(my_n=1, my=cover_value(box_dist(p, m[0], ms)),
+                                  my_old=cover_value(box_dist(p, (old['u'], old['v']), ms)),
+                                  my_new=cover_value(box_dist(p, (new['u'], new['v']), ms)))
+                    tot.update(st)
+                    games[r.get('game') or ''].update(st)
+        H.feed(r, sug, None, hab, family)
+        bs.feed(r)
+    return {'all': dict(tot), 'games': {k: dict(v) for k, v in games.items()}}
+
+
+def cover_line(st):
+    """cover_exam 的一行（賽後摘要、python engine/guess.py）"""
+    n = st.get('n', 0)
+    if not n:
+        return ''
+    out = (f"兩好球、好球帶內 {n} 球（估計揮了上壘）：猜一格 {st['old'] * 100 / n:.0f}% → 照框大小挑 {st['new'] * 100 / n:.0f}%"
+           f"（蓋兩個角 {st.get('edge', 0)} 次）")
+    if st.get('my_n'):
+        m = st['my_n']
+        out += f"；你出手前看得到框的 {m} 球：你放的 {st['my'] * 100 / m:.0f}%、建議框 {st['my_new'] * 100 / m:.0f}%"
+    return out
+
+
+def follow_line(rows):
+    """v2.0.76：手機上看到建議框的球（sug_box，手機有開才有）裡，你出手前的框跟建議同一格 vs 不同格的結果"""
+    st = defaultdict(Counter)
+    for r in rows:
+        sb = r.get('sug_box')
+        m = mybox(r)
+        if not sb or not m or m[1] != 'pre' or r.get('pitcher_side') not in ('opp', ''):
+            continue
+        k = '照著放' if where(m[0]) == sb else '沒照'
+        s = st[k]
+        s['n'] += 1
+        s['hit'] += r.get('result') == 'CONTACT'
+        s['safe'] += r.get('outcome') == 'safe'
+        s['k'] += r.get('outcome') == 'strikeout'
+    if not st:
+        return ''
+    parts = [f"{k} {s['n']} 球（打出去 {s['hit'] * 100 // s['n']}%、上壘 {s['safe'] * 100 // s['n']}%、三振 {s['k'] * 100 // s['n']}%）"
+             for k, s in sorted(st.items(), key=lambda kv: kv[0] != '照著放')]
+    return '手機建議框（你打擊、手機有開）：' + '、'.join(parts)
 
 def _outside(r):
     try:
@@ -382,6 +580,11 @@ def main():
     rows = predict.sort_rows(opponents.load())
     res = compare(rows, family)
     print('全部紀錄 ' + summary(res['all']) + f"（出手前看到框的 {res['all'].get('pre', 0)} 球）")
+    try:     # v2.0.76：兩好球蓋兩個角（估計）、手機建議框照著放 vs 沒照
+        print(cover_line(cover_exam(rows, family)['all']) or '兩好球：沒有資料')
+        print(follow_line(rows) or '手機建議框：還沒有記到（2.0.76 起手機有開才會記）')
+    except Exception as e:
+        print(f'兩好球蓋兩個角沒算成：{e}')
     for g, st in sorted(res['games'].items()):
         print(f'  {g}：{summary(st)}')
     print('你放框的位置（畫面上的格子）：')

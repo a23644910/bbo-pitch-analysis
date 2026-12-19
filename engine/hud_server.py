@@ -40,6 +40,14 @@ def _i(v):
         return None
 
 
+def _int(v):
+    """球數這種可能是字串、小數的 → 整數；讀不到 None"""
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
 def _plain(o):
     """numpy 的數字（記分板讀出來的燈號數）轉成一般數字"""
     return o.item() if hasattr(o, 'item') else str(o)
@@ -109,6 +117,8 @@ class HudServer:
         self.pred_n = 0                   # 這次記到的球已經放進預測的有幾球
         self.sug = guess.Suggester()      # 建議放框（跟賽後比的「程式猜」同一個算法）
         self.hab = habits.Habits()        # 對手的配球習慣（v2.0.74：建議框、好球帶內 % 照這個調）
+        self.boxsize = guess.BoxSize()    # 你的框現在多大（v2.0.76：兩好球蓋兩個角還是猜角）
+        self.shown = {}                   # 手機上顯示過的建議（第幾球, 壞, 好）→ 記進那一球（v2.0.76）
         self.mvp = None                   # 每張卡每個球種最後怎麼跑（v2.0.43，movement.Profile）
         self.alias = {}                   # 比賽當下的投手卡 → 直播裡接上的編號（預測要一起算）
         self.alias_pl = {}                # 比賽當下的玩家 → 直播裡接上的編號（預測球種看「這個人用這張卡」）
@@ -201,6 +211,7 @@ class HudServer:
             self.hab = habits.Habits()
             for r in srt:
                 habits.feed(r, self.sug, self.pred, self.hab, family)
+            self.boxsize = guess.BoxSize(guess.BoxSize.median_of(r for r in srt if (guess.mybox(r) or (0, ''))[1] == 'pre'))
         except Exception as e:
             print(f'[手機] 對手習慣沒算成（照舊）：{e}')
             self.hab = habits.Habits()
@@ -392,9 +403,13 @@ class HudServer:
             out['batter'] = {'id': b, 'img': f'/pimg/{b}.png' if b[:1] in ('S', 'U') else '', 'box': self._box(b, rows),
                              'eye': opponents.eye_profile(mine)}
         try:   # 預測下一球（P4）：這張卡在這個球數群會丟什麼、好球帶內的機率
-            for r in rows[self.pred_n:]:
+            for i, r in enumerate(rows[self.pred_n:], self.pred_n):
                 c = r.get('pitcher_id')
                 habits.feed(r, self.sug, self.pred, self.hab, self.pred.family, cards=self._cards(c) if c else None)
+                self.boxsize.feed(r)
+                shown = self.shown.get((i, _int(r.get('balls')), _int(r.get('strikes'))))
+                if shown and not r.get('sug_box'):     # 這一球投之前手機上顯示的建議（手機有開才有）
+                    r.update(shown)
                 if self.mvp is not None:
                     self.mvp.add(r)
             self.pred_n = len(rows)
@@ -433,8 +448,9 @@ class HudServer:
                 pls = ([player] + self.alias_pl.get(player, [])) if player else ['card:' + pid]
                 ctx = self.hab.ctx_next(f'live{gno}', sb.get('inning'), sb.get('half'), sb.get('balls'), sb.get('strikes'),
                                         [k for k in (player, 'card:' + pid) if k])
+                size, _ = self.boxsize.size(f'live{gno}', sb.get('inning'), sb.get('half'), sb.get('balls'), sb.get('strikes'))
                 out['box'] = self.sug.suggest(cards, sb.get('balls'), sb.get('strikes'), live.get('hand'),
-                                              habits=self.hab, players=pls, ctx=ctx)
+                                              habits=self.hab, players=pls, ctx=ctx, size=size)
                 pr = out.get('pred')
                 p0 = self.pred.zone_p(cards, sb.get('balls'), sb.get('strikes'))
                 if pr is not None and p0 is not None:     # 好球帶內 %：這個人整體、兩好球前後、上一球之後
@@ -444,6 +460,18 @@ class HudServer:
                         pr['zone_why'] = {'text': zw['text'], 'pct': zw['pct'], 'n': zw['n'], 'sure': zw['sure']}
         except Exception as e:
             print(f'[手機] 建議放框失敗：{e}')
+        try:   # v2.0.76：記下這個狀態手機上顯示的建議（下一球記好之後寫進那一球，賽後比「照著放 vs 沒照」）
+            B, pr = out.get('box'), out.get('pred') or {}
+            if B and sb.get('balls') is not None and sb.get('strikes') is not None:
+                self.shown[(len(rows), _int(sb.get('balls')), _int(sb.get('strikes')))] = {
+                    'sug_box': B.get('name') or '', 'sug_mode': B.get('mode') or 'guess', 'sug_pct': B.get('pct', ''),
+                    'sug_cover': '+'.join(B.get('cover') or []), 'sug_why': (B.get('why') or {}).get('text', ''),
+                    'sug_zone': pr.get('zone_in', '')}
+                if len(self.shown) > 40:
+                    for k in sorted(self.shown)[:-20]:
+                        del self.shown[k]
+        except Exception as e:
+            print(f'[手機] 記建議失敗：{e}')
         data = json.dumps(out, ensure_ascii=False, default=_plain).encode('utf-8')
         self.cache = (v, data)
         return data

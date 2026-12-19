@@ -84,6 +84,7 @@ KEY_BEFORE, KEY_AFTER = 0.6, 1.0   # 你按的揮棒鍵（A／S／D）：◎ 出
 KEY_FIELDS = ('key_swing', 'key_t', 'key_dt', 'key_n', 'key_pitch', 'key_hold', 'key_rel')
 PITCH_KEYS = ('w', 'a', 's', 'd', 'x', 'z', 'c')   # 你投球：哪個鍵（球種）、按住多久（集氣）、什麼時候放開（出手）
 PKEY_BEFORE, PKEY_AFTER = 6.0, 0.5   # 12/10 直播：放開鍵（出手）約在 ◎ 前 2～2.5 秒，按住最多 1 秒多
+SUG_FIELDS = ('sug_box', 'sug_mode', 'sug_pct', 'sug_cover', 'sug_why', 'sug_zone')   # 這一球投之前手機顯示的建議（v2.0.76；手機有開才有）
 CHARGE_FIELDS = ('pit_charge', 'pit_charge_t')   # 畫面上的集氣條（v2.0.46）：集了幾成、最後看到的時間（距 ◎ 幾秒，約＝出手）
 CHARGE_BEFORE, CHARGE_GAP = 6.0, 0.3
 CHARGE_MIN = 0.08                    # 條放開後還留一小截藍色（約 0.05）：不算
@@ -288,7 +289,7 @@ class PitchTracker:
               'batter_hand', 'track_n', 'game_no',
               'box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zone_hand', 'swing', 'swing_score', 'swing_dt',
               'mybox_col', 'mybox_row', 'mybox_color', 'mybox_src', 'mybox_w', 'mybox_h', 'throws'] + list(tabcards.BAT_FIELDS) + \
-        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS) + list(CHARGE_FIELDS) + [tabcards.MENU_FIELD, 'trigger']
+        list(movement.FIELDS) + list(tabcards.PIT_FIELDS) + list(KEY_FIELDS) + list(outcome.FIELDS) + list(CHARGE_FIELDS) + [tabcards.MENU_FIELD, 'trigger'] + list(SUG_FIELDS)
 
     def __init__(self, out_dir, writer, db, save_images=True):
         self.out_dir = out_dir
@@ -1241,7 +1242,8 @@ def run(args, source, hotkeys=None):
                       + f"（寫進別名檔 {n_mn} 個）")
             except Exception as e:
                 print(f"[紀錄] 球種表取的正名沒寫成：{e}")
-        if filled or n_bat or n_pit or n_menu or n_out or n_sc or menu_namer.done or same_dups or any(r.get('mode') == 'multi' for r in tracker.rows):
+        if filled or n_bat or n_pit or n_menu or n_out or n_sc or menu_namer.done or same_dups or any(r.get('mode') == 'multi' for r in tracker.rows) \
+                or any(r.get('sug_box') for r in tracker.rows):
             try:
                 with open(os.path.join(out_dir, "pitches.csv"), "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.DictWriter(f, fieldnames=PitchTracker.FIELDS, extrasaction="ignore")
@@ -1297,6 +1299,7 @@ def run(args, source, hotkeys=None):
         hab_lines = []
         guess_line = ''
         chase_line = ''
+        cover_lines = []
         move_line = rel_line = ''
         if not video:
             try:   # 你猜 vs 程式猜（v2.0.34）：你打擊時框放哪＝你猜的位置，跟程式建議的框比誰離落點近
@@ -1310,6 +1313,14 @@ def run(args, source, hotkeys=None):
                     chase_line = guess.chase_line(gr)        # 球離框很遠還揮：哪些球種騙到你（v2.0.37）
                     if chase_line:
                         print(f"[紀錄] {chase_line}")
+                try:   # v2.0.76：兩好球蓋兩個角（估計）、手機建議框照著放 vs 沒照
+                    cx = guess.cover_exam(predict.sort_rows(opponents.load(db.folder)), family, only={gid for gid, _ in games})
+                    for x in (guess.cover_line(cx['all']), guess.follow_line(tracker.rows)):
+                        if x:
+                            cover_lines.append(x)
+                            print(f"[紀錄] {x}")
+                except Exception as e:
+                    print(f"[紀錄] 兩好球蓋兩個角沒算成：{e}")
                 with open(os.path.join(out_dir, "guess.json"), "w", encoding="utf-8") as f:
                     json.dump(gr, f, ensure_ascii=False)
             except Exception as e:
@@ -1390,11 +1401,11 @@ def run(args, source, hotkeys=None):
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt)
             perf_lines = ['電腦、網路｜' + x for x in (perf_fin or {}).get('lines', ())]
-            if exam_line or guess_line or move_line or rel_line or perf_lines or hab_lines:
+            if exam_line or guess_line or move_line or rel_line or perf_lines or hab_lines or cover_lines:
                 import html as _html
                 with open(rp, encoding="utf-8") as f:
                     html_txt = f.read()
-                extra = ''.join(f"<p>{_html.escape(x)}</p>" for x in (*perf_lines, exam_line, *hab_lines, guess_line, chase_line, move_line, rel_line) if x)
+                extra = ''.join(f"<p>{_html.escape(x)}</p>" for x in (*perf_lines, exam_line, *hab_lines, guess_line, *cover_lines, chase_line, move_line, rel_line) if x)
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt.replace("</h1>", f"</h1>{extra}", 1))
             print(f"[紀錄] 賽後摘要：{rp}")

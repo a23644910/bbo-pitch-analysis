@@ -181,6 +181,15 @@ check('手機：對手頁列他的習慣', o.get('hab') and o['hab'][0]['t'] == 
 hud.update(dict(sb, balls=0), 'P0001', {'me_side': 'home', 'home': [], 'away': []}, 'U0101', 'R', ['U0101'])
 d = json.loads(hud._payload())
 check('手機：新的打席（0-0）不看上一球', 'why' not in (d.get('box') or {}), d.get('box'))
-
+# v2.0.76：手機顯示過的建議記進下一球（手機有開才有）
+hud.update(dict(sb, balls=1, strikes=0), 'P0001', {'me_side': 'home', 'home': [], 'away': []}, 'U0101', 'R', ['U0101'])
+d = json.loads(hud._payload())
+nxt = dict(pitch('now', 2, (2, 2), 1, 0), game_no=1)
+nxt.pop('game')
+live.append(nxt)
+hud.update(dict(sb, balls=2, strikes=0), 'P0001', {'me_side': 'home', 'home': [], 'away': []}, 'U0101', 'R', ['U0101'])
+hud._payload()
+check('手機：顯示過的建議記進那一球（sug_box、sug_mode、sug_zone）', nxt.get('sug_box') == d['box']['name'] and nxt.get('sug_mode') == 'guess'
+      and nxt.get('sug_zone') == d['pred']['zone_in'], {k: v for k, v in nxt.items() if k.startswith('sug')})
 print('\n全部通過' if ok else '\n有失敗')
 sys.exit(0 if ok else 1)

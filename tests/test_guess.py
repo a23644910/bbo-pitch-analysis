@@ -100,14 +100,15 @@ import habits as HB  # noqa: E402
 S, HAB = G.Suggester(), HB.Habits()     # v2.0.74：手機那套（含對手的配球習慣）
 diff = 0
 for r, d in zip(mix, det):
-    sg = S.suggest([r['card']], r['balls'], r['strikes'], r['zone_hand'], habits=HAB, players=HB.players_of(r), ctx=HAB.ctx(r))
+    sg = S.suggest([r['card']], r['balls'], r['strikes'], r['zone_hand'], habits=HAB, players=HB.players_of(r), ctx=HAB.ctx(r),
+                   cover=False)     # 程式猜＝猜一格（兩好球蓋兩個角另外考）
     diff += (sg['name'] if sg else '正中') != d['prog']
     HB.feed(r, S, None, HAB)
 check('建議放框＝程式猜（300 球）', diff == 0 and len(det) == 300, f'不一樣 {diff}')
 S0 = G.Suggester()                        # 沒有習慣時跟以前的算法（_best）一樣
 diff0 = 0
 for r in mix:
-    sg = S0.suggest([r['card']], r['balls'], r['strikes'], r['zone_hand'])
+    sg = S0.suggest([r['card']], r['balls'], r['strikes'], r['zone_hand'], cover=False)
     g = __import__('predict').group(r['balls'], r['strikes'])
     pts = [x for x in S0.hist.get((r['card'], g), [])]
     old = G._io(G._best(pts, S0.hist.get(('g', g), [])), r['zone_hand']) if (pts or S0.hist.get(('g', g))) else None
@@ -148,6 +149,57 @@ check('每個球種揮了幾 %', ct == ['EP橫掃球 1/1（100%）', '指叉球 
 check('沒有離框很遠的球就不寫', G.chase_line(G.compare([cr[3]], only={'g4'})) == '')
 
 print()
+
+# ---- v2.0.76：兩好球改看「打到上壘的機率」（框大放邊的中間蓋兩個角，框小還是猜角）
+check('上壘機率曲線：框附近一半、越遠越低', G.cover_value(0.5) == 0.52 and G.cover_value(1.0) < 0.4 and
+      G.cover_value(1.45) < 0.1 and all(G.cover_value(x) >= G.cover_value(x + 0.05) for x in [i / 20 for i in range(40)]))
+
+
+def zrow(*a, **k):      # 落點可靠（有 zone_u）的球
+    r = row(*a, **k)
+    return dict(r, zone_u=a[2], zone_v=a[3])
+
+
+cv = []
+for i in range(40):     # 兩好球、好球帶內的球一半在左上角、一半在右上角（都在最邊邊）
+    u = 0.06 if i % 2 else 0.94
+    cv.append(zrow(300 + i, 'g3', u, 0.07, card='P0009', s=2, b=1))
+S2 = G.Suggester(cv)
+big = S2.suggest(['P0009'], 1, 2, 'R', size=(1.0, 1.0))
+small = S2.suggest(['P0009'], 1, 2, 'R', size=(0.8, 0.8))
+check('框大：放中上、蓋左上＋右上', big['mode'] == 'cover' and big['name'] == '中上' and set(big['cover']) == {'左上', '右上'}
+      and big['pct'] >= 90, str(big))
+check('框小：還是猜角（左上或右上）', small['mode'] == 'cover' and small['name'] in ('左上', '右上') and len(small['cover']) == 1, str(small))
+check('兩好球前照舊猜一格', S2.suggest(['P0009'], 1, 1, 'R', size=(1.0, 1.0)) is None or
+      S2.suggest(['P0009'], 1, 1, 'R', size=(1.0, 1.0)).get('mode') != 'cover')
+check('cover=False（賽後程式猜）兩好球也猜一格', S2.suggest(['P0009'], 1, 2, 'R', cover=False).get('mode') is None)
+cvl = G.Suggester(cv)
+left = cvl.suggest(['P0009'], 1, 2, 'L', size=(1.0, 1.0))
+check('左打一樣蓋兩個角（翻回畫面）', left['name'] == '中上', str(left))
+bs = G.BoxSize(default=(0.9, 0.9))
+bs.feed({'game': 'g', 'inning': 1, 'half': '上', 'balls': 0, 'strikes': 0, 'mybox_w': 1.05, 'mybox_h': 1.0})
+check('框的大小：同一個打席前幾球量到的', bs.size('g', 1, '上', 0, 1) == ((1.05, 1.0), 'pa'))
+bs.feed({'game': 'g', 'inning': 1, 'half': '上', 'balls': 0, 'strikes': 0})
+check('框的大小：新的打席先用這場最近量到的、別場用以前的中位數',
+      bs.size('g', 1, '上', 0, 0) == ((1.05, 1.0), 'game') and bs.size('x', 1, '上', 0, 2) == ((0.9, 0.9), 'default'))
+md = G.BoxSize.median_of([{'mybox_w': 0.9 + i / 100, 'mybox_h': 0.9} for i in range(11)])
+check('以前的中位數（≥10 次才算）', abs(md[0] - 0.95) < 1e-9 and md[1] == 0.9
+      and G.BoxSize.median_of([{'mybox_w': 1, 'mybox_h': 1}]) is None)
+ex = []
+import random  # noqa: E402
+rq = random.Random(5)
+for i in range(80):     # 照時間考：兩好球的球隨機在左上、右上（沒有左右交替的習慣）；你的框 1.0 → 蓋兩個角比猜一格好
+    u = rq.choice((0.06, 0.94))
+    ex.append(zrow(400 + i, 'g4', u, 0.07, card='P0010', s=2, b=1, my=(0, 0), size=(1.0, 1.0)))
+ce = G.cover_exam(ex)['all']
+check('照時間考：兩好球蓋兩個角比猜一格好（估計揮了上壘）', ce['n'] > 60 and ce['new'] > ce['old'] + 0.1 * ce['n'], str(ce))
+check('考試那一行', G.cover_line(ce).startswith('兩好球、好球帶內'), G.cover_line(ce))
+fl = [dict(row(500, 'g5', 0.1, 0.1, my=(0, 0)), sug_box='左上', outcome='safe', result='CONTACT'),
+      dict(row(501, 'g5', 0.1, 0.1, my=(2, 2)), sug_box='左上', outcome='strikeout'),
+      dict(row(502, 'g5', 0.1, 0.1, my=(0, 0)))]
+check('手機建議框照著放 vs 沒照', G.follow_line(fl) == '手機建議框（你打擊、手機有開）：照著放 1 球（打出去 100%、上壘 100%、三振 0%）、沒照 1 球（打出去 0%、上壘 0%、三振 100%）',
+      G.follow_line(fl))
+
 if fails:
     print(f'失敗 {len(fails)} 項：' + '、'.join(fails))
     sys.exit(1)
