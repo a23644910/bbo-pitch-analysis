@@ -1332,6 +1332,14 @@ def run(args, source, hotkeys=None):
                             print(f"[紀錄] {x}")
                 except Exception as e:
                     print(f"[紀錄] 兩好球蓋兩個角沒算成：{e}")
+                try:   # v2.0.78：這次你打出去的結果（幾壘安打）＋打在框的哪裡 → 安打
+                    import learn
+                    x = learn.hit_game_line([r for _, rs in games for r in rs])
+                    if x:
+                        cover_lines.append(x)
+                        print(f"[紀錄] {x}")
+                except Exception as e:
+                    print(f"[紀錄] 打出去的結果沒算成：{e}")
                 with open(os.path.join(out_dir, "guess.json"), "w", encoding="utf-8") as f:
                     json.dump(gr, f, ensure_ascii=False)
             except Exception as e:

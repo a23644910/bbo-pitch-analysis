@@ -441,9 +441,12 @@ def cover_exam(rows, family=None, only=None):
                     m = mybox(r)
                     if m and m[1] == 'pre':
                         ms = (_f(r.get('mybox_w')) or size[0], _f(r.get('mybox_h')) or size[1])
-                        st.update(my_n=1, my=cover_value(box_dist(p, m[0], ms)),
+                        d_my, d_new = box_dist(p, m[0], ms), box_dist(p, (new['u'], new['v']), ms)
+                        st.update(my_n=1, my=cover_value(d_my),
                                   my_old=cover_value(box_dist(p, (old['u'], old['v']), ms)),
-                                  my_new=cover_value(box_dist(p, (new['u'], new['v']), ms)))
+                                  my_new=cover_value(d_new),
+                                  # v2.0.78（使用者 12/21）：程式的框沒揮過，上壘只能估 → 主要比看得到的「球有沒有到框附近」
+                                  my_near=d_my <= COVER_GOOD, new_near=d_new <= COVER_GOOD)
                     tot.update(st)
                     games[r.get('game') or ''].update(st)
         H.feed(r, sug, None, hab, family)
@@ -452,16 +455,17 @@ def cover_exam(rows, family=None, only=None):
 
 
 def cover_line(st):
-    """cover_exam 的一行（賽後摘要、python engine/guess.py）"""
+    """cover_exam 的一行（賽後摘要、python engine/guess.py）。v2.0.78（使用者 12/21：程式的框沒揮過，怎麼知道會不會上壘）：
+    先寫兩個框都看得到的「球有沒有到框附近」（離框中心 ≤ COVER_GOOD），估計的上壘只當參考"""
     n = st.get('n', 0)
     if not n:
         return ''
-    out = (f"兩好球、好球帶內 {n} 球（估計揮了上壘）：猜一格 {st['old'] * 100 / n:.0f}% → 照框大小挑 {st['new'] * 100 / n:.0f}%"
-           f"（蓋兩個角 {st.get('edge', 0)} 次）")
     if st.get('my_n'):
         m = st['my_n']
-        out += f"；你出手前看得到框的 {m} 球：你放的 {st['my'] * 100 / m:.0f}%、建議框 {st['my_new'] * 100 / m:.0f}%"
-    return out
+        return (f"兩好球、好球帶內、你出手前看得到框的 {m} 球：球到框附近 你 {st.get('my_near', 0)} 球、建議框 {st.get('new_near', 0)} 球"
+                f"（估計揮了上壘 你放的 {st['my'] * 100 / m:.0f}%、建議框 {st['my_new'] * 100 / m:.0f}%，程式的框沒揮過、只當參考）")
+    return (f"兩好球、好球帶內 {n} 球（估計揮了上壘，只當參考）：猜一格 {st['old'] * 100 / n:.0f}% → 照框大小挑 {st['new'] * 100 / n:.0f}%"
+            f"（蓋兩個角 {st.get('edge', 0)} 次）")
 
 
 def follow_line(rows):
@@ -530,12 +534,12 @@ def summary(st):
 
     def pct(k, d):
         return f"{st.get(k, 0) * 100 / st[d]:.0f}%" if st.get(d) else '-'
-    out = f"猜位置（你打擊 {n} 球，球來的那一格＝框放的那一格）：你 {pct('you_hit', 'n')}、程式 {pct('prog_hit', 'n')}"
+    # v2.0.78（使用者 12/21）：兩好球前你放四個角、兩好球放邊的中間（中上、中下、左中、右中）一次蓋兩個角——
+    # 兩好球不是在猜那一格，比格子、比「只看左右」對你不公平 → 只比兩好球前；兩好球看 cover_line（球有沒有到框附近）
     if st.get('n_early'):
-        out += f"；兩好球前 你 {pct('you_early', 'n_early')}、程式 {pct('prog_early', 'n_early')}"
-    if st.get('n_two'):
-        out += f"；兩好球只看左右（哪一行）你 {pct('you_side', 'n_two')}、程式 {pct('prog_side', 'n_two')}"
-    return out
+        return (f"猜位置（兩好球前，你打擊 {st['n_early']} 球，球來的那一格＝框放的那一格）：你 {pct('you_early', 'n_early')}、"
+                f"程式 {pct('prog_early', 'n_early')}（兩好球你放邊的中間蓋兩個角，不比格子，看下一行）")
+    return f"猜位置：兩好球前還沒有球（你打擊 {n} 球都是兩好球）"
 
 
 def habit_lines(res):

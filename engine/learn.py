@@ -163,6 +163,176 @@ def safe_rates(rows, k=5):
     return {cls: (c[cls][1] + k * base) / (c[cls][0] + k) for cls in ('corner', 'edge', 'center')}, {k2: v[0] for k2, v in c.items()}
 
 
+# ---- v2.0.78：打出去會不會是安打（使用者 12/21：最終要知道這一球打出去是安打還是全壘打、打得好不好） ----
+# 12/21 雲端 all_pitches.csv（比賽當下）你打出去、界內、出手前看得到框、落點可靠的 379 球照時間考：
+# 球離框中心左右／上下（半個框＝1）＋縮框 → AUC 0.68（只用距離 0.66）；按鍵時機、最後轉幾格、打者卡力量／打擊等級加進去沒有更準 → 不放。
+HIT_FEATS = ('|左右|', '|上下|', '框外多遠', '縮框')
+HIT_BANDS = ((0.0, 0.5, '框正中間'), (0.5, 0.8, '框中間'), (0.8, 1.1, '框邊'), (1.1, 9.0, '框外勉強碰到'))
+HIT_CALIB = ((0.0, 0.40), (0.40, 0.55), (0.55, 1.01))
+
+
+def hit_feat(r, box):
+    """打到的那一刻：球（藍圈）離你出手前的框中心 → [左右, 上下（半個框＝1）, 框外多遠, 縮框 0/1]；沒有落點 None"""
+    import guess
+    p = _uv(r)
+    if p is None:
+        return None
+    w, h = _f(r.get('mybox_w')) or guess.BOX_W, _f(r.get('mybox_h')) or guess.BOX_H
+    du, dv = abs(p[0] - box[0]) / (w / 2), abs(p[1] - box[1]) / (h / 2)
+    return [min(du, 3.0), min(dv, 3.0), max(0.0, max(du, dv) - 1.0), 1.0 if r.get('mybox_color') == 'yellow' else 0.0]
+
+
+def hit_rows(rows):
+    """你打出去、界內（outcome out／safe）、出手前看得到框、落點可靠的球 → [(row, 特徵, 安打 0/1)]（照時間排好的 rows）"""
+    import guess
+    out = []
+    for r in rows:
+        if r.get('result') != 'CONTACT' or r.get('outcome') not in ('safe', 'out') or r.get('pitcher_side') not in ('opp', ''):
+            continue
+        m = guess.mybox(r)
+        if not m or m[1] != 'pre':
+            continue
+        f = hit_feat(r, m[0])
+        if f is not None:
+            out.append((r, f, 1 if r['outcome'] == 'safe' else 0))
+    return out
+
+
+def hit_exam(rows, min_train=120, step=50):
+    """照時間：前面的球學、後面的球考 → {'n', 'brier', 'base_brier', 'auc', 'calib': [(lo, hi, 球數, 模型說, 實際)]}"""
+    data = hit_rows(rows)
+    if len(data) < min_train + 30:
+        return {'n': 0, 'have': len(data)}
+    ps, ys = [], []
+    for i in range(min_train, len(data), step):
+        tr, te = data[:i], data[i:i + step]
+        m = ContactModel(l2=2.0).fit([f for _, f, _ in tr], [y for _, _, y in tr])
+        ps += list(m.p([f for _, f, _ in te]))
+        ys += [y for _, _, y in te]
+    ps, ys = np.array(ps), np.array(ys, float)
+    base = np.mean([y for _, _, y in data[:min_train]])
+    pos, neg = ps[ys == 1], ps[ys == 0]
+    auc = float(np.mean([(a > b) + 0.5 * (a == b) for a in pos[:500] for b in neg[:500]])) if len(pos) and len(neg) else float('nan')
+    calib = []
+    for lo, hi in HIT_CALIB:
+        s = (ps >= lo) & (ps < hi)
+        if s.sum():
+            calib.append((lo, hi, int(s.sum()), float(ps[s].mean()), float(ys[s].mean())))
+    return {'n': len(ys), 'brier': float(np.mean((ps - ys) ** 2)), 'base_brier': float(np.mean((base - ys) ** 2)),
+            'auc': auc, 'calib': calib, 'have': len(data)}
+
+
+def _hit_band(d):
+    return next((name for lo, hi, name in HIT_BANDS if lo <= d < hi), HIT_BANDS[-1][2])
+
+
+def _pct(a, n):
+    return f"{100 * a / n:.0f}%" if n else '-'
+
+
+def hit_lines(rows):
+    """每晚報告第 6 段（v2.0.78）：打出去的結果分細、打在框的哪裡／放框縮框／按的時機 → 安打幾 %、模型照時間考準不準、
+    「揮一次會安打」（打到 × 界內 × 安打）照球離框中心多遠；長打、全壘打（壘包讀得到的）"""
+    import outcome
+    data = hit_rows(rows)
+    out = []
+    mine = [r for r in rows if r.get('result') == 'CONTACT' and r.get('pitcher_side') in ('opp', '')
+            and (__import__('guess').mybox(r) or (None, ''))[1] == 'pre']
+    hk = Counter(r.get('hit') for r in mine if r.get('outcome') == 'safe' and r.get('hit'))
+    n_safe = sum(1 for r in mine if r.get('outcome') == 'safe')
+    if not data:
+        return ['你打出去、看得到框的球還沒有']
+    s = sum(y for _, _, y in data)
+    out.append(f"你打出去、界內、出手前看得到框、落點可靠的 {len(data)} 球：安打 {s}（{_pct(s, len(data))}）、出局 {len(data) - s}")
+    if n_safe:
+        out.append(f"安打是幾壘（壘包讀得到的 {sum(hk.values())}/{n_safe} 支；以前的場次補完壘包會更多）：" + outcome.hit_text(hk))
+    bands = defaultdict(lambda: [0, 0, 0])
+    for r, f, y in data:
+        b = bands[_hit_band(max(f[0], f[1]))]
+        b[0] += 1
+        b[1] += y
+        b[2] += r.get('hit') in ('2B', '3B', 'HR')
+    out.append('打在框的哪裡（球離框中心，取左右、上下大的，半個框＝1）→ 安打：'
+               + '、'.join(f"{name}（{lo}～{hi if hi < 9 else ''}）{_pct(bands[name][1], bands[name][0])}（{bands[name][0]} 球）"
+                           for lo, hi, name in HIT_BANDS if bands[name][0]))
+    col = defaultdict(lambda: [0, 0, 0])
+    for r, f, y in data:
+        c = col['縮框' if f[3] else '放框']
+        c[0] += 1
+        c[1] += y
+        c[2] += r.get('hit') in ('2B', '3B', 'HR')
+    out.append('放框 vs 縮框 → 安打：' + '、'.join(f"{k} {_pct(v[1], v[0])}（{v[0]} 球，長打 {v[2]}）" for k, v in col.items()))
+    tm = defaultdict(lambda: [0, 0])
+    for r, f, y in data:
+        dt = _f(r.get('key_dt'))
+        if dt is not None and not math.isnan(dt):
+            t = tm[_timing(dt)]
+            t[0] += 1
+            t[1] += y
+    if sum(v[0] for v in tm.values()) >= 20:
+        out.append('按的時機 → 打到之後安打：' + '、'.join(f"{TIMING_TXT[k]} {_pct(tm[k][1], tm[k][0])}（{tm[k][0]} 球）"
+                                               for k, _, _ in TIMING if tm[k][0] >= MIN_GROUP)
+                   + '（時機主要影響打不打得到；打到之後安打靠的是打在框的哪裡）')
+    ex = hit_exam(rows)
+    if ex.get('n'):
+        out.append(f"模型（球離框中心＋縮框 → 安打）照時間考 {ex['n']} 球：誤差 {ex['brier']:.3f}（只用平均 {ex['base_brier']:.3f}）、"
+                   f"AUC {ex['auc']:.2f}；" + '、'.join(f"模型說 {100 * lo:.0f}～{min(100, 100 * hi):.0f}% 的 {n} 球實際 {100 * act:.0f}%（模型平均 {100 * pm:.0f}%）"
+                                                     for lo, hi, n, pm, act in ex['calib']))
+        cdata = swing_rows(rows)
+        if len(cdata) >= 200:
+            cm = ContactModel().fit([f for _, f, _ in cdata], [y for _, _, y in cdata])
+            hm = ContactModel(l2=2.0).fit([f for _, f, _ in data], [y for _, _, y in data])
+            fouls = sum(1 for r in mine if r.get('outcome') == 'foul')
+            fair_share = 1 - fouls / max(1, fouls + len(data))
+            dists = (0.3, 0.6, 0.9, 1.2)
+            parts = []
+            for mg in (0.5, 2.0):
+                v = [float(cm.p([[d, 0.0, max(0.0, d - 1.0), mg, 0.0]])[0]) * fair_share
+                     * float(hm.p([[d, 0.0, max(0.0, d - 1.0), 0.0]])[0]) for d in dists]
+                parts.append(f"最後轉 {mg} 格 " + '／'.join(f'{100 * x:.0f}%' for x in v))
+            out.append('揮一次會安打（打到 × 界內 × 安打，放框；球離框中心 ' + '／'.join(str(d) for d in dists) + '）：' + '｜'.join(parts))
+    else:
+        out.append(f"模型：資料還不夠（{ex.get('have', 0)} 球，要 150 球以上）")
+    try:
+        import movement
+        if not any(r.get('pitch_guess') for r in rows):
+            movement.guess_types(rows)
+    except Exception:
+        pass
+    pt = defaultdict(lambda: [0, 0])
+    for r, f, y in data:
+        p = r.get('pitch') or r.get('pitch_guess') or ''
+        if p:
+            pt[p][0] += 1
+            pt[p][1] += y
+    top = sorted(((p, v) for p, v in pt.items() if v[0] >= 8), key=lambda x: -x[1][0])[:8]
+    if top:
+        out.append('打出去的球種（照路線猜的）→ 安打：' + '、'.join(f"{p} {_pct(v[1], v[0])}（{v[0]} 球）" for p, v in top))
+    return out
+
+
+def hit_game_line(rows):
+    """賽後摘要一行（v2.0.78）：這次你打出去的結果（幾壘安打、出局、界外）＋打在框的哪裡 → 安打"""
+    import guess
+    import outcome
+    mine = [r for r in rows if r.get('result') == 'CONTACT' and r.get('pitcher_side') in ('opp', '')
+            and (guess.mybox(r) or (None, ''))[1] == 'pre']
+    if not mine:
+        return ''
+    c = Counter(r.get('outcome') for r in mine)
+    hk = Counter(r.get('hit') for r in mine if r.get('outcome') == 'safe' and r.get('hit'))
+    unk = c['safe'] - sum(hk.values())
+    out = f"你打出去 {len(mine)} 球：出局 {c['out']}、界外 {c['foul']}、安打 {c['safe']}（{outcome.hit_text(hk, unk)}）"
+    bands = defaultdict(lambda: [0, 0])
+    for r, f, y in hit_rows(mine):
+        b = bands[_hit_band(max(f[0], f[1]))]
+        b[0] += 1
+        b[1] += y
+    if bands:
+        out += '｜打在框的哪裡 → 安打：' + '、'.join(f"{name} {bands[name][1]}/{bands[name][0]}" for _, _, name in HIT_BANDS if bands[name][0])
+    return out
+
+
 def simulate_box(rows, family=None, min_hist=8):
     """模擬器：照時間一球一球，用之前的資料學打到的機率、用這張卡（＋同選手的卡）在這個球數群以前的好球帶內的球，
     算九格各能打到多少 → 最好的一格；跟現在的建議框、你實際放的格子比（都用模型估：這一球如果框在那、揮了，打到的機率）。
@@ -842,6 +1012,12 @@ def report(rows, family=None, model_line=''):
             lines += ['  - ' + x for x in pl]
     except Exception as e:
         lines.append(f'- 出手判斷沒算成：{e}')
+    lines.append('')
+    lines.append('## 6. 打出去會不會是安打（v2.0.78）')
+    try:
+        lines += ['- ' + x for x in hit_lines(rows)]
+    except Exception as e:
+        lines.append(f'- 沒算成：{e}')
     return lines
 
 

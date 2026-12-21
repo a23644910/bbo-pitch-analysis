@@ -9,12 +9,16 @@
 - 好球（STRIKE）兩好球後、下一球是新的打席 → strikeout；壞球（BALL）三壞球後 → walk
 - 比分變了 → runs（這一球之後得了幾分）
 下一球讀不到、換場、資料接不起來就留空（不亂猜）。
+- v2.0.78（使用者 12/21：最終要知道打出去是安打還是全壘打）：上壘（safe）的球再分一壘／二壘／三壘安打、全壘打（hit：
+  1B／2B／3B／HR），看這一球和下一球的壘包（bases，2.0.77 起每一球都記）＋得分；壘包讀不到、人數對不上就留空。
 
-    outcome.label(rows)    # rows 照場次、idx 排好；每一球寫 outcome、runs（回傳寫了幾球）
+    outcome.label(rows)    # rows 照場次、idx 排好；每一球寫 outcome、runs、hit（回傳寫了幾球）
 """
 from collections import Counter
 
-FIELDS = ('outcome', 'runs')
+FIELDS = ('outcome', 'runs', 'hit')
+HIT_KINDS = ('1B', '2B', '3B', 'HR')
+HIT_NAME = {'1B': '一壘安打', '2B': '二壘安打', '3B': '三壘安打', 'HR': '全壘打'}
 
 
 def _i(v):
@@ -72,8 +76,32 @@ def one(r, n):
     return '', runs
 
 
+def _bases(v):
+    """bases 欄（'0'＝沒人、'1'／'13'／'123'…）→ 有人的壘的集合；讀不到 None"""
+    s = str(v if v is not None else '').strip()
+    if s == '0':
+        return set()
+    if s and all(ch in '123' for ch in s):
+        return {int(ch) for ch in s}
+    return None
+
+
+def hit_kind(r, n, runs):
+    """v2.0.78：上壘的那一球是一壘／二壘／三壘安打還是全壘打（'1B'／'2B'／'3B'／'HR'；分不出 ''）。
+    安打時壘上的人至少跟打者推進一樣多 → 打者到的壘＝下一球壘上號碼最小的那個；壘上清空、得分＝原本的人＋打者＝全壘打。
+    人數要對得上（原本壘上的人＋打者－得分＝下一球壘上的人），對不上（盜壘、跑壘出局、讀錯）就不寫。失誤分不出來，算在安打裡"""
+    if r.get('result') != 'CONTACT' or n is None or runs is None:
+        return ''
+    b0, b1 = _bases(r.get('bases')), _bases(n.get('bases'))
+    if b0 is None or b1 is None or len(b0) + 1 - runs != len(b1):
+        return ''
+    if not b1:
+        return 'HR'
+    return {1: '1B', 2: '2B', 3: '3B'}[min(b1)]
+
+
 def label(rows):
-    """rows 照場次、idx 排好（同一場連在一起）→ 每一球寫 outcome、runs。回傳寫了幾球"""
+    """rows 照場次、idx 排好（同一場連在一起）→ 每一球寫 outcome、runs、hit（上壘的球是幾壘安打）。回傳寫了幾球"""
     n = 0
     for i, r in enumerate(rows):
         nx = rows[i + 1] if i + 1 < len(rows) else None
@@ -86,19 +114,31 @@ def label(rows):
         o, runs = one(r, nx)
         r['outcome'] = o
         r['runs'] = '' if runs is None else runs
+        r['hit'] = hit_kind(r, nx, runs) if o == 'safe' else ''
         n += bool(o)
     return n
 
 
+def hit_text(c, unknown=0):
+    """Counter(1B/2B/3B/HR) → 「一壘 3、二壘 1、三壘 0、全壘打 1」（v2.0.78）"""
+    out = '、'.join(f"{HIT_NAME[k].replace('安打', '')} {c.get(k, 0)}" for k in HIT_KINDS)
+    return out + (f"、分不出 {unknown}" if unknown else '')
+
+
 def summary(rows, mine=None):
-    """打出去的球：界外／出局／上壘各幾球（mine：只算哪些球，例如你自己打擊的）"""
-    c = Counter(r.get('outcome') for r in rows if r.get('result') == 'CONTACT' and (mine is None or mine(r)))
+    """打出去的球：界外／出局／上壘各幾球（mine：只算哪些球，例如你自己打擊的）；v2.0.78 起上壘再分幾壘安打（壘包讀得到的）"""
+    sel = [r for r in rows if r.get('result') == 'CONTACT' and (mine is None or mine(r))]
+    c = Counter(r.get('outcome') for r in sel)
     tot = sum(v for k, v in c.items() if k)
     if not tot:
         return ''
     fair = c['out'] + c['safe']
-    return (f"打出去 {tot} 球：界外 {c['foul']}、出局 {c['out']}、上壘 {c['safe']}"
-            + (f"（界內上壘率 {100 * c['safe'] / fair:.0f}%）" if fair else ''))
+    out = (f"打出去 {tot} 球：界外 {c['foul']}、出局 {c['out']}、上壘 {c['safe']}"
+           + (f"（界內上壘率 {100 * c['safe'] / fair:.0f}%）" if fair else ''))
+    hk = Counter(r.get('hit') for r in sel if r.get('outcome') == 'safe' and r.get('hit'))
+    if hk:
+        out += f"；上壘裡分得出的 {sum(hk.values())} 球：" + hit_text(hk)
+    return out
 
 
 def fill_1v1(rows):

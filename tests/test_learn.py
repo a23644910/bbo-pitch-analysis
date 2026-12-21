@@ -48,6 +48,25 @@ outcome.label(gap)
 check('中間少了球不亂推', gap[0]['outcome'] == '', str(gap))
 check('摘要', outcome.summary(rows).startswith('打出去 4 球：界外 1、出局 2、上壘 1'), outcome.summary(rows))
 
+# v2.0.78：上壘的球是幾壘安打（看這一球和下一球的壘包＋得分）
+HK = outcome.hit_kind
+C = {'result': 'CONTACT'}
+check('幾壘安打：壘上沒人 → 一壘／二壘／三壘／全壘打',
+      [HK(dict(C, bases='0'), {'bases': b}, rn) for b, rn in (('1', 0), ('2', 0), ('3', 0), ('0', 1))] == ['1B', '2B', '3B', 'HR'])
+check('幾壘安打：壘上有人（跑者跟著推進、得分）',
+      [HK(dict(C, bases=b0), {'bases': b1}, rn) for b0, b1, rn in
+       (('1', '12', 0), ('1', '23', 0), ('1', '2', 1), ('2', '13', 0), ('3', '1', 1), ('123', '0', 4))] == ['1B', '2B', '2B', '1B', '1B', 'HR'])
+check('幾壘安打：人數對不上、壘包讀不到、不是打出去 → 不寫',
+      [HK(dict(C, bases='1'), {'bases': '1'}, 0), HK(dict(C, bases=''), {'bases': '1'}, 0), HK(dict(C, bases='0'), None, 0),
+       HK({'result': 'STRIKE', 'bases': '0'}, {'bases': '1'}, 0), HK(dict(C, bases='0'), {'bases': '1'}, None)] == [''] * 5)
+hr = [dict(P(1, 'CONTACT', 0, 1, 0), bases='0'), dict(P(2, 'BALL', 0, 0, 0, bat='U2'), bases='2'),
+      dict(P(3, 'CONTACT', 1, 1, 0, bat='U2'), bases='2'), dict(P(4, 'STRIKE', 0, 0, 0, bat='U3', sa=2), bases='0'),
+      dict(P(5, 'CONTACT', 0, 0, 0, bat='U3', sa=2), bases='0'), dict(P(6, 'BALL', 0, 0, 1, bat='U4', sa=2), bases='0')]
+outcome.label(hr)
+check('label 寫 hit：二壘安打、兩分全壘打；出局不寫', [r['hit'] for r in hr] == ['2B', '', 'HR', '', '', ''], str([(r['outcome'], r['hit']) for r in hr]))
+check('摘要多寫幾壘安打', '上壘裡分得出的 2 球：一壘 0、二壘 1、三壘 0、全壘打 1' in outcome.summary(hr), outcome.summary(hr))
+check('hit 欄會存進 pitches.csv', 'hit' in outcome.FIELDS)
+
 # ---- 2. 你按的鍵 → 這一球哪一種揮、早晚（收集器 PitchTracker）
 import numpy as np  # noqa: E402
 import bbo_collector as bcol  # noqa: E402
@@ -243,6 +262,36 @@ m = learn.ContactModel().fit([f for _, f, _ in learn.swing_rows(data)], [y for _
 d, tab = learn.curve(m)
 check('學到的：離框越遠、轉越多越打不到', tab[0.5][0] > tab[0.5][-1] and tab[0.5][0] > tab[3.5][0], str(tab))
 check('框放哪一種格子：四個角／邊／正中', learn.cell_class(0, 0) == 'corner' and learn.cell_class(1, 0) == 'edge' and learn.cell_class(1, 1) == 'center')
+
+
+# v2.0.78：打出去會不會是安打——打在框的中間比較常安打、縮框比較少
+def contact(i, d, yellow=False, game='gh'):
+    u = 0.25 + d * 0.46 * rng.choice((-1, 1))
+    safe = rng.random() < max(0.05, 0.75 - 0.4 * d - (0.15 if yellow else 0))
+    return {'game': game, 'idx': i, 'pitcher_side': 'opp', 'mybox_col': 0, 'mybox_row': 0, 'zone_hand': 'R',
+            'mybox_color': 'yellow' if yellow else 'white',
+            'loc_x': str(867 + u * 166.7), 'loc_y': str(749 + 0.25 * 160), 'loc_source': 'ring', 'ring_ok': '1',
+            'zone_u': '0.5', 'zone_v': '0.5', 'result': 'CONTACT', 'outcome': 'safe' if safe else 'out',
+            'hit': ('1B' if rng.random() < 0.7 else 'HR') if safe else '', 'key_dt': str(rng.uniform(-0.3, -0.05)),
+            'balls': 0, 'strikes': 0}
+
+
+hits = [contact(i, rng.uniform(0, 1.6), yellow=rng.random() < 0.2) for i in range(500)]
+hx = learn.hit_exam(hits)
+check('打出去會不會安打：照時間考比只用平均準', hx['n'] > 300 and hx['brier'] < hx['base_brier'] and hx['auc'] > 0.6, str(hx))
+check('模型說高的實際也高（分段對得上）', hx['calib'] and hx['calib'][-1][4] > hx['calib'][0][4], str(hx.get('calib')))
+hl = learn.hit_lines(hits + data)
+txt = '\n'.join(hl)
+check('報告：安打是幾壘、打在框的哪裡、放框縮框、模型、揮一次會安打',
+      '一壘' in txt and '全壘打' in txt and '框正中間' in txt and '縮框' in txt and '照時間考' in txt and '揮一次會安打' in txt, txt)
+bands = [x for x in hl if x.startswith('打在框的哪裡')][0]
+import re  # noqa: E402
+pc = [int(v) for v in re.findall(r'）(\d+)%（', bands)]
+check('框正中間的安打比框外高', len(pc) >= 3 and pc[0] > pc[-1], bands)
+gl = learn.hit_game_line(hits[:20] + [dict(hits[0], idx=999, outcome='foul', hit='')])
+check('賽後摘要一行：幾壘安打＋打在框的哪裡', gl.startswith('你打出去 21 球：') and '界外 1' in gl and '打在框的哪裡 → 安打' in gl, gl)
+check('沒有你打出去的球不寫', learn.hit_game_line([dict(hits[0], pitcher_side='me')]) == '')
+check('每晚報告有第 6 段', any(x.startswith('## 6. 打出去會不會是安打') for x in learn.report(hits + data)))
 kr = [dict(data[0], key_swing='A', key_dt='-0.05', key_n=1), dict(data[1], key_swing='S', key_dt='0.02', key_n=1)]
 kl = learn.key_lines(kr + [dict(data[2], key_n=0, result='STRIKE', swing='0')])
 check('按鍵報告：揮哪一種、早晚', any('揮哪一種：A 1 次、S 1 次' == x for x in kl), str(kl))
@@ -283,7 +332,7 @@ check('揮不揮：兩好球好球帶內不揮就三振、好球帶外別追', l
       and '好球帶內揮了 6 次打到 67%' in dl[1] and '沒揮的 5 次三振 5' in dl[1], str(dl))
 check('沒有按鍵紀錄 → 不寫', learn.swing_timing_lines(nokey) == [] and learn.swing_decision_lines(nokey) == [])
 rep = learn.report(data)
-check('學習報告有五段', sum(1 for x in rep if x.startswith('## ')) == 5, str([x for x in rep if x.startswith('## ')]))
+check('學習報告有六段（v2.0.78 多「打出去會不會是安打」）', sum(1 for x in rep if x.startswith('## ')) == 6, str([x for x in rep if x.startswith('## ')]))
 
 # ---- 4. 每晚重學：新的場次當考題，比較準才換上；沒有新的場次不重學
 import nightly  # noqa: E402

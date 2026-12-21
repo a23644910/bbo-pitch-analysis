@@ -79,9 +79,11 @@ check('框的大小每球都記（量不到的高留空）', [(x['w'], x['h'], x
 sl = G.size_lines(res)
 check('框的大小照放框／縮框、天氣分開列', any(x.startswith('放框・晴 2 球：寬 0.95') for x in sl) and any('放框・雨 1 球' in x for x in sl), str(sl))
 line = G.summary(st)
-check('摘要一句話', line.startswith('猜位置（你打擊 7 球') and '你 71%、程式 86%' in line and '兩好球前 你 83%、程式 100%' in line
-      and '兩好球只看左右（哪一行）你 100%、程式 0%' in line and '內' not in line, line)
+check('摘要一句話：只比兩好球前（v2.0.78：兩好球你放邊的中間，不比格子）',
+      line.startswith('猜位置（兩好球前，你打擊 6 球') and '你 83%、程式 100%' in line and '只看左右' not in line
+      and '內' not in line, line)
 check('沒有你的球', G.summary({}) == '沒有你打擊、看得到框的球')
+check('只有兩好球的球', G.summary({'n': 2, 'n_two': 2}).startswith('猜位置：兩好球前還沒有球'), G.summary({'n': 2, 'n_two': 2}))
 check('每一場分開算', set(res['games']) == {'g1'})
 # 我們守備時（我投、隊友投）就算有 mybox 也不算
 r = row(200, 'g1', 0.1, 0.1, my=(0, 0), side='me')
@@ -194,6 +196,11 @@ for i in range(80):     # 照時間考：兩好球的球隨機在左上、右上
 ce = G.cover_exam(ex)['all']
 check('照時間考：兩好球蓋兩個角比猜一格好（估計揮了上壘）', ce['n'] > 60 and ce['new'] > ce['old'] + 0.1 * ce['n'], str(ce))
 check('考試那一行', G.cover_line(ce).startswith('兩好球、好球帶內'), G.cover_line(ce))
+# v2.0.78：你的框放左上（u 0.06 那半的球都在框裡），建議框蓋兩個角 → 球到框附近兩邊都算得出來、先寫這個、上壘只當參考
+check('兩好球：球到框附近（看得到的）', ce.get('my_n', 0) > 60 and 0 < ce.get('my_near', 0) < ce['my_n']
+      and ce.get('new_near', 0) > ce.get('my_near', 0), str(ce))
+cl = G.cover_line(ce)
+check('兩好球那一行先寫球到框附近、上壘只當參考', '球到框附近 你' in cl and '只當參考' in cl, cl)
 fl = [dict(row(500, 'g5', 0.1, 0.1, my=(0, 0)), sug_box='左上', outcome='safe', result='CONTACT'),
       dict(row(501, 'g5', 0.1, 0.1, my=(2, 2)), sug_box='左上', outcome='strikeout'),
       dict(row(502, 'g5', 0.1, 0.1, my=(0, 0)))]
