@@ -70,7 +70,7 @@ def samples(rows, tracks, rng):
 
 def load_game(g):
     with open(os.path.join(g, 'pitches.csv'), encoding='utf-8-sig') as f:
-        rows = list(csv.DictReader(f))
+        rows = [r for r in csv.DictReader(f) if r.get('pitcher_side') != 'watch']      # 觀戰的球先不拿來學（v2.0.81）
     return rows, movement.load_full(g)
 
 

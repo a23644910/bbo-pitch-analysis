@@ -54,6 +54,7 @@ import outcome
 import charge
 import tabcards
 import bases
+import watch
 from dbreport import make_db_report
 
 # 好球帶（基準 1920x1080）。2026-12-03 用 146 顆好壞球的標記位置重新擬合：
@@ -69,6 +70,7 @@ DUP_SEC = 4.0           # 同一張字卡（結果＋球種＋球速一樣）這
 NEW_PITCH_GAP = 1.5     # 兩球的 ◎ 至少隔幾秒
 # 壞球的 ⊗ 補記（v2.0.64，P1-6 漏球基準）：壞球只有球在飛的時候有藍圈（落地變紅色 ⊗），桌機放大畫面每秒 5 張常常剛好沒看到 →
 # 12/5～12/10 九場比賽當下漏了 24 球（直播有、前後球數證明真的漏了），23 球是壞球。⊗ 出現、這段時間沒有開過一球 → 補開一球。
+STALE_SB = 30.0         # 記分板這麼久沒看到、也沒有 TAB 開著：沒讀到字卡的不算一球（v2.0.81：比賽結束後的畫面記成「被打出去」的假球）
 X_LATE_GAP = 4.0        # 上一球開始後這麼久才算（⊗ 約在藍圈後 0.8 秒出現、停 2～4 秒；兩球最近隔 6 秒）
 X_BACK = 0.8            # 補開的一球時間往前推（⊗ 比藍圈晚出現）
 # v2.0.66：12/10 直播用每秒 5 張重跑（桌機比賽當下那種速度）：⊗ 補開 12 次只有 1 次是真的壞球，11 次是打者腳邊的火焰特效
@@ -272,6 +274,11 @@ class GameSplitter:
             self.max_inn = max(self.max_inn, inn)
         return False
 
+    def force(self):
+        """進觀戰／離開觀戰（v2.0.81）：一定是另一場"""
+        self.no += 1
+        self.cand = self.max_total = self.max_inn = 0
+
 
 def _card_rank(c):
     """影片：同一球讀到好幾格字卡時挑哪格（讀到的欄位多 → 球種分數高 → 標題對得清楚）"""
@@ -330,6 +337,8 @@ class PitchTracker:
         self.save_scale = 1.0   # 存圖前縮放（Windows 放大過的畫面存回原本大小）
         self.heavy = False      # 截圖很吃效能（Windows 放大過的大畫面）：少存研究用的軌跡圖、少看幾次左右打
         self.lossy = False      # 影片（壓縮過）：字卡每格都讀、留最清楚的
+        self.watching = False   # 現在在觀戰（watch.State，v2.0.81）：球照記，pitcher_side 寫 watch
+        self.stale_dropped = 0  # 記分板很久沒看到、沒讀到字卡 → 不記（比賽結束後的假球，v2.0.81）
 
     def start(self, now, sb_state, sb_time, tab, pid=None, team=None, names=None, pre=None, early=None, charge_seen=None):
         if self.active is not None:
@@ -472,6 +481,9 @@ class PitchTracker:
         if a.get('trigger') == 'x' and c is None:
             self.x_dropped += 1      # ⊗ 補開的：沒讀到字卡＝不是漏掉的球（火焰特效、球場上紅色的東西…），不記（v2.0.66）
             return
+        if c is None and stale_start(a.get('sb_age'), a.get('tab')):
+            self.stale_dropped += 1  # 比賽結束後的畫面（12/3～12/21 有 26 顆，全是比賽結束後、沒有一顆是真的；v2.0.81）
+            return
         if c is not None:
             key = (c['result'], c['pitch'], c['speed'])
             if self.prev_card and a['t0'] - self.prev_card[0] < DUP_SEC and self.prev_card[1:] == key:
@@ -547,6 +559,8 @@ class PitchTracker:
             bat = sb['batting']
             row['pitcher_player'] = names.get('home' if bat == 'away' else 'away') or ''
             row['batter_player'] = names.get(bat) or ''
+        if self.watching:      # 觀戰（v2.0.81）：兩隊都不是你們 → 下面的「你的框、按鍵、集氣」都不做
+            row['pitcher_side'], row['me_row'] = watch.SIDE, ''
         # 打者左右打（◎ 前後幾張畫面投票）
         if a['hands']:
             r_n = a['hands'].count('R')
@@ -558,7 +572,7 @@ class PitchTracker:
             row['batter_hand'] = a['zone_hand']      # 白框位置比頭盔準（兩部直播 46 球：一樣 45 球，不一樣那球看畫面是白框對）
         # 你自己的框放哪一格（只有你自己打擊時看得到；隊友、對手打擊時找不到）＝你猜這球會來哪（guess.py 跟程式比）
         mc = a.get('my_crop')
-        if mc is not None and row.get('pitcher_side') not in ('me', 'mate'):
+        if mc is not None and row.get('pitcher_side') not in ('me', 'mate', watch.SIDE):
             try:
                 mb = batbox.find_mybox(mc[0], a.get('zone_hand') or row.get('batter_hand') or 'R', mc[1], mc[2])
             except Exception:
@@ -813,6 +827,7 @@ def run(args, source, hotkeys=None):
 
     pre_buf = collections.deque(maxlen=PRE_FRAMES)   # ◎ 出現前的幾張畫面
     splitter = GameSplitter()
+    watching, watch_t = watch.State(), 0.0
     hand_votes = collections.deque(maxlen=5)          # 現在打者左右打（給手機用）
     last_hand = 0.0
     try:
@@ -999,6 +1014,17 @@ def run(args, source, hotkeys=None):
 
             perf.lap('scoreboard')
             in_match = now - in_game_t <= IN_MATCH
+            if in_match and not tracker.busy() and now - watch_t >= watch.EVERY:
+                watch_t = now           # 觀戰（v2.0.81）：左下角有沒有「View」按鈕，約 0.05 ms
+                if watching.update(watch.seen(frame, ui_scale)):
+                    splitter.force()    # 自己的比賽和觀戰一定是不同場；位置上的人也換了
+                    tracker.game_no = splitter.no
+                    tracker.watching = watching.on
+                    team_tracker.reset()
+                    if hud is not None:
+                        hud.game_no, hud.watching = splitter.no, watching.on
+                    log("watch", int(watching.on), now)
+                    print("[觀戰] 看到「View」按鈕：這場是觀戰，另外記，不算進你的打擊、按鍵、建議框" if watching.on else "[觀戰] 離開觀戰")
             # ---- ◎ → 一球
             mr = crop(frame, regions["marker"])
             rings = find_rings(mr, ring_scale)
@@ -1022,7 +1048,7 @@ def run(args, source, hotkeys=None):
                 trk_on_since = None
             perf.lap('track')
             st0 = sb_state or {}
-            if in_match and not tracker.busy() and not (st0.get('batting') and st0.get('me_row') and st0['batting'] == st0['me_row']):
+            if in_match and not tracker.busy() and not watching.on and not (st0.get('batting') and st0.get('me_row') and st0['batting'] == st0['me_row']):
                 try:      # 我們這隊在守備（或還不知道）：看投手頭上的集氣條（約 1 ms）
                     cv_ = charge.read(frame, ui_scale, trk_stride)
                     if cv_ is not None and cv_ >= CHARGE_MIN:
@@ -1193,6 +1219,8 @@ def run(args, source, hotkeys=None):
             "cpu_pct": _cpu_pct(cpu0, wall0),   # 收集器整場用了一個核心的幾 %（含背景存圖）
             "minutes": round(elapsed / 60, 2), "pitches": tracker.idx, "by_result": tracker.count_by_kind, "duplicates_skipped": tracker.duplicates,
             "x_dropped": tracker.x_dropped,      # v2.0.66：⊗ 補開但沒讀到字卡、不記的次數
+            "stale_dropped": tracker.stale_dropped,    # v2.0.81：記分板很久沒看到、沒讀到字卡、不記的次數
+            "watch_pitches": sum(1 for r in tracker.rows if r.get('pitcher_side') == watch.SIDE),    # v2.0.81：觀戰的球
             "same_pitch_dropped": len(same_dups),  # v2.0.72：同一球記了兩筆、拿掉的
             "count_events": c_idx, "tab": tab_idx, "manual": man_idx,
             "files": writer.files, "mb": round(writer.bytes / 1048576, 1), "dropped": writer.dropped,
@@ -1269,6 +1297,18 @@ def run(args, source, hotkeys=None):
         except Exception as e:
             print(f"[紀錄] 每晚重學用的資料沒放成：{e}")
         added = 0
+        all_games = games
+        watched = [(gid, rs) for gid, rs in games if watch.is_watch(rs)]
+        games = [(gid, rs) for gid, rs in games if not watch.is_watch(rs)]      # 下面的考試、你猜 vs 程式猜只看自己的比賽
+        for gid, rs in watched:         # 觀戰（v2.0.81）：放 SQLite，不進 all_pitches.csv、不算進卡的場次；讀影片的由 video_run 放
+            try:                        # 自己一個 try：觀戰的沒存成，不能害自己的比賽也沒存
+                if not video:
+                    import store
+                    store.import_watch(gid, rs, db.folder, out_dir, meta)
+                    db.save()           # 觀戰時第一次看到的投手卡
+                print(f"[紀錄] {gid}：觀戰 {len(rs)} 球，只放進對手檔案")
+            except Exception as e:
+                print(f"[紀錄] {gid}：觀戰的球沒存成：{e}")
         try:
             cpus = cpu_players(db.folder)
             for gid, rs in games:
@@ -1312,7 +1352,7 @@ def run(args, source, hotkeys=None):
         chase_line = ''
         cover_lines = []
         move_line = rel_line = ''
-        if not video:
+        if not video and (games or not watched):        # 整次都在觀戰：沒有你的球，不用算
             try:   # 你猜 vs 程式猜（v2.0.34）：你打擊時框放哪＝你猜的位置，跟程式建議的框比誰離落點近
                 import opponents
                 import predict
@@ -1403,20 +1443,20 @@ def run(args, source, hotkeys=None):
         try:
             title = f"BBO 賽後摘要 {datetime.datetime.fromtimestamp(start):%m/%d %H:%M}"
             rp = make_report(os.path.join(out_dir, "pitches.csv"), db_folder=db.folder, title=title)
-            if len(games) > 1:
+            if len(all_games) > 1:
                 # 好幾場：每場一份，總表最上面放連結
                 links = []
-                for k, (gid, rs) in enumerate(games, 1):
+                for k, (gid, rs) in enumerate(all_games, 1):
                     cp = os.path.join(out_dir, f"pitches_{k}.csv")
                     with open(cp, "w", newline="", encoding="utf-8-sig") as f:
                         w = csv.DictWriter(f, fieldnames=PitchTracker.FIELDS, extrasaction="ignore")
                         w.writeheader()
                         w.writerows(rs)
                     make_report(cp, os.path.join(out_dir, f"report_{k}.html"), title=f"{title} 第 {k} 場", db_folder=db.folder)
-                    links.append(f'<a href="report_{k}.html">第 {k} 場（{len(rs)} 球）</a>')
+                    links.append(f'<a href="report_{k}.html">第 {k} 場（{'觀戰 ' if watch.is_watch(rs) else ''}{len(rs)} 球）</a>')
                 with open(rp, encoding="utf-8") as f:
                     html_txt = f.read()
-                html_txt = html_txt.replace("</h1>", "</h1><p>這次開著打了 %d 場（下面是全部合在一起）：%s</p>" % (len(games), "　".join(links)), 1)
+                html_txt = html_txt.replace("</h1>", "</h1><p>這次開著打了 %d 場（下面是全部合在一起）：%s</p>" % (len(all_games), "　".join(links)), 1)
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(html_txt)
             perf_lines = ['電腦、網路｜' + x for x in (perf_fin or {}).get('lines', ())]
@@ -1479,6 +1519,11 @@ def run(args, source, hotkeys=None):
 def ring_start_ok(tracker, now):
     """◎ 出現 → 開新的一球：上一球開始超過 NEW_PITCH_GAP 秒；正在記的是 ⊗ 補開的那一球也開（球已經落地，◎ 一定是下一球；v2.0.66）"""
     return now - tracker.last_start >= NEW_PITCH_GAP or tracker.x_open()
+
+
+def stale_start(sb_age, tab):
+    """開這一球的時候，記分板已經 STALE_SB 秒沒看到、TAB 也沒開（大廳、比賽結束後的畫面；v2.0.81）"""
+    return sb_age is not None and sb_age > STALE_SB and not tab
 
 
 def since(buf, t):

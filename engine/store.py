@@ -6,7 +6,7 @@
     同一場在不同電腦都有的話用最後匯入的那份。
   - 同一台電腦兩個程式同時寫（例如邊打球邊讀影片），SQLite 自己會排隊（timeout 30 秒）。
 存什麼：
-  - games：每一場（來源 source：live／video_own／video_other；space＝這場的投手卡、玩家編號是哪個資料庫的）
+  - games：每一場（來源 source：video_own／video_other；v2.0.81 觀戰：watch＝當場記的、video_watch＝從自己的直播讀的；space＝這場的投手卡、玩家編號是哪個資料庫的）
   - pitches：每一球（常用欄位＋整筆 JSON）
   - links：影片資料庫的編號 → 平常比賽資料庫的編號（同一張投手卡、同一個玩家）。影片和比賽當下各自有編號，
     靠這張表把同一個人、同一張卡接起來（對手檔案才能合在一起算）。
@@ -33,8 +33,11 @@ import time
 import uuid
 
 import paths
+import watch
 
 SCHEMA_VERSION = 1
+WATCH = ('watch', 'video_watch')      # 觀戰的來源（v2.0.81）：load() 預設不給，只有對手檔案會要
+STALE_SB = 30.0                      # 記分板這麼多秒沒看到才記的「被打出去」＝比賽結束後的假球（跟 bbo_collector 一樣）
 KEY_COLS = ['unix_time', 'inning', 'half', 'balls', 'strikes', 'outs', 'result', 'pitch', 'speed', 'cell',
             'zone_u', 'zone_v', 'pitcher_id', 'pitcher_player', 'batter_player', 'pitcher_side', 'batter_hand', 'mode']
 SCHEMA = """
@@ -113,6 +116,29 @@ def video_db_folder(game_dir, meta=None):
     return os.path.join(paths.DATA, 'video', f'db_{kind}')
 
 
+def _put(con, gid, source, space, folder, started, rows, version, video=None, video_start=None):
+    con.execute('INSERT OR REPLACE INTO games VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                (gid, source, space, folder, started, len(rows), version, video, video_start, time.time(), computer()))
+    for r in rows:
+        con.execute(f'INSERT OR REPLACE INTO pitches VALUES (?,?,{",".join("?" * len(KEY_COLS))},?)',
+                    [gid, int(r['idx'])] + [r.get(c, '') for c in KEY_COLS] + [json.dumps(r, ensure_ascii=False)])
+
+
+def import_watch(gid, rows, db_folder=None, game_dir='', meta=None):
+    """觀戰當場記的一場（v2.0.81）→ 這台電腦的 SQLite（來源 watch；編號是平常比賽資料庫的）。同一場再放會整場換掉。
+    不進 all_pitches.csv：那裡是「你的比賽」，很多地方直接讀"""
+    rows = [{k: '' if v is None else str(v) for k, v in r.items()} for r in rows]    # 跟從 csv 讀回來的一樣（記分板的數字是 numpy，存不進 JSON）
+    con = connect(db_folder)
+    try:
+        with con:
+            con.execute('DELETE FROM pitches WHERE game_id = ?', (gid,))
+            t0 = min((float(r['unix_time']) for r in rows if r.get('unix_time')), default=None)
+            _put(con, gid, 'watch', 'main', os.path.abspath(game_dir) if game_dir else '', t0, rows,
+                 (meta or _meta(game_dir)).get('version'))
+    finally:
+        con.close()
+
+
 def import_game(game_dir, db_folder=None, con=None):
     """一個場次資料夾（讀影片的）→ 資料庫。同一場再放一次會整個換掉（重新整理過的場次）。回傳放進去的場次編號"""
     from pitcherdb import split_games
@@ -138,13 +164,8 @@ def import_game(game_dir, db_folder=None, con=None):
                 vs = None
                 if t0 is not None and v.get('epoch') is not None:
                     vs = round(t0 - float(v['epoch']), 1)
-                con.execute('INSERT INTO games VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-                            (gid, source, space, os.path.abspath(game_dir), t0, len(rs), meta.get('version'),
-                             v.get('file'), vs, time.time(), computer()))
-                for r in rs:
-                    con.execute(f'INSERT OR REPLACE INTO pitches VALUES (?,?,{",".join("?" * len(KEY_COLS))},?)',
-                                [gid, int(r['idx'])] + [r.get(c, '') for c in KEY_COLS] +
-                                [json.dumps(r, ensure_ascii=False)])
+                src = 'video_watch' if source == 'video_own' and watch.is_watch(rs) else source      # 直播裡觀戰的那幾場（v2.0.81）
+                _put(con, gid, src, space, os.path.abspath(game_dir), t0, rs, meta.get('version'), v.get('file'), vs)
                 ids.append(gid)
     finally:
         if own:
@@ -634,6 +655,35 @@ def link(src_folder, main_folder=None, con=None):
 # ---------------------------------------------------------------
 # 讀：所有電腦的檔＋平常比賽的 all_pitches.csv 合起來，編號換成平常比賽資料庫的
 # ---------------------------------------------------------------
+def player_moves(db_folder=None):
+    """整理玩家（tools/merge_players.py）合併掉的編號 → 現在的編號。all_pitches.csv 合併時就改了，觀戰的球在 SQLite 裡沒改 → 讀的時候換。
+    現在還在用的編號不換（合併可以 --undo）"""
+    out = {}
+    for sub in ('players', 'players1v1'):
+        d = os.path.join(db_folder or paths.DB, sub)
+        try:
+            with open(os.path.join(d, 'pitchers.json'), encoding='utf-8') as f:
+                now = json.load(f)
+        except (OSError, ValueError):
+            continue
+        mp = {}
+        for p in sorted(glob.glob(os.path.join(d, '_merged_*', 'merge_log.json'))):
+            try:
+                with open(p, encoding='utf-8') as f:
+                    mp.update(json.load(f).get('mapping') or {})
+            except (OSError, ValueError):
+                pass
+        for k, v in now.items():
+            mp.update({o: k for o in v.get('merged_from') or ()})
+        for k in mp:
+            v, n = k, 0
+            while v not in now and v in mp and n < 20:
+                v, n = mp[v], n + 1
+            if v != k and v in now:
+                out[k] = v
+    return out
+
+
 def _read_files(db_folder):
     games, pitches, links = {}, {}, {}
     for p in sorted(glob.glob(os.path.join(store_dir(db_folder), 'bbo_*.sqlite'))):
@@ -705,10 +755,11 @@ def is_excluded(game, ex):
     return any(g == k or g.startswith(k + '_') for k in ex)
 
 
-def load(db_folder=None, include_other=False, include_live=True, include_excluded=False, include_casual=False):
+def load(db_folder=None, include_other=False, include_live=True, include_excluded=False, include_casual=False, include_watch=False):
     """所有的球（dict），加上 game、source、space，以及接好的編號：
     card（投手卡）、pitcher_u、batter_u（玩家）——平常比賽的編號；影片裡接不上的寫成「space:編號」，不會跟別的撞。
     include_other：別人的影片（video_other）預設不算。
+    include_watch：觀戰的球（v2.0.81，來源 watch／video_watch、pitcher_side＝watch）預設不給：不是你的比賽。
     include_casual：像「講好隨便打」的段落（outcome.casual_runs：連續 8 球以上被打出去、落點都在同一點）預設不算（v2.0.64）。"""
     db_folder = db_folder or paths.DB
     rows = []
@@ -723,7 +774,7 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
                     r['space'] = 'main'
                     rows.append(r)
     _, vrows, links = _read_files(db_folder)
-    rows += [r for r in vrows if include_other or r['source'] != 'video_other']
+    rows += [r for r in vrows if (include_other or r['source'] != 'video_other') and (include_watch or r['source'] not in WATCH)]
     ex = {} if include_excluded else excluded(db_folder)
     if ex:
         rows = [r for r in rows if not is_excluded(r.get('game'), ex)]
@@ -732,6 +783,11 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
     if junk:      # 2.0.64／2.0.65 看到 ⊗ 補開、沒讀到字卡的球（火焰特效、球場上紅色的東西）：記成被打出去，不算（v2.0.66）
         rows = [r for r in rows if not x_junk(r)]
         LAST_XJUNK.extend(sorted(junk.items()))
+    del LAST_STALE[:]
+    stale = collections.Counter(r.get('game') for r in rows if stale_junk(r))
+    if stale:     # 比賽結束後的畫面記成「被打出去」（v2.0.81；收集器 2.0.81 起不記）
+        rows = [r for r in rows if not stale_junk(r)]
+        LAST_STALE.extend(sorted(stale.items()))
     del LAST_SAMEDUP[:]
     try:      # 同一球記了兩筆（v2.0.72；以前的場次讀的時候拿掉，收集器 2.0.72 起收尾就拿掉）
         import outcome
@@ -774,9 +830,11 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
     except Exception as e:
         print(f'[資料庫] 1v1 補誰投／隨便打的段落失敗：{e}')
 
+    moved = player_moves(db_folder) if any(r['source'] == 'watch' for r in rows) else {}
+
     def canon(kind, space, v):
         if not v or space == 'main':
-            return v or ''
+            return moved.get(v, v) if v and kind == 'U' else v or ''
         k = links.get((kind, space, v))
         return k['dst'] if k else f'{space}:{v}'
 
@@ -809,6 +867,20 @@ def x_junk(r):
     """2.0.64／2.0.65 看到 ⊗ 補開一球、卻沒讀到字卡（火焰特效、球場上紅色的東西…）→ 記成「被打出去」的假球。
     2.0.66 起收集器不記這種球；以前記的讀的時候拿掉（有字卡的好球、壞球是真的，照算）。"""
     return r.get('trigger') == 'x' and r.get('result') not in ('BALL', 'STRIKE')
+
+
+def stale_junk(r):
+    """比賽結束後（大廳、結算畫面）記成「被打出去」的假球：開這一球時記分板已經 30 秒以上沒看到、TAB 也沒開、沒有字卡。
+    12/3～12/21 有 26 顆，全部在那場最後一球之後、沒有一顆有打擊框；2.0.81 起收集器不記，以前的讀的時候拿掉"""
+    if r.get('result') != 'CONTACT' or str(r.get('tab_screen')) == '1':
+        return False
+    try:
+        return float(r.get('count_age')) > STALE_SB
+    except (TypeError, ValueError):
+        return False
+
+
+LAST_STALE = []        # 最近一次 load 拿掉的比賽結束後的假球（v2.0.81）：[(場次, 幾球)]
 LAST_DUPS = []         # 最近一次 load 找到的重複：[(比賽當下的場次, 直播的場次, 時間差, 對上幾球, 拿掉幾球, 補回幾球)]
 
 
@@ -882,14 +954,15 @@ def drop_video_dups(rows):
     by = {}
     for r in rows:
         by.setdefault((r.get('source'), r.get('game')), []).append(r)
-    live = [(g, rs) for (s, g), rs in by.items() if s == 'live']
-    vids = [(g, rs) for (s, g), rs in by.items() if s == 'video_own']
-    if not live or not vids:
+    # 自己的比賽對自己的直播；觀戰當場記的對直播裡觀戰的那幾場（v2.0.81）。兩種不互相對
+    pairs = [([(g, rs) for (s, g), rs in by.items() if s == a], [(g, rs) for (s, g), rs in by.items() if s == b])
+             for a, b in (('live', 'video_own'), WATCH)]
+    if not any(live and vids for live, vids in pairs):
         return rows
     keys = {}
     key = lambda r: keys.setdefault((r.get('result'), str(r.get('balls')), str(r.get('strikes'))), len(keys))
     drop = set()
-    for gv, rv in vids:
+    for live, (gv, rv) in [(live, v) for live, vids in pairs for v in vids]:
         tv = _times(rv)
         order = [i for i in np.argsort(np.where(np.isnan(tv), np.inf, tv)) if not np.isnan(tv[i])]
         rv, tv = [rv[i] for i in order], tv[order]
@@ -952,7 +1025,7 @@ def video_captures():
 
 def stats(db_folder=None, include_other=False):
     db_folder = db_folder or paths.DB
-    rows = load(db_folder, include_other=include_other)
+    rows = load(db_folder, include_other=include_other, include_watch=True)
     by = {}
     for r in rows:
         s = by.setdefault(r['source'], [set(), 0, set(), set()])
@@ -979,6 +1052,8 @@ def stats(db_folder=None, include_other=False):
     if LAST_XJUNK:
         lines.append(f'看到 ⊗ 補開、沒有字卡的假球（2.0.64／2.0.65，火焰特效、球場上紅色的東西）不算：'
                      f'{sum(n for _, n in LAST_XJUNK)} 球（{len(LAST_XJUNK)} 場）')
+    if LAST_STALE:
+        lines.append(f'比賽結束後的畫面記成被打出去的假球不算：{sum(n for _, n in LAST_STALE)} 球（{len(LAST_STALE)} 場）')
     if LAST_SAMEDUP:
         lines.append(f'同一球記了兩筆（同一個球數、隔不到 4 秒、其中一筆是被打出去）只算一筆：拿掉 '
                      f'{sum(n for _, n in LAST_SAMEDUP)} 筆（{len(LAST_SAMEDUP)} 場）')

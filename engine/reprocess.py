@@ -24,6 +24,7 @@ from stance import batter_hand
 from report import make_report, cell_uv
 from dbreport import make_db_report
 import outcome
+import watch
 
 
 def imread(p):
@@ -104,6 +105,7 @@ def reprocess(game_dir, db_folder):
         return hand_cache[i]
 
     ev_t = [e[0] for e in events]
+    watch_idx = {r.get('idx') for r in rows if r.get('pitcher_side') == watch.SIDE}
     out = []
     for r in rows:
         t = float(r['unix_time'])
@@ -225,6 +227,9 @@ def reprocess(game_dir, db_folder):
             r['cell'] = c
         out.append(r)
 
+    for r in out:      # 觀戰的球（v2.0.81）：兩隊都不是你們，重新整理也不能改成對手／你投的
+        if r.get('idx') in watch_idx:
+            r['pitcher_side'], r['me_row'] = watch.SIDE, ''
     fill_multi(out)   # 2v2：沒看到面板的那幾球，用同一張卡、同一隊補上
     outcome.fill_1v1(out)   # 1v1：你是哪一邊讀不到的球（v2.0.64）
     with open(src, 'w', newline='', encoding='utf-8-sig') as f:
@@ -249,6 +254,11 @@ def reprocess(game_dir, db_folder):
     for gid, rs in split_games(out, game_id):
         if is_cpu_game(rs, cpus):
             print(f'{gid}：對手是電腦，不放進資料庫')
+            continue
+        if watch.is_watch(rs):         # 觀戰（v2.0.81）：放 SQLite，不進 all_pitches.csv（讀影片的在最後 import_game 一起放）
+            if not lossy:
+                import store
+                store.import_watch(gid, rs, db_folder, game_dir)
             continue
         allrows += [dict(x, game=gid) for x in rs]
     write_csv_atomic(allp, head, allrows)      # 雲端硬碟上整個檔一次換掉（pitcherdb.append_game 的說明）

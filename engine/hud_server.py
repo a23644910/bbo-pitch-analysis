@@ -20,6 +20,7 @@ import habits
 import opponents
 import paths
 import predict
+import watch
 from report import CHASE_MARGIN, outside, reliable_loc, zone_uv
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -132,6 +133,7 @@ class HudServer:
         self.updating = False
         self._upd = (0.0, None)           # (什麼時候查的, 結果)
         self.perf = None                  # 即時效能監看（perfmon.Link，收集器設；v2.0.70「效能」頁）
+        self.watching = False             # 現在在觀戰（收集器設，v2.0.81）：手機最上面寫
         self.learn = None                 # 打完的背景學習（v2.0.72，aftergame.wait）：state／step／sec／summary
 
     # ---- 一鍵更新（tools\\updater.py，從 GitHub 下載，data\\ 不會動）
@@ -172,7 +174,14 @@ class HudServer:
 
     def _load_history(self):
         t0 = time.time()
-        rows = opponents.load(self.db.folder)
+        allr = opponents.load(self.db.folder, include_watch=True)
+        rows = watch.own(allr)            # 自己的比賽：預測、建議框、習慣都只用這些
+        seen = [r for r in allr if r.get('pitcher_side') == watch.SIDE]
+        for r in seen:                    # 觀戰（v2.0.81）：兩隊的投、打都只進「這個人」的檔案
+            if r.get('pitcher_u'):
+                self.hist_pl.setdefault(r['pitcher_u'], []).append(r)
+            if r.get('batter_u'):
+                self.hist_bat.setdefault(r['batter_u'], []).append(r)
         for r in rows:
             pid = r.get('card')
             if pid:
@@ -185,7 +194,7 @@ class HudServer:
             elif r.get('pitcher_side') in ('me', 'mate') and r.get('batter_u'):
                 self.hist_bat.setdefault(r['batter_u'], []).append(r)
         try:
-            self.matcher = opponents.VideoMatcher(self.db.folder, rows) or None
+            self.matcher = opponents.VideoMatcher(self.db.folder, allr) or None
         except Exception as e:
             print(f'[手機] 直播資料比對沒辦法用：{e}')
         try:   # v2.0.64：同一張卡的不同編號（以前的球已經算到組裡最小的編號）→ 比賽中出現的是別的編號也一起算
@@ -308,7 +317,7 @@ class HudServer:
     # ---- 主迴圈每一圈呼叫（很便宜：只比對幾個值）
     def _box(self, uid, rows):
         """這個對手打擊時被打出去的框（以前＋這次）"""
-        now = [r for r in rows if r.get('batter_player') == uid and r.get('pitcher_side') in ('me', 'mate')]
+        now = [r for r in rows if r.get('batter_player') == uid and r.get('pitcher_side') in ('me', 'mate', watch.SIDE)]
         return opponents.box_profile(self.hist_bat.get(uid, []) + now)
 
     def update(self, sb, pid, team, player=None, hand=None, opps=None, batter=None):
@@ -331,7 +340,7 @@ class HudServer:
                 self.v += 1
         s = sb or {}
         key = (s.get('inning'), s.get('half'), s.get('balls'), s.get('strikes'), s.get('outs'),
-               s.get('batting'), s.get('score_away'), s.get('score_home'), pid, player, side, mode, hand, self.game_no, len(self.rows))
+               s.get('batting'), s.get('score_away'), s.get('score_home'), pid, player, side, mode, hand, self.game_no, len(self.rows), self.watching)
         if key != self.key:
             with self.lock:
                 self.key = key
@@ -367,10 +376,11 @@ class HudServer:
                'sb': {k: sb.get(k) for k in ('inning', 'half', 'balls', 'strikes', 'outs', 'score_away',
                                              'score_home', 'batting', 'weather', 'wind_kind', 'wind_speed')} if sb else None,
                'game_n': len(rows), 'pitcher': None, 'player': None, 'pitches': [], 'recent': [], 'chase': [],
-               'learn': dict(self.learn) if self.learn else None}
+               'learn': dict(self.learn) if self.learn else None, 'watch': bool(self.watching)}
         gno = str(self.game_no)
         mine_rows = [r for r in rows
-                     if (pid and r.get('pitcher_id') == pid) or (player and r.get('pitcher_player') == player)]
+                     if (pid and r.get('pitcher_id') == pid and (self.watching or r.get('pitcher_side') != watch.SIDE))
+                     or (player and r.get('pitcher_player') == player)]
         now_rows = [dict(r, game='now') for r in mine_rows if str(r.get('game_no') or '1') == gno]
         earlier = [dict(r, game=f"s{r.get('game_no')}") for r in mine_rows if str(r.get('game_no') or '1') != gno]
         past, seen = list(earlier), set()
@@ -406,11 +416,13 @@ class HudServer:
         b = self.last_batter
         if b:   # 你們守備時正在打的對手：他的框（P3-4 打者頁）
             self._attach('U', b)
-            mine = self.hist_bat.get(b, []) + [r for r in rows if r.get('batter_player') == b and r.get('pitcher_side') in ('me', 'mate')]
+            mine = self.hist_bat.get(b, []) + [r for r in rows if r.get('batter_player') == b and r.get('pitcher_side') in ('me', 'mate', watch.SIDE)]
             out['batter'] = {'id': b, 'img': f'/pimg/{b}.png' if b[:1] in ('S', 'U') else '', 'box': self._box(b, rows),
                              'eye': opponents.eye_profile(mine)}
         try:   # 預測下一球（P4）：這張卡在這個球數群會丟什麼、好球帶內的機率
             for i, r in enumerate(rows[self.pred_n:], self.pred_n):
+                if r.get('pitcher_side') == watch.SIDE:
+                    continue                # 觀戰的球：不拿去預測、建議框、習慣（v2.0.81）
                 c = r.get('pitcher_id')
                 habits.feed(r, self.sug, self.pred, self.hab, self.pred.family, cards=self._cards(c) if c else None)
                 self.boxsize.feed(r)
