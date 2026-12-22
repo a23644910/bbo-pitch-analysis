@@ -27,7 +27,7 @@ Claude（Claude Code）、Gemini（Antigravity）都讀這份。這份＋`docs/`
 
 ## 分工（詳見 `docs/架構.md`）
 - **Claude**：架構、核心辨識引擎（engine/）、審 PR、分析賽後報告、維護 `docs/`。
-- **Gemini／Antigravity**：使用者電腦上的工具和排程（影片下載、批次處理；v2.0.62 起學習、「報告 → GitHub issue」改成打完自動跑，不用排程）、Gemini API 判讀程式。（12/12：P2-3／P2-4 的程式由 Claude 寫好發版，Antigravity 負責兩台的金鑰、GitHub 權限、排程。）
+- **Gemini／Antigravity**：使用者電腦上的工具和排程（影片下載、批次處理；v2.0.62 起學習、「報告 → GitHub issue」改成打完自動跑，不用排程）、Gemini API 判讀程式。（12/12：P2-3／P2-4 的程式由 Claude 寫好發版，Antigravity 負責兩台的金鑰、GitHub 權限、排程。）**12/22 起 Antigravity 可以在雲端作業、也能遠端叫家裡兩台電腦跑指令**（使用者 12/22）→ 要在使用者電腦上跑的指令（補資料、批次讀直播、收小圖、看 `data\learn_log.txt`）交給 Antigravity，電腦開著就好、不用等使用者在電腦前；指令放 `docs/進度總表.md` 最下面「附」，做完把結果寫進 `docs/分工看板.md` 那件工作的狀態欄（只改 docs、不放玩家 ID）。要遊戲開著、動滑鼠的（效能測試）還是要使用者。
 - **GitHub Actions**：每次 push／PR 自動跑回歸測試（公開 repo 免費）。不用 AI。
 - **使用者**：打比賽、回答報告裡的問題、同意合併。
 
