@@ -35,6 +35,10 @@ jobs:
         run: python tests/test_batbox.py
       - name: 批次讀直播
         run: python tests/test_video_batch.py
+      - name: 傳影片片段給 Claude 看（要 ffmpeg；v2.0.80）
+        run: |
+          command -v ffmpeg >/dev/null || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
+          python tests/test_send_clip.py
       - name: 1v1 玩家名字＋整理玩家
         run: python tests/test_sbnames.py
       - name: 同一個選手的投手卡
