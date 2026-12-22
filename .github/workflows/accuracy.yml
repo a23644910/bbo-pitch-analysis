@@ -15,6 +15,8 @@ jobs:
         run: pip install "numpy>=2.0" opencv-python-headless
       - name: 程式都能編譯
         run: python -m compileall -q engine tools
+      - name: 共用說明的大小（AGENTS.md 太大 Antigravity 會截掉）、文件目錄（v2.0.79）
+        run: python tests/test_docs.py
       - name: 準確度基準
         run: python tools/dev/accuracy.py --check
       - name: 問題紀錄規則
@@ -65,3 +67,7 @@ jobs:
         run: python tests/test_clouddrive.py
       - name: 壘包、常太早按的球種「晚點按」（v2.0.77）
         run: python tests/test_bases.py
+      - name: 以前場次自己補資料（v2.0.79）
+        run: python tests/test_backfill.py
+      - name: 一個問題一張 GitHub 工作單（v2.0.79）
+        run: python tests/test_tickets.py

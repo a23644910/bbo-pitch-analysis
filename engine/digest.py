@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
-"""每晚把問題整理成 GitHub issue（v2.0.57，P2-4）。
+"""把問題整理成 GitHub issue（v2.0.57，P2-4；打完自動學的最後一步）。
 
 每一場的問題報告（issues.json）和 Gemini 判讀（judge.json）複製一份到雲端 learned\\reports\\<場次>\\
-（export：判讀完、每晚開始時），所以排程在哪一台跑都看得到兩台的場次。每晚（tools/nightly.py）：
-把還沒整理過的場次分成幾類，同一類一個 GitHub issue（第一次開新的，之後每晚加一則留言；不會自己關）：
+（export：判讀完、學習開始時），所以在哪一台跑都看得到兩台的場次。
+
+v2.0.79（使用者 12/22：AI 分工接近自動）：要修的問題改成**一個問題一張工作單**（engine/tickets.py）；
+同一類一個 issue、一直加留言的只剩 LOG_CATS（自動取的名字，給人看的流水帳）。
+下面的分類（build）照舊算：寫草稿、寫學習報告幾項。把還沒整理過的場次分成幾類：
   self-check    自我檢查偏低（球種有正名 <75%、球速 <90%、投手卡 <95%、誰投誰打／記分板／球數接得起來 <90%；那場 ≥30 球才看）
   card-misread  字卡 Gemini 跟程式讀的不一樣（球速一樣、球種不一樣＝其中一邊認錯；或球種一樣、球速不一樣）
   new-pitch     新球種還沒有正名（Gemini 看不清楚、兩張不一樣、只有一張）
@@ -24,6 +27,7 @@ import urllib.error
 import urllib.request
 
 import paths
+import tickets
 
 REPO = os.environ.get('BBO_GITHUB_REPO') or 'a23644910/bbo-pitch-analysis'
 LABEL = 'nightly'
@@ -48,6 +52,7 @@ CATS = {
     'judge-error': ('每晚檢查：Gemini 判讀沒跑成',
                     '沒有金鑰（Windows 使用者環境變數 BBO_GEMINI_API_KEY）、額度用完、模型不存在（BBO_GEMINI_MODEL）。'),
 }
+LOG_CATS = ('auto-labels',)     # 只有這類還是同一個 issue 一直加留言；其他的開工作單（tickets）
 ORDER = ('judge-error', 'self-check', 'card-misread', 'new-pitch', 'auto-labels')
 VERDICT = {'name_diff': '球種不一樣（球速一樣）', 'speed_diff': '球速不一樣（球種一樣）'}
 WHY = {'only_one': '只有一張能確認（讀得清楚、球速對得上）', 'unreadable': '看不清楚', 'other_card': 'STRIKE/BALL 對不上', 'speed_diff': '球速對不上',
@@ -322,6 +327,17 @@ class GitHub:
                 break
         return out
 
+    def closed_tickets(self):
+        """關掉的工作單（同一個問題又出現時要知道以前開過幾號、什麼時候關的）"""
+        lst = self.call('GET', f'/repos/{self.repo}/issues?state=closed&labels=ticket&per_page=100')
+        return [i for i in lst if 'pull_request' not in i] if isinstance(lst, list) else []
+
+    def create(self, title, body, labels):
+        return self.call('POST', f'/repos/{self.repo}/issues', {'title': title, 'body': body, 'labels': list(labels)}).get('number')
+
+    def comment(self, number, text):
+        self.call('POST', f'/repos/{self.repo}/issues/{number}/comments', {'body': text})
+
     def post(self, key, text):
         """這一類已經有開著的 issue → 加留言；沒有 → 開新的。回傳 (issue 編號, 'comment'|'new')"""
         mk = marker(key)
@@ -338,60 +354,74 @@ class GitHub:
 # ---------------------------------------------------------------
 # 每晚
 # ---------------------------------------------------------------
-def run(dry=False, gh=None, now=None, host='', log=print, extra=None):
-    """整理還沒整理過的場次 → 發 GitHub issue（dry：只寫草稿）。extra：{類別: [行]} 另外加的（例如這台沒有金鑰）。
+def run(dry=False, gh=None, now=None, host='', log=print, extra=None, backfill_failed=None):
+    """整理還沒整理過的場次 → 要修的開工作單、自動取的名字加留言（dry：只寫草稿）。
+    extra：{類別: [行]} 另外加的（例如這台沒有金鑰）；backfill_failed：補不了的場次（engine/backfill.py）。
     回傳 ({類別: 幾項}, [寫進學習報告的幾行])"""
+    import labels
     now = now or datetime.datetime.now()
     reps = reports()
     state = _read(_state_path(), {}) or {}
     cats, new_state = build(reps, state, now)
-    sent = dict(state.get('extra_sent') or {})
     for k, v in (extra or {}).items():
-        # 另外加的（例如「這台沒有金鑰」）同一句 7 天內只發一次，不要每晚都留言
-        v = [x for x in v or [] if not sent.get(x) or sent[x] < (now - datetime.timedelta(days=DAYS)).isoformat()]
         if k in CATS and v:
             cats[k] = list(v) + cats.get(k, [])
-            for x in v:
-                sent[x] = now.isoformat(timespec='seconds')
-    new_state['extra_sent'] = sent
     forbidden = _player_names(reps)
     cats = {k: _clean(v, forbidden) for k, v in cats.items()}
     cats = {k: v for k, v in cats.items() if v}
+    # 工作單：把問題收進 new_state['tickets']（累積到夠了才開）
+    new_state['tickets'] = json.loads(json.dumps(state.get('tickets') or {}))
+    new_state['tk_seen'] = json.loads(json.dumps(state.get('tk_seen') or {}))
+    try:
+        named = {(sp, lab) for sp, labs in labels.aliases().items() for lab in labs}
+    except Exception:
+        named = set()
+    tickets.collect(reps, new_state, now, THRESH, MIN_PITCHES, _img_path, _g, named=named, alias=labels.alias,
+                    fix_speed=labels.fix_speed)
+    tickets.add_extra(new_state, (extra or {}).get('judge-error'), now)
+    tickets.add_backfill(new_state, backfill_failed)
+
+    def clean(lines):
+        return _clean(lines, forbidden)
+
     texts = {k: render(k, cats[k], now, host) for k in ORDER if k in cats}
-    draft = '\n\n'.join(f"## {CATS[k][0]}\n\n{t}" for k, t in texts.items()) or '（沒有新的問題）'
+    counts = {k: len(v) for k, v in cats.items()}
+    tdraft = tickets.draft(new_state, paths.version())
+    draft = '\n\n'.join(f"## {CATS[k][0]}\n\n{t}" for k, t in texts.items())
+    draft = '\n\n'.join(x for x in (f'## 夠了要開的工作單\n\n{tdraft}' if tdraft else '', draft) if x) or '（沒有新的問題）'
     try:
         os.makedirs(paths.LEARNED, exist_ok=True)
         with open(os.path.join(paths.LEARNED, 'digest_draft.md'), 'w', encoding='utf-8') as f:
-            f.write(f'# 每晚整理 {now:%Y-%m-%d %H:%M}\n\n' + draft + '\n')
+            f.write(f'# 每晚整理 {now:%Y-%m-%d %H:%M}\n\n' + '\n'.join(clean(draft.split('\n'))) + '\n')
     except OSError:
         pass
-    counts = {k: len(v) for k, v in cats.items()}
-    lines = []
-    if not texts:
+    items = '、'.join(f'{CATS[k][0].split("：", 1)[1]} {counts[k]} 項' for k in texts)
+    pending = any(t['ev'] for t in new_state['tickets'].values())
+    if not texts and not pending:
         log('[每晚] GitHub issue：沒有新的問題')
         _write(_state_path(), new_state)
         return counts, ['每晚整理：沒有新的問題']
     gh = gh or GitHub()
-    nums = []
     if dry or not gh.ok:
-        log(f"[每晚] GitHub issue 沒發（{'只看不發' if dry else gh.why}），草稿在 learned\\digest_draft.md")
-        lines.append('每晚整理：' + '、'.join(f'{CATS[k][0].split("：", 1)[1]} {counts[k]} 項' for k in texts)
-                     + f"（沒發 GitHub：{'只看不發' if dry else gh.why}）")
-        return counts, lines          # 沒發就不記「整理過」：有權限之後（7 天內的）還會發
-    failed = False
-    for k, t in texts.items():
-        try:
-            num, how = gh.post(k, t)
-            nums.append(f'#{num}')
-            log(f"[每晚] GitHub issue #{num}（{'新的' if how == 'new' else '加留言'}）：{CATS[k][0]} {counts[k]} 項")
-        except (GitHubError, OSError, ValueError) as e:
-            failed = True
-            log(f'[每晚] GitHub issue 發不出去：{e}')
-            break
-    if not failed:
+        why = '只看不發' if dry else gh.why
+        log(f'[每晚] GitHub issue 沒發（{why}），草稿在 learned\\digest_draft.md')
+        return counts, [f"每晚整理：{items or '沒有新的'}（沒發 GitHub：{why}）"]     # 沒發就不記「整理過」：有權限之後還會發
+    lines = [f'每晚整理：{items}'] if items else []
+
+    def save_tickets():                 # 每開一張就記：中途斷線，下次不會重複開
+        _write(_state_path(), dict(state, tickets=new_state['tickets'], tk_seen=new_state['tk_seen']))
+
+    try:
+        lines += tickets.post(new_state, gh, paths.version(), clean, now, save=save_tickets, log=log)
+        for k in LOG_CATS:
+            if k in texts:
+                num, how = gh.post(k, texts[k])
+                lines.append(f'{CATS[k][0].split("：", 1)[1]}：GitHub #{num}')
+                log(f"[每晚] GitHub issue #{num}（{'新的' if how == 'new' else '加留言'}）：{CATS[k][0]} {counts[k]} 項")
         _write(_state_path(), new_state)
-    lines.append('每晚整理：' + '、'.join(f'{CATS[k][0].split("：", 1)[1]} {counts[k]} 項' for k in texts)
-                 + (f"（GitHub {'、'.join(nums)}）" if nums else '') + ('（有的沒發成，明天再試）' if failed else ''))
+    except (GitHubError, OSError, ValueError) as e:
+        log(f'[每晚] GitHub issue 發不出去：{e}')
+        lines.append('GitHub 有的沒發成，下次打完再試')
     return counts, lines
 
 

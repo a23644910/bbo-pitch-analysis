@@ -27,8 +27,10 @@ GitHub issue 隔 DIGEST_EVERY_HOURS 小時以上才整理一次（沒整理的�
 v2.0.57（P2-3／P2-4）：
 0. Gemini 判讀這台還沒判讀的場次（engine/judge.py；有金鑰才做，最多問 JUDGE_MAX_CALLS 次），
    每一場的問題報告＋判讀結果放雲端 learned\\reports（engine/digest.py export）。
-3. 最後把還沒整理過的場次（兩台的）整理成 GitHub issue（engine/digest.py：同一類一個 issue、之後每晚加留言；
+3. 最後把還沒整理過的場次（兩台的）整理成 GitHub issue（engine/digest.py；v2.0.79 起一個問題一張工作單，engine/tickets.py；
    不放玩家 ID）；--no-github 只寫草稿 learned\\digest_draft.md。--no-judge 不判讀。
+
+v2.0.79（使用者 12/22：AI 分工接近自動）：寫報告之前先補以前場次的資料（engine/backfill.py，一次最多 3 分鐘；--no-backfill 不補）。
 """
 import os
 
@@ -249,6 +251,18 @@ def judge_step(a, log=print):
     return out, extra
 
 
+def backfill_step(a, log=print):
+    """以前的場次補資料（engine/backfill.py：只跑白名單裡的）→ ([報告裡的幾行], [補不了的，開工作單用])"""
+    if a.dry_run or a.no_backfill or os.environ.get('BBO_NO_BACKFILL'):
+        return [], []
+    try:
+        import backfill
+        r = backfill.run(log=log, status=lambda step: aftergame.write_status('running', step))
+        return r['lines'], r['failed']
+    except Exception as e:           # 補資料壞掉不影響學習
+        return [f'補以前場次的資料失敗：{type(e).__name__}: {e}'], []
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='自我學習：出手判斷重新學（考過比較準才換）＋學習報告＋整理成 GitHub issue')
     ap.add_argument('--after-game', action='store_true', help='收集器打完自動開的（不看別台跑過沒；GitHub issue 隔 12 小時以上才整理）')
@@ -257,6 +271,7 @@ def main(argv=None):
     ap.add_argument('--force', action='store_true', help=f'別台電腦 {ONE_PER_HOURS} 小時內跑過也照跑')
     ap.add_argument('--export-only', action='store_true', help='只把這台的場次放到雲端 learned\\train（給別台重學用）')
     ap.add_argument('--no-judge', action='store_true', help='不跑 Gemini 判讀')
+    ap.add_argument('--no-backfill', action='store_true', help='不補以前場次的資料（engine/backfill.py）')
     ap.add_argument('--no-github', action='store_true', help='不發 GitHub issue（只寫草稿 learned\\digest_draft.md）')
     a = ap.parse_args(argv)
     if a.export_only:
@@ -285,6 +300,8 @@ def _run(a):
     import learn
     import cardfamily
     import digest
+    import tickets  # noqa: F401
+    import backfill  # noqa: F401
     mode = 'after-game' if a.after_game else 'scheduled'
     if a.after_game:
         print(f"[學習] 打完自動跑（{_host()}，{paths.version()}）")
@@ -315,6 +332,8 @@ def _run(a):
         line = (f"出手判斷重學：加上新的 {len(rec.get('new') or [])} 場，考最近 {len(rec['test'])} 場 {rec['n_test']} 球："
                 f"只用以前的 {100 * rec['acc_current']:.1f}% → 加上新的 {100 * rec['acc_new']:.1f}%"
                 f"（{'換上' if rec['promoted'] else '沒換'}）")
+    bf_lines, bf_failed = backfill_step(a)      # v2.0.79：在寫報告之前補，這次的報告就用得到
+    judge_lines += bf_lines
     aftergame.write_status('running', '學習報告')
     try:   # v2.0.64：同一張卡的不同編號重算一次（新的卡、新讀到的球種表）
         mp = store.update_card_merge(paths.DB)
@@ -327,7 +346,7 @@ def _run(a):
     if do_digest:
         aftergame.write_status('running', '整理成 GitHub issue')
         try:
-            _, dlines = digest.run(dry=a.dry_run or a.no_github, host=_host(), extra=extra)
+            _, dlines = digest.run(dry=a.dry_run or a.no_github, host=_host(), extra=extra, backfill_failed=bf_failed)
         except Exception as e:
             dlines = [f'整理成 GitHub issue 失敗：{e}']
     else:
