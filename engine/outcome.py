@@ -251,7 +251,7 @@ def smooth_scores(rows):
     return n
 
 
-SAME_PITCH_SEC = 4.0    # 同一個球數、隔不到這麼多秒的兩筆＝同一球（真的兩球最近隔 4.4 秒，AGENTS.md DUP_SEC）
+SAME_PITCH_SEC = 4.0    # 同一個球數、隔不到這麼多秒的兩筆＝同一球（真的兩球最近隔 4.4 秒，docs/程式/讀影片.md DUP_SEC）
 
 
 def _t(r):

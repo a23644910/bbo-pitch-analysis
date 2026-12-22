@@ -237,40 +237,44 @@ gh = digest.GitHub(transport=fake_github)
 now = datetime.datetime(2026, 12, 14, 4, 30)
 counts, lines = digest.run(gh=gh, now=now, host='LAPTOP', log=lambda *a: None)
 titles = {i['title'] for i in GH['issues']}
-check('每晚整理：卡錯、新球種沒正名、自動取的名字各一個 issue',
-      {'每晚檢查：字卡 Gemini 跟程式讀的不一樣', '每晚檢查：新球種還沒有正名', '每晚檢查：Gemini 自動取的名字（不對就 undo）'} <= titles, str(titles))
+# v2.0.79：同一類一個 issue 只剩「自動取的名字」；要修的問題開工作單（tests/test_tickets.py），只出現一次的先累積
+check('每晚整理：自動取的名字一個 issue；只出現一次的問題還不開工作單',
+      titles == {'每晚檢查：Gemini 自動取的名字（不對就 undo）'} and counts.get('card-misread') and counts.get('new-pitch'), f'{titles} {counts}')
 allbody = '\n'.join(i['body'] for i in GH['issues']) + '\n'.join(b for _, b in GH['comments'])
 check('GitHub 上沒有玩家的遊戲 ID', PLAYER not in allbody and '玩家 1 位取了名字' in allbody)
 check('新球種正名、投手卡名字有寫', '新球種5 → 強化curv' in allbody and 'P0001＝P.尼克羅' in allbody)
-check('字卡圖寫的是使用者電腦上的位置', 'data\\captures\\' + G1 + '\\pitches\\p' in allbody)
-check('每個 issue 有記號、標 nightly', all('<!-- bbo-nightly:' in i['body'] and i['labels'] == ['nightly'] for i in GH['issues']))
+dr = open(os.path.join(paths.LEARNED, 'digest_draft.md'), encoding='utf-8').read()
+check('草稿：每一類都有、字卡圖寫的是使用者電腦上的位置、沒有玩家 ID', 'data\\captures\\' + G1 + '\\pitches\\p' in dr and PLAYER not in dr
+      and digest.CATS['card-misread'][0] in dr and digest.CATS['new-pitch'][0] in dr)
+check('issue 有記號、標 nightly', all('<!-- bbo-nightly:' in i['body'] and i['labels'] == ['nightly'] for i in GH['issues']))
+check('學習報告那幾行：幾項、還在累積幾種', any('還在累積' in x for x in lines), str(lines))
 n_issues = len(GH['issues'])
 counts2, _ = digest.run(gh=gh, now=now, host='LAPTOP', log=lambda *a: None)
 check('整理過的不再發', not counts2 and len(GH['issues']) == n_issues and not GH['comments'])
-# 第三場：同一類 → 加留言，不開新的
+# 第三場：同一個認錯（三振右曲 其實是 三振左曲）又出現 → 開一張工作單
 G3 = 'bbo_20261214_200000'
-gd3, _ = make_game(G3, [('bbo_20261205_230530_p0031.png', '三振右曲')], t0=9000)
+gd3, _ = make_game(G3, [('bbo_20261205_230530_p0034.png', '三振右曲')], t0=9000)
 for i in (1,):
     IMG[hashlib.md5(judge.png(os.path.join(gd3, 'pitches', f'p{i:04d}_card.png'), judge.CARD_SCALE)).hexdigest()] = \
-        ('card', 'bbo_20261205_230530_p0031.png')
+        ('card', 'bbo_20261205_230530_p0034.png')
 issues.write(gd3, paths.DB, source='live')
 judge.judge_game(gd3, client=client, log=lambda *a: None)
 digest.run(gh=gh, now=now, host='LAPTOP', log=lambda *a: None)
-mis_no = [i['number'] for i in GH['issues'] if digest.marker('card-misread') in i['body']]
-check('同一類已經有 issue → 加留言', len(GH['issues']) == n_issues and [n for n, _ in GH['comments']] == mis_no
-      and G3 in GH['comments'][0][1], f'{len(GH["issues"])} {GH["comments"][:1]}')
+tk = [i for i in GH['issues'] if 'ticket' in i['labels']]
 if os.environ.get('SHOW'):
     for i in GH['issues']:
-        print('=====', i['title']); print(i['body'])
+        print('=====', i['title'], i['labels']); print(i['body'])
     for n, b in GH['comments']:
         print('===== 留言', n); print(b)
-# 沒有金鑰的那句 7 天內只發一次
+check('從真的判讀結果：同一個認錯出現兩次 → 一張工作單，兩個證據都在',
+      len(tk) == 1 and '三振右曲' in tk[0]['title'] and G1 in tk[0]['body'] and G3 in tk[0]['body'] and PLAYER not in tk[0]['body'], str(tk))
+# 沒有金鑰：馬上開一張，同一週不重複
 c0 = len(GH['comments']) + len(GH['issues'])
 digest.run(gh=gh, now=now, host='LAPTOP', log=lambda *a: None, extra={'judge-error': ['LAPTOP：沒有金鑰']})
 c1 = len(GH['comments']) + len(GH['issues'])
 digest.run(gh=gh, now=now + datetime.timedelta(days=1), host='LAPTOP', log=lambda *a: None, extra={'judge-error': ['LAPTOP：沒有金鑰']})
 c2 = len(GH['comments']) + len(GH['issues'])
-check('「沒有金鑰」7 天內只發一次', c1 == c0 + 1 and c2 == c1, f'{c0} {c1} {c2}')
+check('「沒有金鑰」馬上開一張、同一週只發一次', c1 == c0 + 1 and c2 == c1, f'{c0} {c1} {c2}')
 # 沒有 GitHub 權限：只寫草稿、不記整理過
 st0 = json.load(open(digest._state_path(), encoding='utf-8'))
 nogh = digest.GitHub(transport=None)

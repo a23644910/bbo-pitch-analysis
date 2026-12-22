@@ -10,6 +10,7 @@
 - 讀影片的場次（meta.json 有 video）：再放進 SQLite（store.import_game）、重新接編號；
   比賽當下的場次：資料庫的 all_pitches.csv 裡這場的球也寫（整個檔寫到暫存檔再換掉，寫之前先檢查／修一次）。
 - 雲端小包（2.0.74 起每場 24 張）也能讀：只是張數少，很多球會是空的。
+- v2.0.79 起不用自己跑：打完自動學會順便補（engine/backfill.py，一次最多 3 分鐘）。
 """
 import argparse
 import csv
@@ -90,10 +91,9 @@ def add_bases(game_dir, log=print):
             shutil.copy2(src, bak)
         if bases.FIELD not in head:
             head.append(bases.FIELD)
-        with open(src, 'w', newline='', encoding='utf-8-sig') as f:
-            w = csv.DictWriter(f, fieldnames=head, extrasaction='ignore')
-            w.writeheader()
-            w.writerows(rows)
+        import pitcherdb
+        if not pitcherdb.write_csv_atomic(src, head, rows):     # 整個寫好才換掉：打完自動補的時候中途關機也不會剩半個檔
+            raise OSError('pitches.csv 寫完讀回來筆數不對')
     has = [r.get(bases.FIELD) for r in rows if r.get(bases.FIELD)]
     log(f"  整張畫面 {len(reads)} 張、讀得到 {ok} 張；{len(rows)} 球寫了 {n} 球（有壘包的 {len(has)} 球，"
         f"壘上有人 {sum(1 for v in has if v != '0')} 球）")
