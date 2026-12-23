@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import guess
 import habits
 import opponents
+import outcome
 import paths
 import predict
 import watch
@@ -339,6 +340,9 @@ class HudServer:
                 self.opps = (list(opps), self.game_no)
                 self.v += 1
         s = sb or {}
+        real = outcome.carry_now(self.rows[-1] if self.rows else None, s, pid, batter)
+        if real:                          # 打席中途換投手：記分板先寫 0-0，投完一球才接回來（v2.0.82）→ 手機、預測、建議框用真的球數
+            s = dict(s, balls=real[0], strikes=real[1])
         key = (s.get('inning'), s.get('half'), s.get('balls'), s.get('strikes'), s.get('outs'),
                s.get('batting'), s.get('score_away'), s.get('score_home'), pid, player, side, mode, hand, self.game_no, len(self.rows), self.watching)
         if key != self.key:

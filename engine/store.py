@@ -788,18 +788,25 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
     if stale:     # 比賽結束後的畫面記成「被打出去」（v2.0.81；收集器 2.0.81 起不記）
         rows = [r for r in rows if not stale_junk(r)]
         LAST_STALE.extend(sorted(stale.items()))
-    del LAST_SAMEDUP[:]
+    del LAST_SAMEDUP[:], LAST_ECHO[:], LAST_CARRY[:]
+    dirty = set()
     try:      # 同一球記了兩筆（v2.0.72；以前的場次讀的時候拿掉，收集器 2.0.72 起收尾就拿掉）
         import outcome
         grp = {}
         for r in rows:
             grp.setdefault((r.get('source'), r.get('game'), r.get('game_no')), []).append(r)
-        sd = []
-        for (_, g, _), rs in grp.items():
+        sd, dirty = [], set()
+        for key, rs in grp.items():
             d = outcome.same_pitch_dups(rs)
             if d:
-                sd += d
-                LAST_SAMEDUP.append((g, len(d)))
+                LAST_SAMEDUP.append((key[1], len(d)))
+            e = outcome.echo_balls([r for r in rs if not any(r is x for x in d)])      # 全壘打後多記的假球（v2.0.82）
+            if e:
+                LAST_ECHO.append((key[1], len(e)))
+            if d or e:
+                outcome.remove(rs, d + e)      # 前一球記下後面少了幾筆（重推結果要跳過去）
+                sd += d + e
+                dirty.add(key)
         if sd:
             ids = {id(r) for r in sd}
             rows = [r for r in rows if id(r) not in ids]
@@ -815,10 +822,16 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
         casual = set()
         for (src, g, gno), rs in by.items():
             outcome.fill_1v1(rs)
+            all_rs = rs
             ts = _times(rs)
             rs = [rs[i] for i in sorted(range(len(rs)), key=lambda i: (ts[i] != ts[i], ts[i]))]
             if str(src).startswith('video') and not any(r.get('score_away_raw') or r.get('score_home_raw') for r in rs):
                 outcome.smooth_scores(rs)      # 直播：進攻那一隊反白的比分格常讀錯（以前讀的也在這裡修，v2.0.64）
+            c = outcome.carry_counts(all_rs)   # 打席中途換投手、記分板暫時歸零的球數（v2.0.82；收集器 2.0.82 起收尾就改）
+            if c:
+                LAST_CARRY.append((g, len(c)))
+            if c or (src, g, gno) in dirty:
+                outcome.label(rs)              # 拿掉假球、改了球數 → 界外／上壘／幾壘安打重推
             if include_casual:
                 continue
             for a, b, n in outcome.casual_runs(rs):
@@ -858,6 +871,8 @@ DUP_FILL = ('box_cu', 'box_cv', 'box_w', 'box_h', 'box_color', 'box_frames', 'zo
 MOVE_FILL = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis')   # 球最後怎麼跑（v2.0.43）：直播（影片每一格）量得比比賽當下準，比賽當下沒有就補（不算揮棒來源）
 DUP_TOL = 0.7          # 對齊之後同一球兩邊差不到這麼多秒
 DUP_TOL_CONTACT = 3.0  # 被打出去的球：兩邊記的時間點不一樣（藍圈什麼時候不見），差到 3 秒都算同一球
+LAST_ECHO = []         # 最近一次 load 拿掉的全壘打後的假球（v2.0.82，outcome.echo_balls）：[(場次, 幾球)]
+LAST_CARRY = []        # 最近一次 load 改的「換投手、記分板暫時歸零」的球數（v2.0.82，outcome.carry_counts）：[(場次, 幾球)]
 LAST_CASUAL = []       # 最近一次 load 拿掉的「講好隨便打」段落：[(場次, 局數, 幾球)]
 LAST_XJUNK = []        # 最近一次 load 拿掉的 ⊗ 補開、沒有字卡的假球（v2.0.66）：[(場次, 幾球)]
 LAST_SAMEDUP = []      # 最近一次 load 拿掉的「同一球記了兩筆」（v2.0.72，outcome.same_pitch_dups）：[(場次, 幾筆)]
@@ -1054,6 +1069,10 @@ def stats(db_folder=None, include_other=False):
                      f'{sum(n for _, n in LAST_XJUNK)} 球（{len(LAST_XJUNK)} 場）')
     if LAST_STALE:
         lines.append(f'比賽結束後的畫面記成被打出去的假球不算：{sum(n for _, n in LAST_STALE)} 球（{len(LAST_STALE)} 場）')
+    if LAST_ECHO:
+        lines.append(f'全壘打之後多記的假球不算：{sum(n for _, n in LAST_ECHO)} 球（{len(LAST_ECHO)} 場）')
+    if LAST_CARRY:
+        lines.append(f'打席中途換投手、記分板暫時歸零：{sum(n for _, n in LAST_CARRY)} 球改成換人前的球數（{len(LAST_CARRY)} 場）')
     if LAST_SAMEDUP:
         lines.append(f'同一球記了兩筆（同一個球數、隔不到 4 秒、其中一筆是被打出去）只算一筆：拿掉 '
                      f'{sum(n for _, n in LAST_SAMEDUP)} 筆（{len(LAST_SAMEDUP)} 場）')

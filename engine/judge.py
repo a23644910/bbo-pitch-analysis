@@ -37,6 +37,7 @@ import labels  # noqa: E402
 import gemini  # noqa: E402
 
 VERSION = 1             # 判讀規則改了就 +1，--pending 會重跑舊的
+SAME_NAME_CARDS = 3     # 不同的「新球種N」合起來要幾張不同的字卡讀到同一個名字才取名（v2.0.82）
 MAX_ATTEMPTS = 3        # 同一個「新球種N」最多試幾場（看不清楚的不要每場都問）
 SPEED_TOL = 0.15        # Gemini 讀的球速跟程式讀的差這麼多以內＝讀的是同一張字卡
 SPOT = 3                # 每場抽查幾張讀得好好的字卡
@@ -616,7 +617,49 @@ def _lock_path():
     return os.path.join(paths.DATA, 'judge.lock')
 
 
+def same_names(log=print):
+    """不同的「新球種N」其實是同一種球（字卡糊，被拆成好幾個，每個只有一張讀得清楚 → 永遠湊不到兩張）：
+    同一個資料庫裡，**3 張以上不同的字卡**都讀到同一個名字（已經取好名的，它的證據也算）→ 那些還沒名字的都用這個名字（v2.0.82，工作單 #9）。
+    同一個新球種讀到兩種名字的不算；人拿掉過的（--undo）不再取。不問 Gemini。回傳取了幾個"""
+    undone = {(e.get('space'), e.get('label')) for e in labels.log_entries() if e.get('kind') == 'alias' and e.get('undone')}
+    n = 0
+    for sp, labs in _attempts().items():
+        cards, one = {}, {}
+        for lab, rec in labels.aliases_full().get(sp, {}).items():
+            cards.setdefault(norm(rec['name']), set()).update(str(x) for x in rec.get('evidence') or [])
+        for lab, rec in labs.items():
+            ns = {norm(g.get('name') or '') for g in rec['good']}
+            if len(ns) != 1 or '' in ns:
+                continue
+            nm = ns.pop()
+            cards.setdefault(nm, set()).update(f"{g['game']}/p{int(g['idx']):04d}" for g in rec['good'])
+            if not labels.alias(sp, lab) and (sp, lab) not in undone:
+                one[lab] = nm
+        for lab, nm in sorted(one.items(), key=lambda kv: (kv[1], int(kv[0][3:] or 0) if kv[0][3:].isdigit() else 0)):
+            if len(cards[nm]) < SAME_NAME_CARDS:
+                continue
+            name, why = decide_new([nm, nm])
+            if name and labels.add_alias(sp, lab, name, {'by': 'gemini', 'rule': 'same_name', 'evidence': sorted(cards[nm])[:10],
+                                                          'game': (labs[lab]['good'][0] or {}).get('game', '')}):
+                n += 1
+                log(f'[判讀] {lab} → {name}（{len(cards[nm])} 張不同的字卡讀到一樣）')
+    return n
+
+
 def run_pending(max_games=None, client=None, log=print):
+    """→ (判讀了幾場, 結果清單)。最後把被拆成好幾個的新球種合起來取名（same_names）"""
+    lp = _lock_path()
+    busy = os.path.exists(lp) and time.time() - os.path.getmtime(lp) < LOCK_MIN * 60
+    r = _run_pending(max_games, client, log)
+    if not busy:
+        try:
+            same_names(log)
+        except Exception as e:
+            log(f'[判讀] 同名的新球種沒合起來：{e}')
+    return r
+
+
+def _run_pending(max_games=None, client=None, log=print):
     """→ (判讀了幾場, 結果清單)。另一個判讀還在跑（鎖檔）就不跑"""
     lp = _lock_path()
     if os.path.exists(lp) and time.time() - os.path.getmtime(lp) < LOCK_MIN * 60:

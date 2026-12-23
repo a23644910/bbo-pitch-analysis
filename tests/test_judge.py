@@ -356,6 +356,25 @@ im5 = __import__('cv2').imread(src)
 check('加了之後同一個字形認得了（測試用的圖其實是 DY滑球，只拿加的那個樣板比）',
       tabcards.match_name(tabcards.name_feat(im5[0:tabcards.NAME_H + 4, 0:tabcards.NAME_W + 4]), {'測試魔球': tp5['測試魔球']})[0] == '測試魔球')
 
+# ---- 不同的「新球種N」其實是同一種球（v2.0.82，工作單 #9：飛刀卡特被拆成 4 個、每個只有一張讀得清楚）
+def tried(space, **labs):
+    for lab, names in labs.items():
+        judge._add_attempt(space, lab, [{'game': f'bbo_{lab}', 'idx': k, 'name': n} for k, n in enumerate(names)])
+
+
+tried('t82', 新球種901=['飛刀卡特'], 新球種902=['飛刀卡特'], 新球種903=['飛刀卡特'], 新球種904=['飛刀卡特', '飛刀V2'],
+      新球種905=['只有兩張'], 新球種906=['只有兩張'], 新球種907=['書僮曲球'], 新球種909=[])
+labels.add_alias('t82', '新球種908', '書僮曲球', {'evidence': ['a/p0001', 'b/p0002']})
+tried('t83', 新球種901=['只有兩張'])                      # 別的資料庫的編號：不能混在一起算
+got = judge.same_names(log=lambda *a: None)
+al = labels.aliases().get('t82', {})
+check('3 張不同的字卡讀到「飛刀卡特」→ 三個新球種都取名', [al.get(f'新球種90{k}') for k in (1, 2, 3)] == ['飛刀卡特'] * 3, str(al))
+check('已經取好名的（2 張證據）＋1 張 → 也算', al.get('新球種907') == '書僮曲球', str(al))
+check('只有兩張、讀到兩種名字、沒讀到 → 不取', not any(al.get(f'新球種90{k}') for k in (4, 5, 6, 9)) and '新球種901' not in labels.aliases().get('t83', {}), str(al))
+check('回傳取了幾個、再跑一次不會重複', got == 4 and judge.same_names(log=lambda *a: None) == 0, str(got))
+labels.undo(kinds=['alias'], log=lambda *a: None)
+check('人拿掉（--undo）之後不會又自己加回來', judge.same_names(log=lambda *a: None) == 0)
+
 shutil.rmtree(TMP, ignore_errors=True)
 print()
 print('全部通過' if not FAILS else f'失敗 {len(FAILS)} 項：' + '、'.join(FAILS))

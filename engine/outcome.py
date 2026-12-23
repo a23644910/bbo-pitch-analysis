@@ -100,6 +100,24 @@ def hit_kind(r, n, runs):
     return {1: '1B', 2: '2B', 3: '3B'}[min(b1)]
 
 
+GAP = '_gap'      # 這一球後面拿掉了幾筆假的（同一球兩筆、全壘打後的假球）：推結果時跳過去看下一顆真的（v2.0.82，只在記憶體裡）
+
+
+def remove(rows, bad):
+    """拿掉假的球（bad），前一顆真的記下後面少了幾筆 → 剩下的（順序不變）。rows 是同一場的"""
+    ids = {id(r) for r in bad}
+    if not ids:
+        return rows
+    ts = [_t(r) for r in rows]
+    last = None
+    for i in sorted((i for i in range(len(rows)) if ts[i] is not None), key=lambda i: ts[i]):
+        if id(rows[i]) not in ids:
+            last = rows[i]
+        elif last is not None:
+            last[GAP] = (_i(last.get(GAP)) or 0) + 1
+    return [r for r in rows if id(r) not in ids]
+
+
 def label(rows):
     """rows 照場次、idx 排好（同一場連在一起）→ 每一球寫 outcome、runs、hit（上壘的球是幾壘安打）。回傳寫了幾球"""
     n = 0
@@ -109,7 +127,10 @@ def label(rows):
             nx = None
         if nx is not None:
             gi, gn = _i(r.get('idx')), _i(nx.get('idx'))
-            if gi is not None and gn is not None and gn != gi + 1:
+            if gi is not None and gn is not None and gn != gi + 1 + (_i(r.get(GAP)) or 0):
+                if r.get('outcome'):          # 中間少的是收尾時拿掉的假球（v2.0.82）：那時已經推好了，留著
+                    n += 1
+                    continue
                 nx = None                     # 中間少了球：接不起來就不推
         o, runs = one(r, nx)
         r['outcome'] = o
@@ -298,3 +319,122 @@ def same_pitch_dups(rows):
                 continue
         prev = i
     return drop
+
+
+ECHO_SEC = (SAME_PITCH_SEC, 18.0)   # 打出去之後幾秒內（真的紀錄 7～14 秒最多；4 秒內是 same_pitch_dups）
+ECHO_WEAK = 9                       # 路線只有這麼多格以下（真的球幾乎都 10 格以上）
+ECHO_HIDDEN = 4.0                   # 記分板這麼多秒沒看到＝還在演上一球（守備畫面、全壘打慶祝）
+
+
+def _f(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _weak(r):
+    """路線很短、藍圈沒有停在本壘、沒有打擊框（沒存路線的舊紀錄 → 不知道，不算）"""
+    n = _f(r.get('track_n'))
+    return n is not None and n <= ECHO_WEAK and str(r.get('ring_ok')) != '1' and not r.get('box_cu')
+
+
+def echo_balls(rows):
+    """打出去（多半是全壘打）之後，慶祝動畫、記分板剛回來那幾秒多記的一顆「被打出去」（v2.0.82）→ 回傳要拿掉的。rows 是同一場的。
+    全壘打後約 13 秒記分板回來：比分已經加了、**球數還停在舊的 4～5 秒** → 這時有東西被認成藍圈就多記一球，
+    而且球數沒變讓前一球（真的那支全壘打）被推成「界外」。前一球也是打出去的、同半局、出局數一樣，而且：
+    - 球數一樣（不是 0-0）：比分變了（打席已經結束，不可能還是這個球數）、或好球不到兩個（界外的話好球會 +1）、
+      或兩好球但記分板剛剛 4 秒以上沒看到（真的界外不會切畫面）
+    - 球數 0-0（第一球就打全壘打、或球數已經歸零）：比分變了（或記分板 4 秒以上沒看到、下一球比分變了），而且下一球也是 0-0、出局數一樣
+    只拿路線很短、沒有框的（_weak）；比分變了、球數沒變的不管路線（記分板要是新的）。有打擊框的一律留著"""
+    ts = [_t(r) for r in rows]
+    order = [rows[i] for i in sorted((i for i in range(len(rows)) if ts[i] is not None), key=lambda i: ts[i])]
+    drop, prev = [], None
+    for i, r in enumerate(order):
+        p = prev
+        prev = r
+        if p is None or r.get('result') != 'CONTACT' or p.get('result') != 'CONTACT' or r.get('box_cu'):
+            continue
+        k, kp = _count_key(r), _count_key(p)
+        if not k or not kp or k[:2] != kp[:2] or k[4] != kp[4] or not ECHO_SEC[0] <= _t(r) - _t(p) <= ECHO_SEC[1]:
+            continue
+        s, sp, age, weak = _score(r), _score(p), _f(r.get('count_age')), _weak(r)
+        up = s is not None and sp is not None and s > sp
+        hidden = age is not None and age >= ECHO_HIDDEN
+        nx = next((q for q in order[i + 1:] if not (q.get('result') == 'CONTACT' and _weak(q))), None)
+        if k[2:4] != ('0', '0'):
+            bad = k == kp and ((up and (weak or (age is not None and age < ECHO_HIDDEN))) or (weak and (k[3] != '2' or hidden)))
+        else:
+            kn = _count_key(nx) if nx is not None else None
+            later = nx is not None and s is not None and _score(nx) is not None and _score(nx) > s
+            bad = weak and (nx is None or kn == k) and (up or (hidden and later))
+        if bad:
+            drop.append(r)
+            prev = p
+    return drop
+
+
+def _after(b, s, res):
+    """這一球之後打席沒結束的話是幾好幾壞 → (壞, 好)；打席結束了 None（被打出去當作界外）"""
+    if res == 'BALL':
+        return (b + 1, s) if b < 3 else None
+    if res == 'STRIKE':
+        return (b, s + 1) if s < 2 else None
+    return (b, min(2, s + 1)) if res == 'CONTACT' else None
+
+
+def _cnt(r):
+    c = _i(r.get('balls')), _i(r.get('strikes')), _i(r.get('outs'))
+    return None if None in c else c
+
+
+def carry_counts(rows):
+    """打席中途換投手：記分板的好壞球先歸零，投完一球才接回原本的球數（遊戲就是這樣顯示；v2.0.82）→ 那一球改成換人前的球數。
+    12/3～12/22：上一球明明沒結束打席、下一球卻變 0-0 的，換投手的 134 次裡 95 次再下一球接回舊球數、只有 5 次真的從 0-0 開始（漏了球）。
+    - 再下一球接得回舊球數 → 改（沒認出換投手也改）
+    - 再下一球是從 0-0 接下去的 → 不改
+    - 看不出來（那一球就三振、保送、打出去，或中間漏球）：投手卡真的換了、打者沒換、再下一球不矛盾 → 改
+    上一球是「被打出去」的：只有再下一球接得回去才改（不然就是安打、出局後的新打席）。rows 是同一場的；回傳改了的球"""
+    ts = [_t(r) for r in rows]
+    order = [rows[i] for i in sorted((i for i in range(len(rows)) if ts[i] is not None), key=lambda i: ts[i])]
+    out = []
+    for i in range(1, len(order)):
+        a, b = order[i - 1], order[i]
+        ca, cb = _cnt(a), _cnt(b)
+        if not ca or not cb or cb[:2] != (0, 0) or cb[2] != ca[2] or _half(a) != _half(b) or '' in _half(a):
+            continue
+        e = _after(ca[0], ca[1], a.get('result'))
+        if not e:
+            continue
+        nx = order[i + 1] if i + 1 < len(order) else None
+        cn = _cnt(nx) if nx is not None and _half(nx) == _half(b) else None
+        same_outs = cn is not None and cn[2] == cb[2]
+        e2, z2 = _after(e[0], e[1], b.get('result')), _after(0, 0, b.get('result'))
+        if same_outs and e2 and cn[:2] == e2:
+            ok = True                                    # 接得回去（從 0-0 接不出這個球數）
+        elif a.get('result') == 'CONTACT' or (same_outs and cn[:2] == z2):
+            ok = False
+        else:
+            card = [r.get('card') or r.get('pitcher_id') or '' for r in (a, b)]
+            who = [_batter(r) for r in (a, b)]
+            changed = card[0] and card[1] and card[0] != card[1]
+            ended = not same_outs or cn[:2] == (0, 0)    # 再下一球是新的打席（或換半局、讀不到）
+            ok = bool(changed and not (who[0] and who[1] and who[0] != who[1]) and
+                      ((ended and (e2 is None or b.get('result') == 'CONTACT')) or
+                       (same_outs and not ended and cn[0] >= e[0] and cn[1] >= e[1])))
+        if ok:
+            b['balls'], b['strikes'] = (str(e[0]), str(e[1])) if isinstance(b['balls'], str) else e
+            out.append(b)
+    return out
+
+
+def carry_now(last, sb, pid, batter=None):
+    """比賽當下：剛換投手、記分板暫時歸零 → 真的球數 (壞, 好)；不是這種情形 None。last＝上一球（已經記好的）"""
+    if not last or not sb or last.get('result') not in ('BALL', 'STRIKE') or not pid or not last.get('pitcher_id') or pid == last['pitcher_id']:
+        return None
+    ca, cb = _cnt(last), _cnt(sb)
+    if not ca or not cb or cb[:2] != (0, 0) or cb[2] != ca[2] or _half(last) != _half(sb) or '' in _half(sb):
+        return None
+    if batter and last.get('batter_player') and batter != last['batter_player']:
+        return None
+    return _after(ca[0], ca[1], last['result'])

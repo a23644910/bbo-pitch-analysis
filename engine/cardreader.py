@@ -260,6 +260,8 @@ def _drop_strays(m):
 
 
 LOSSY_HALF = 0.66   # 對到「影片專用樣板」時：球種名稱左半、右半都要這麼像（只有尾巴一樣的不算）
+LOSSY_HALF_NAME = 0.72   # 對到一般樣板時也要（v2.0.82）：沒有樣板的「羅爾伸卡」只靠右半「伸卡」對到「高津伸卡」0.81（12/23 錄影 7 球）。
+#                      1,213 張直播字卡把正確的樣板拿掉再讀：硬套成別的球種 85 → 58 張；樣板都在時讀對的 1,197 張一張沒少（0.55～0.80 都一樣）
 
 
 def _read_name_lossy(t, s, allow_new=True):
@@ -274,11 +276,11 @@ def _read_name_lossy(t, s, allow_new=True):
             by[lab] = sc
             win[lab] = (i >= nv, rep, w)        # 這個球種最像的是不是影片專用樣板
     ranked = sorted(by.items(), key=lambda x: -x[1])
-    while ranked and ranked[0][1] >= LOSSY_MATCH and win[ranked[0][0]][0]:
+    while ranked and ranked[0][1] >= LOSSY_MATCH and (win[ranked[0][0]][0] or LOSSY_HALF_NAME):
         # 影片專用樣板是好幾張糊字卡平均的，比較寬容：「KC滑球」整體會對到「RB滑球」0.80～0.84（左半只有 0.55～0.64）
         # → 左右兩半分開看，有一半不像就不算（12/8 直播認對的 99% 兩半都 ≥0.67）
         _, rep, w = win[ranked[0][0]]
-        if min(m.halves(rep, w)) >= LOSSY_HALF:
+        if min(m.halves(rep, w)) >= (LOSSY_HALF if win[ranked[0][0]][0] else LOSSY_HALF_NAME):
             break
         ranked = ranked[1:]
     if ranked and ranked[0][1] >= LOSSY_MATCH and (len(ranked) < 2 or ranked[0][1] - ranked[1][1] >= LOSSY_MARGIN):
