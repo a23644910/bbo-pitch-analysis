@@ -39,6 +39,8 @@ jobs:
         run: python tests/test_watch.py
       - name: 全壘打之後的假球、換投手時球數歸零（v2.0.82）
         run: python tests/test_echo.py
+      - name: 字卡球速（沒讀到的收尾換讀法、雜點不當小數點；v2.0.83）
+        run: python tests/test_speed.py
       - name: 傳影片片段給 Claude 看（要 ffmpeg；v2.0.80）
         run: |
           command -v ffmpeg >/dev/null || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)

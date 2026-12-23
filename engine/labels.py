@@ -133,11 +133,17 @@ def fix_speed(v):
 
 
 def apply_speed_rows(rows):
-    """以前記的球：球速 30～99.9 → 補 1（原本的放 speed_raw）。回傳改了幾球"""
+    """以前記的球：球速 30～99.9 → 補 1；不到 30 的（14.3＝143.3 少讀一個數字，不知道少哪個）→ 當作沒讀到（v2.0.83）。
+    原本的放 speed_raw。回傳改了幾球"""
     n = 0
     for r in rows:
         v = r.get('speed')
         fv = fix_speed(v if isinstance(v, str) else (None if v is None else str(v)))
+        try:
+            if fv not in (None, '') and 0 < float(fv) < SPEED_FIX_LO:
+                fv = ''
+        except (TypeError, ValueError):
+            pass
         if fv != v and fv is not None and str(fv) != str(v):
             r['speed_raw'] = v
             r['speed'] = fv

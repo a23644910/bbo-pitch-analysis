@@ -42,7 +42,7 @@ from bbo_core import (BASE_W, BASE_H, REGIONS, CONFIRM, IS_WIN,
                       color_mask, find_rings, find_xmarks, set_dpi_aware, lower_priority, beep,
                       layout, light_min_pixels, detect_ui_scale, crop, zip_dir)
 from sbreader import read_scoreboard, bo_match
-from cardreader import read_card, is_tab_screen, set_new_names_path
+from cardreader import read_card, reread_speed, is_tab_screen, set_new_names_path
 from report import make_report
 from pitcherdb import PitcherDB, PitcherTracker, split_games, cpu_players, is_cpu_game
 from teams import TeamTracker, pitching_row, batting_row, fill_multi
@@ -331,6 +331,7 @@ class PitchTracker:
         self.keys = None        # bbo_core.Hotkeys（有 game_keys）：你按的遊戲鍵
         self.prev_card = None   # (時間, 結果, 球種, 球速)：同一張字卡換鏡頭後又出現，不重複記
         self.duplicates = 0
+        self.speed_reread = 0   # 比賽當下沒讀到球速、收尾換讀法讀到的（v2.0.83）
         self.x_dropped = 0      # ⊗ 補開、但沒讀到字卡（火焰特效、球場上紅色的東西…）→ 不記（v2.0.66）
         self.x_kept_at = 0.0    # 最後一次 ⊗ 補記到真的壞球的時間（看到 ⊗ 那一刻）：這之前的集氣條、藍圈是那一球的
         self.ui_scale = 1.0     # UI 放大倍率（即時遊戲＝1；影片由來源決定）
@@ -478,6 +479,12 @@ class PitchTracker:
             c2 = read_card(a['card_zone'], self.ui_scale, lossy=True, allow_new=True)   # 最清楚那格：沒看過的球種暫時命名
             if c2 is not None and c2['pitch']:
                 c['pitch'], c['name_score'] = c2['pitch'], c2['name_score']
+        if c is not None and not self.lossy and c['speed'] is None and a['card_zone'] is not None:
+            try:                     # 每一格都沒讀到球速（桌機放大的畫面約 5～9%）→ 換比較不怕糊的讀法（v2.0.83）
+                c['speed'] = reread_speed(a['card_zone'], c['card_box'], self.ui_scale)
+                self.speed_reread += c['speed'] is not None
+            except Exception:
+                pass
         if a.get('trigger') == 'x' and c is None:
             self.x_dropped += 1      # ⊗ 補開的：沒讀到字卡＝不是漏掉的球（火焰特效、球場上紅色的東西…），不記（v2.0.66）
             return
@@ -1231,6 +1238,7 @@ def run(args, source, hotkeys=None):
             "perfmon": {k: (perf_fin or {}).get(k) for k in ('frames', 'swings', 'capture', 'net_bad_sec', 'yielded', 'frame_state')} if perf_fin else None,
             "cpu_pct": _cpu_pct(cpu0, wall0),   # 收集器整場用了一個核心的幾 %（含背景存圖）
             "minutes": round(elapsed / 60, 2), "pitches": tracker.idx, "by_result": tracker.count_by_kind, "duplicates_skipped": tracker.duplicates,
+            "speed_reread": tracker.speed_reread,    # v2.0.83：每一格都沒讀到球速、收尾換讀法讀到的球數
             "x_dropped": tracker.x_dropped,      # v2.0.66：⊗ 補開但沒讀到字卡、不記的次數
             "stale_dropped": tracker.stale_dropped,    # v2.0.81：記分板很久沒看到、沒讀到字卡、不記的次數
             "watch_pitches": sum(1 for r in tracker.rows if r.get('pitcher_side') == watch.SIDE),    # v2.0.81：觀戰的球
