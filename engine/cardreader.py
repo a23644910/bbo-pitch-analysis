@@ -373,6 +373,16 @@ def _alias(lab):
         return None
 
 
+SHARP_PARTS, SHARP_PART_MIN = 4, 0.72   # 清楚的畫面（v2.0.84）：分四段，每一段都要這麼像才算同一個球種
+
+
+def _part_min(a, b, parts=SHARP_PARTS):
+    """左到右切成幾段分開比，最不像的那一段有多像。只差一個字的球種（BK滑球／CK滑球）整體 0.883 過得了門檻，
+    但差的那個字那一段只有 0.58；認對的最低 0.83（12/15～12/20 筆電四場 731 張字卡）"""
+    e = np.linspace(0, a.shape[1], parts + 1).astype(int)
+    return min(_ncc(a[:, e[i]:e[i + 1]], b[:, e[i]:e[i + 1]]) for i in range(parts))
+
+
 def _read_name_raw(img, scale=1.0, soft=False, lossy=False, allow_new=True):
     """soft：字是糊的（Windows 放大過的畫面存下來的字卡圖，重新整理時用）→ 跟放大畫面同一套模糊比對
     lossy：影片（壓縮過）→ 用亮度抓字，再用模糊比對。allow_new=False：對不到樣板就回傳 None，不暫時命名
@@ -390,7 +400,7 @@ def _read_name_raw(img, scale=1.0, soft=False, lossy=False, allow_new=True):
         if abs(w - t.shape[1]) > 8:
             continue
         s = _ncc(v, rep)
-        if s > best[1]:
+        if s > best[1] and (s < 0.88 or _part_min(v, rep) >= SHARP_PART_MIN):
             best = (lab, s)
     if best[1] >= 0.88:  # 字是固定像素畫的，認對的都 ≥0.95；KJ曲球 對到 S-曲球 只有 0.78 → 不夠像就當新球種
         return best

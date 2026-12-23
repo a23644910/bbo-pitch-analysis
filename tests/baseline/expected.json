@@ -70,5 +70,69 @@
  "vcard_speed_nowrong": {
   "correct": 942,
   "total": 942
+ },
+ "lcard_result": {
+  "correct": 310,
+  "total": 310
+ },
+ "lcard_pitch": {
+  "correct": 206,
+  "total": 216
+ },
+ "lcard_pitch_nowrong": {
+  "correct": 310,
+  "total": 310
+ },
+ "lcard_speed": {
+  "correct": 305,
+  "total": 310
+ },
+ "lcard_speed_nowrong": {
+  "correct": 310,
+  "total": 310
+ },
+ "lcard_reread": {
+  "correct": 308,
+  "total": 310
+ },
+ "lcard_reread_nowrong": {
+  "correct": 310,
+  "total": 310
+ },
+ "lsb_visible": {
+  "correct": 48,
+  "total": 48
+ },
+ "lsb_inning": {
+  "correct": 38,
+  "total": 38
+ },
+ "lsb_half": {
+  "correct": 38,
+  "total": 38
+ },
+ "lsb_balls": {
+  "correct": 38,
+  "total": 38
+ },
+ "lsb_strikes": {
+  "correct": 38,
+  "total": 38
+ },
+ "lsb_outs": {
+  "correct": 38,
+  "total": 38
+ },
+ "lsb_score_away": {
+  "correct": 37,
+  "total": 38
+ },
+ "lsb_score_home": {
+  "correct": 35,
+  "total": 38
+ },
+ "lsb_wind_speed": {
+  "correct": 38,
+  "total": 38
  }
 }
