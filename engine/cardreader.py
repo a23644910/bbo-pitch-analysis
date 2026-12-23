@@ -527,7 +527,8 @@ def read_speed(img, scale=1.0, lossy=False):
         return None
     import labels
     if not lossy:
-        return labels.fix_speed(_read_speed_mask(_white_text(img), k, False))
+        v = labels.fix_speed(_read_speed_mask(_white_text(img), k, False))
+        return v if _speed_ok(v) else None      # 14.3 這種一定是少讀：留空（下一格再讀、收尾再試），不要記錯的（v2.0.83）
     # 影片：先用亮度分的字讀；讀不到或不合理（不在 100～175）再用原本的顏色門檻讀一次
     first = _read_speed_mask(_luma_white_text(img), k, True)
     if first is not None and 100 <= first <= LOSSY_SPEED_MAX:
@@ -536,7 +537,27 @@ def read_speed(img, scale=1.0, lossy=False):
     if second is not None and 100 <= second <= LOSSY_SPEED_MAX:
         return second
     # v2.0.64：兩種讀法都不合理 → 開頭的「1」沒讀到（47.2）就補回來
-    return labels.fix_speed(first if first is not None else second)
+    v = labels.fix_speed(first if first is not None else second)
+    return v if _speed_ok(v) else None          # 補了還是不合理（14.3）→ 留空，不要記錯的（v2.0.83）
+
+
+def reread_speed(zone, card_box, ui_scale=1.0):
+    """這一球收尾還是沒讀到球速 → 切下字卡、縮回原尺寸，用讀影片那套（比較不怕糊）再讀一次（v2.0.83）。
+    Windows 放大 1.75 倍的畫面，8、9、4、6 常糊到跟樣板差一點點就整個放棄；縮回來的字跟存檔的字卡圖一樣，
+    12/14～12/22 桌機 4 次 619 張：原本讀到的 574 張一張都沒讀錯，原本空白的 45 張讀回 43 張。約 4～5 ms，一球最多一次。"""
+    x1, y1, x2, y2 = (int(v) for v in card_box)
+    im = zone[max(0, y1):y2, max(0, x1):x2]
+    if im.size == 0:
+        return None
+    s = ui_scale or 1.0
+    if abs(s - 1.0) > 0.01:
+        im = cv2.resize(im, (max(1, int(round(im.shape[1] / s))), max(1, int(round(im.shape[0] / s)))), interpolation=cv2.INTER_AREA)
+    f = find_header(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY))
+    if f is None:
+        return None
+    _, _, x, y, w = f
+    cx = x + w // 2
+    return read_speed(im[y + 55:y + 78, max(0, cx - 62):cx + 62], lossy=True)
 
 
 def _read_speed_mask(m, k, lossy):
@@ -557,6 +578,24 @@ def _read_speed_mask(m, k, lossy):
         elif h <= 4 * k and w <= 4 * k and a >= (2 * k if scaled else 2) and y >= H * 0.45:
             comps.append((x, w, h, (lab[y:y + h, x:x + w] == i).astype(np.uint8)))  # 小數點在下半部
     comps.sort(key=lambda c: c[0])
+    v = _join_digits(comps, k, scaled, lossy)
+    if (scaled or lossy) and not _speed_ok(v):
+        # 兩個數字中間的小雜點先被當成小數點：「143.7」讀成 14.3、「151.7」只讀到 1.51（v2.0.83，工作單 #11）
+        # → 每個小點都留著，看哪一個當小數點才是「三位數.一位數」；只有一種才算
+        t = _join_digits(comps, k, scaled, lossy, all_dots=True)
+        ok = {float(x) for x in (t[:i].replace('.', '') + t[i:i + 2] for i, ch in enumerate(t) if ch == '.')
+              if re.fullmatch(r'\d{3}\.\d', x) and t[i + 2:].strip('.') == '' and _speed_ok(float(x))}
+        if len(ok) == 1:
+            return ok.pop()
+    return v
+
+
+def _speed_ok(v):
+    return v is not None and 100 <= v <= LOSSY_SPEED_MAX
+
+
+def _join_digits(comps, k, scaled, lossy, all_dots=False):
+    """一個一個字塊由左到右認 → 球速（像 143.7 才算，不然 None）。all_dots：每個小點都留著，回傳字串（「14.3.7」）"""
     s = ''
     last_x = None
     for x, w, h, c in comps:
@@ -564,10 +603,12 @@ def _read_speed_mask(m, k, lossy):
             break
         if (scaled or lossy) and h <= 4 * k:
             # 糊的畫面小數點形狀不準：下半部的小點就當小數點（不在最前面）
-            if s and '.' not in s:
+            if s and ('.' not in s or all_dots):
                 s += '.'
                 last_x = x + w
             continue
+        if all_dots and w < 5 * k:
+            return ''     # 小雜點是「3」斷掉的一角、剩下的看起來像「1」（133.6 → 113.6）：這麼窄的不是完整的數字，不猜
         v = cv2.resize(c.astype(np.float32), (10, 14), interpolation=cv2.INTER_AREA)
         by = {}
         for ch, rep, tw, th in _templates()['ldigit' if lossy else 'digit']:
@@ -593,6 +634,8 @@ def _read_speed_mask(m, k, lossy):
             continue  # 小數點不會在最前面
         s += best[0]
         last_x = x + w
+    if all_dots:
+        return s
     return float(s) if re.fullmatch(r'\d{2,3}\.\d', s) else None
 
 

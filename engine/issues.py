@@ -177,7 +177,7 @@ def collect(game_dir, db_folder=None, source=''):
                 issues.append(make_issue('new_pitch', idx, tm, name, _f(r.get('name_score')), _card_img(gd, idx), source=source))
             elif not name:
                 issues.append(make_issue('no_pitch_name', idx, tm, '', _f(r.get('name_score')), _card_img(gd, idx), source=source))
-            sp = _f(r.get('speed'))
+            sp = _f(r.get('speed') or r.get('speed_raw'))      # 14.3 這種讀紀錄時當作沒讀到（v2.0.83），報告照樣寫讀到什麼
             if sp is None:
                 issues.append(make_issue('no_speed', idx, tm, '', None, _card_img(gd, idx), source=source))
             elif not SPEED_MIN <= sp <= SPEED_MAX:

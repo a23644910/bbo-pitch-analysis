@@ -53,6 +53,8 @@ FIELDS = [
     ('vcard_pitch_nowrong', '影片字卡 球種沒有認錯'),
     ('vcard_speed', '影片字卡 球速'),
     ('vcard_speed_nowrong', '影片字卡 球速沒有讀錯'),
+    ('card_reread', '字卡 球速（收尾換讀法）'),
+    ('card_reread_nowrong', '字卡 球速（收尾換讀法）沒有讀錯'),
     ('who_pitch_slot', '誰投（位置）'),
     ('who_bat_slot', '誰打（位置）'),
     ('who_pitch_player', '投手是誰（一人一個編號）'),
@@ -82,6 +84,18 @@ def eval_cards(stats, errors):
         add(stats, errors, 'card_pitch', tag, r['pitch'], got_name)
         ok_speed = got_speed is not None and abs(got_speed - float(r['speed'])) < 0.05
         add(stats, errors, 'card_speed', tag, r['speed'], got_speed, ok_speed)
+        _reread(stats, errors, tag, card, r['speed'])
+    # 桌機放大的畫面、比賽當下真的沒讀到球速的字卡（12/14～12/22，v2.0.83）
+    with open(os.path.join(BASE, 'cards_blur.csv'), encoding='utf-8') as f:
+        for r in csv.DictReader(f):
+            _reread(stats, errors, r['file'], imread(os.path.join(BASE, 'cards_blur', r['file'])), r['speed'])
+
+
+def _reread(stats, errors, tag, card, want):
+    v = CR.reread_speed(card, (0, 0, card.shape[1], card.shape[0]), 1.0)
+    ok = v is not None and abs(v - float(want)) < 0.05
+    add(stats, errors, 'card_reread', tag, want, v, ok)
+    add(stats, errors, 'card_reread_nowrong', tag, want, v, ok or v is None)
 
 
 def eval_video_cards(stats, errors):

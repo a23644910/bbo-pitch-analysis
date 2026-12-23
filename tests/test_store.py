@@ -179,7 +179,7 @@ import labels  # noqa: E402
 assert labels.fix_speed('47.2') == '147.2' and labels.fix_speed(65.3) == 165.3 and labels.fix_speed(99.9) == 199.9
 assert labels.fix_speed('14.3') == '14.3' and labels.fix_speed('155.0') == '155.0' and labels.fix_speed('') == '' and labels.fix_speed(None) is None
 _sr = [{'speed': '47.2'}, {'speed': '14.3'}, {'speed': '152.0'}, {'speed': ''}]
-assert labels.apply_speed_rows(_sr) == 1 and _sr[0] == {'speed': '147.2', 'speed_raw': '47.2'} and _sr[1]['speed'] == '14.3'
+assert labels.apply_speed_rows(_sr) == 2 and _sr[0] == {'speed': '147.2', 'speed_raw': '47.2'} and _sr[1] == {'speed': '', 'speed_raw': '14.3'}   # 14.3＝少讀一個數字 → 當作沒讀到（v2.0.83）
 _ap = os.path.join(main, 'all_pitches.csv')
 with open(_ap, encoding='utf-8-sig') as f:
     _rows = list(csv.DictReader(f))
