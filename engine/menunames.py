@@ -186,7 +186,7 @@ def run(apply=False, log=print, rows=None):
     """以前的場次全部看一次 → (取了幾個, 報告用的幾行)"""
     if rows is None:
         import store
-        rows = store.load(include_other=True)
+        rows = store.load(include_other=True, include_watch=True)
     props, conflicts = from_rows(rows, db_folders())
     n = 0
     if apply:

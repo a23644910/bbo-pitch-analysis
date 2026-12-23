@@ -211,8 +211,9 @@ def fill_multi(rows):
     multi = [r for r in rows if r.get('mode') == 'multi']
     if not multi:
         return rows
+    watching = any(r.get('pitcher_side') == 'watch' for r in multi)      # 觀戰（v2.0.81）：沒有「你們這隊」，只補位置和玩家
     me_side = Counter(r['me_row'] for r in multi if r.get('me_row')).most_common(1)
-    me_side = me_side[0][0] if me_side else None
+    me_side = me_side[0][0] if me_side and not watching else None
     my_slot = Counter(r['pitcher_slot'] for r in multi if r.get('pitcher_side') == 'me' and r.get('pitcher_slot')).most_common(1)
     my_slot = my_slot[0][0] if my_slot else None
     card = {}

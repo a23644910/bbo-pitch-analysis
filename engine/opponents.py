@@ -3,7 +3,7 @@
 
 比賽當下記的球（all_pitches.csv）＋自己直播讀出來的球（SQLite，source=video_own）合在一起，
 用接好的編號（store.load：影片的投手卡／玩家 → 平常比賽的編號）分到每個對手（玩家 U／S）和每張投手卡（P）。
-別人的影片（video_other）不算。
+別人的影片（video_other）不算。觀戰的球（v2.0.81）要 include_watch 才給：只給對手檔案看，不拿去預測、建議框。
 
 - load()：所有的球（每一球有 card、pitcher_u、batter_u＝接好的編號；影片裡接不上的是「space:編號」）。
 - VideoMatcher：比賽中遇到的投手卡／玩家，在這台電腦的影片資料庫裡還沒接上的，當下比一次名字條
@@ -22,12 +22,12 @@ import paths
 MIN_MIX = 5          # 有球種的球少於這個數就不算比例（只寫幾球）
 
 
-def load(db_folder=None):
-    """所有的球（比賽當下＋自己的直播）。SQLite 讀不到就只讀 all_pitches.csv"""
+def load(db_folder=None, include_watch=False):
+    """所有的球（比賽當下＋自己的直播；include_watch 再加觀戰的）。SQLite 讀不到就只讀 all_pitches.csv"""
     db_folder = db_folder or paths.DB
     try:
         import store
-        return store.load(db_folder, include_other=False)
+        return store.load(db_folder, include_other=False, include_watch=include_watch)
     except Exception as e:      # 資料庫壞掉不能讓 HUD 開不起來
         print(f'[對手檔案] 讀直播資料失敗，只用比賽當下的紀錄：{e}')
     rows = []
@@ -239,8 +239,9 @@ def profile(rows, card_info=None):
     rows = [r for r in rows if r.get('result') in ('STRIKE', 'BALL', 'CONTACT')]
     prev = [r for r in rows if r.get('game') != 'now']        # game='now'：這場（還沒放進資料庫）
     games = sorted({r.get('game') or '' for r in prev} - {''})
-    n_video = sum(1 for r in prev if str(r.get('source', '')).startswith('video'))
-    out = {'games': len(games), 'n': len(prev), 'n_now': len(rows) - len(prev), 'n_video': n_video,
+    n_watch = sum(1 for r in prev if r.get('pitcher_side') == 'watch')      # n 球裡觀戰看到的（v2.0.81）
+    n_video = sum(1 for r in prev if str(r.get('source', '')) == 'video_own')
+    out = {'games': len(games), 'n': len(prev), 'n_now': len(rows) - len(prev), 'n_video': n_video, 'n_watch': n_watch,
            'last': max((_date(g) for g in games), default=''), 'cards': [], 'mix': [], 'first': None, 'two': None}
     cards = Counter(r.get('card') or r.get('pitcher_id') for r in rows if r.get('card') or r.get('pitcher_id'))
     for c, n in cards.most_common(3):

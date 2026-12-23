@@ -58,6 +58,17 @@ def is_cpu_dir(g):
     return is_cpu_game(rows, cpus)
 
 
+def is_watch_dir(g):
+    """這個場次整個都在觀戰（v2.0.81）→ 不放、不學（一半打一半觀戰的：學的時候只拿掉觀戰的球，build_release_model.load_game）"""
+    import watch
+    try:
+        with open(os.path.join(g, 'pitches.csv'), encoding='utf-8-sig') as f:
+            rows = list(csv.DictReader(f))
+    except (OSError, ValueError):
+        return False
+    return bool(rows) and not watch.own(rows)
+
+
 def _ok_local(g):
     if g.rstrip('\\/').endswith('_2.0.18') or not os.path.isdir(g):
         return False
@@ -69,7 +80,7 @@ def _ok_local(g):
                 return False
     except (OSError, ValueError):
         pass
-    return not is_cpu_dir(g)
+    return not is_cpu_dir(g) and not is_watch_dir(g)
 
 
 def local_dirs():

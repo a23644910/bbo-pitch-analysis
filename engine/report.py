@@ -329,7 +329,7 @@ def listing_html(rows):
     out = ['<details><summary>逐球紀錄</summary><table class="small"><tr><th>#</th><th>時間</th><th>局</th>'
            '<th>投</th><th>投手</th><th>球數</th><th>結果</th><th>球種</th><th>球速</th><th>位置</th><th>天氣</th><th>風</th></tr>']
     for r in rows:
-        side = {'opp': '對手', 'me': '我', 'mate': '隊友'}.get(r.get('pitcher_side'), '?')
+        side = {'opp': '對手', 'me': '我', 'mate': '隊友', 'watch': '觀戰'}.get(r.get('pitcher_side'), '?')
         if r.get('pitcher_slot'):
             side += r['pitcher_slot']
         cnt = f"{r.get('balls', '?')}-{r.get('strikes', '?')}"
@@ -354,19 +354,22 @@ def make_report(csv_path, html_path=None, title=None, db_folder=None):
     opp = [r for r in rows if r.get('pitcher_side') == 'opp']
     me = [r for r in rows if r.get('pitcher_side') == 'me']
     mate = [r for r in rows if r.get('pitcher_side') == 'mate']
-    unk = len(rows) - len(opp) - len(me) - len(mate)
+    seen = [r for r in rows if r.get('pitcher_side') == 'watch']      # 觀戰（v2.0.81）
+    unk = len(rows) - len(opp) - len(me) - len(mate) - len(seen)
     t0 = rows[0]['time'][:8] if rows else ''
     t1 = rows[-1]['time'][:8] if rows else ''
     title = title or 'BBO 賽後摘要'
     body = (f'<h1>{html.escape(title)}</h1>'
             f'<div class="muted small">{t0} – {t1}｜共 {len(rows)} 球（對手 {len(opp)}、你 {len(me)}'
             f'{f"、隊友 {len(mate)}" if mate else ""}'
+            f'{f"、觀戰 {len(seen)}" if seen else ""}'
             f'{f"、不確定 {unk}" if unk else ""}）</div>'
             f'<div class="muted small">球種、球速只有沒被打到的球才有（字卡）；「擊」＝打到的球。'
             f'{" 跨場累積請看 db 資料夾的 report.html。" if db_folder else ""}</div>'
-            + side_section(opp, '對手投球', db_folder, chase=True)
-            + side_section(me, '你投球', db_folder, chase=False)
+            + (side_section(opp, '對手投球', db_folder, chase=True) if opp or not seen else '')
+            + (side_section(me, '你投球', db_folder, chase=False) if me or not seen else '')
             + (side_section(mate, '隊友投球', db_folder, chase=False) if mate else '')
+            + (side_section(seen, '觀戰（兩隊投球）', db_folder, chase=False) if seen else '')
             + listing_html(rows))
     with open(html_path, 'w', encoding='utf-8') as f:
         f.write(page(title, body))

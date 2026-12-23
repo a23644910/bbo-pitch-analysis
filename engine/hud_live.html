@@ -81,6 +81,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 .lrn small{display:block;font-weight:700;font-size:13px;opacity:.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lrn div{min-width:0;flex:1}
 </style>
+<div class="lrn" id="wat" hidden role="status"><span class="ic">🔭</span><div><span>觀戰中</span><small>另外記，不算進你的紀錄和建議框</small></div></div>
 <div class="lrn" id="lrn" hidden role="status" aria-live="polite"><span class="ic" id="lrn-ic"></span><div><span id="lrn-t"></span><small id="lrn-s"></small></div></div>
 <nav class="tabs" id="tabs" aria-label="分頁"></nav>
 
@@ -312,6 +313,7 @@ function renderTop(){
   const sb=st.d&&st.d.sb;
   $('inn').innerHTML=sb?`${sb.inning??'?'}局${esc(sb.half||'')}<span class="sc num">${sb.score_away??'-'}:${sb.score_home??'-'}</span>`:'';
   $('offmsg').innerHTML=(st.d&&st.d.mode==='multi'?'你們這隊在守備':'你在投球')+'<br><span class="muted">輪到你打擊時自動切回；「對手」頁可以看這場的對手</span>';
+  $('wat').hidden=!(st.d&&st.d.watch);
   $('dot').classList.toggle('bad',!st.ok); document.body.classList.toggle('lostmode',!st.ok);
   const L=(k,n,on)=>`<span class="lt ${k}">${k}${Array.from({length:n},(_,i)=>`<b class="${i<on?'on':''}"></b>`).join('')}</span>`;
   $('lights').innerHTML=L('B',3,st.balls)+L('S',2,st.strikes)+L('O',2,st.outs);
@@ -425,7 +427,7 @@ function renderOpp(){
   if(!O.length){ el.innerHTML='<p class="empty">還沒認出這場的對手：開場看到左右隊伍欄（2v2）或記分板上的名字（1v1）後就會出現。</p>'; return; }
   const mixs=m=>m.map(([k,v])=>`${esc(k)} <b class="num">${v}%</b>`).join('、');
   el.innerHTML=O.map(o=>{
-    const head=`<div class="oh">${o.img?`<img src="${esc(o.img)}" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="om num">${o.n?`${o.games} 場 ${o.n} 球${o.last?`・${esc(o.last)}`:''}`:`第一次遇到${o.n_now?`・這場 ${o.n_now} 球`:''}`}</span></div>`;
+    const head=`<div class="oh">${o.img?`<img src="${esc(o.img)}" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="om num">${o.n?`${o.games} 場 ${o.n} 球${o.n_watch?`（觀戰 ${o.n_watch}）`:''}${o.last?`・${esc(o.last)}`:''}`:`第一次遇到${o.n_now?`・這場 ${o.n_now} 球`:''}`}</span></div>`;
     if(!o.n&&!o.n_now) return `<div class="opp">${head}</div>`;
     const cards=o.cards.length?`<div class="oc p2">${o.cards.map(c=>`<span>${c.bar?`<img src="${esc(c.bar)}" alt="${esc(c.name||'投手卡')}" onload="refitOpp()" onerror="this.outerHTML='<i>${c.video?'直播裡的卡':'投手卡'}</i>'">`:'<i>直播裡的卡</i>'}<b class="num">${c.n}</b></span>`).join('')}</div>`:'';
     const L=[`<div class="ol"><b>招牌</b><span>${o.mix_n>=5?mixs(o.mix):`有球種的只有 ${o.mix_n} 球`}</span></div>`];
