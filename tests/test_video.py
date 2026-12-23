@@ -171,3 +171,31 @@ for side_sb, want in (({}, ('0', '0')), ({'visible': True, 'batting': 'home', 'm
     assert got == want, (side_sb, got, tk.rows[-1].get('pitcher_side'))
 bcol.read_card = _orig_read_card
 print('你自己的框測試通過（◎ 前那張找到左上那格；我們守備時不找）')
+
+# 5. 沒有樣板的球種不要硬套成只有後半一樣的（v2.0.82；觀戰「羅爾伸卡」7 球讀成「高津伸卡」）：把「V-二縫」的樣板拿掉，不可以變成「H-二縫」
+import cardreader as cr  # noqa: E402
+tpl = cr._templates()
+vc = {f: cv2.copyMakeBorder(cv2.imdecode(np.fromfile(os.path.join(BASE, 'video_cards', f), np.uint8), cv2.IMREAD_COLOR),
+                            30, 30, 30, 30, cv2.BORDER_REPLICATE)
+      for f in ('bbo_20261208_211531_p0121.png', 'bbo_20261208_211531_p0291.png', 'bbo_20261130_000215_p0155.png')}
+
+
+def _read_vc():
+    return [cr.read_card(im, ui_scale=1.0, lossy=True, allow_new=False)['pitch'] for im in vc.values()]
+
+
+assert _read_vc() == ['V-二縫'] * 3, _read_vc()
+keep = {k: tpl[k] for k in ('name', 'vname', 'lname')}
+half = cr.LOSSY_HALF_NAME
+try:
+    for k in keep:
+        tpl[k] = [x for x in keep[k] if x[0] != 'V-二縫']
+    got_new = _read_vc()
+    cr.LOSSY_HALF_NAME = 0.0
+    got_old = _read_vc()
+finally:
+    tpl.update(keep)
+    cr.LOSSY_HALF_NAME = half
+assert got_old == ['H-二縫'] * 3, got_old          # 以前會硬套
+assert got_new == [None] * 3, got_new              # 現在留空（正式讀的時候變成「新球種N」，打完 Gemini 取名）
+print('沒樣板的球種不硬套測試通過（V-二縫 樣板拿掉：以前讀成 H-二縫、現在留空）')

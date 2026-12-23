@@ -1197,10 +1197,23 @@ def run(args, source, hotkeys=None):
         for _, rs_ in (split_games(tracker.rows, 'x') if tracker.rows else []):
             same_dups += outcome.same_pitch_dups(rs_)
         if same_dups:
-            ids_ = {id(r) for r in same_dups}
-            tracker.rows[:] = [r for r in tracker.rows if id(r) not in ids_]
+            tracker.rows[:] = outcome.remove(tracker.rows, same_dups)
             print(f"[紀錄] 同一球記了兩筆：拿掉 {len(same_dups)} 筆（第 {'、'.join(str(r.get('idx')) for r in same_dups)} 球；"
                   f"按 TAB 蓋住字卡、藍圈不見又出現時會這樣）")
+        echo, carried = [], []     # v2.0.82：全壘打後多記的假球；打席中途換投手、記分板暫時歸零的球數
+        try:
+            for _, rs_ in (split_games(tracker.rows, 'x') if tracker.rows else []):
+                bad_ = outcome.echo_balls(rs_)
+                echo += bad_
+                carried += outcome.carry_counts([r for r in rs_ if not any(r is x for x in bad_)])
+        except Exception as e:     # 存檔最重要：這段出錯就不改（store.load 讀的時候還會再整理一次）
+            print(f"[紀錄] 假球／換投手球數沒整理：{e}")
+            echo = []
+        if echo:
+            tracker.rows[:] = outcome.remove(tracker.rows, echo)
+            print(f"[紀錄] 打出去之後（多半是全壘打）多記的假球：拿掉 {len(echo)} 筆（第 {'、'.join(str(r.get('idx')) for r in echo)} 球）")
+        if carried:
+            print(f"[紀錄] 打席中途換投手、記分板暫時歸零：{len(carried)} 球改成換人前的球數（第 {'、'.join(str(r.get('idx')) for r in carried)} 球）")
         meta = {
             "version": VERSION, "source": getattr(source, "name", "?"),
             "window_title": getattr(source, "title", None), "frame_size": frame_size,
@@ -1222,6 +1235,8 @@ def run(args, source, hotkeys=None):
             "stale_dropped": tracker.stale_dropped,    # v2.0.81：記分板很久沒看到、沒讀到字卡、不記的次數
             "watch_pitches": sum(1 for r in tracker.rows if r.get('pitcher_side') == watch.SIDE),    # v2.0.81：觀戰的球
             "same_pitch_dropped": len(same_dups),  # v2.0.72：同一球記了兩筆、拿掉的
+            "echo_dropped": [r.get('idx') for r in echo],           # v2.0.82：全壘打後多記的假球（第幾球）
+            "count_carried": [r.get('idx') for r in carried],       # v2.0.82：記分板寫 0-0、改成換投手前的球數（第幾球）
             "count_events": c_idx, "tab": tab_idx, "manual": man_idx,
             "files": writer.files, "mb": round(writer.bytes / 1048576, 1), "dropped": writer.dropped,
         }
