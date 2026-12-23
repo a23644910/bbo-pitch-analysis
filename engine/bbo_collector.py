@@ -1403,6 +1403,13 @@ def run(args, source, hotkeys=None):
                         print(f"[紀錄] {x}")
                 except Exception as e:
                     print(f"[紀錄] 打出去的結果沒算成：{e}")
+                try:   # v2.0.85：這場框對到球幾成（運氣還是不對盤）、連續沒對到時追了幾球
+                    import learn
+                    for x in learn.miss_game_lines(opponents.load(db.folder), {gid for gid, _ in games}):
+                        cover_lines.append(x)
+                        print(f"[紀錄] {x}")
+                except Exception as e:
+                    print(f"[紀錄] 對到球幾成沒算成：{e}")
                 with open(os.path.join(out_dir, "guess.json"), "w", encoding="utf-8") as f:
                     json.dump(gr, f, ensure_ascii=False)
             except Exception as e:

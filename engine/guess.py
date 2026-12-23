@@ -293,6 +293,80 @@ class Suggester:
         return out
 
 
+STREAK_N = 4            # 連續幾球框沒對到球才提醒（v2.0.85）
+STREAK_NEAR = 1.05      # 對到＝球離框中心不到這麼多個半框（跟 COVER_GOOD 一樣）
+
+
+class Streak:
+    """連續對不到球（v2.0.85，使用者 12/23：「連續幾球都打不到，就會被他的配球牽著走、很急躁、容易被釣到」）。
+    只看你自己打擊、出手前看得到框的球，一球一球 feed（照時間）；打到球（界外、打進場）也算對到。
+    12/23 用 34 場算：連續沒對到之後，下一球對到的機會沒有變差（多半是運氣），變的是你——好球帶外多揮 1.5～2 倍
+    （兩好球前 17% → 27%、兩好球 22% → 41%；換 8 種算法，兩好球前都變多：15～23% → 26～34%）。
+    → tip() 給手機一行小字：先固定一個角、沒進框別揮；這段期間又追了好球帶外（chase）才變明顯。兩好球不提醒（好球帶內一定要揮）。"""
+
+    def __init__(self):
+        self.game = None
+        self._reset()
+
+    def _reset(self):
+        self.n = 0              # 現在連續幾球沒對到
+        self.hot = False        # 連續沒對到 STREAK_N 球以上之後，又追了好球帶外
+        self.chased = 0         # 這場追了幾球好球帶外（含兩好球）
+
+    def feed(self, r, game=None):
+        """→ 這一球 {'before': 投之前連續幾球沒對到, 'two': 兩好球, 'hit': 對到, 'out': 明顯好球帶外（None＝打出去、不知道）,
+        'chase': 追了, 'swing': 揮了（None＝不知道）, 'contact'}；不是你打擊、看不到框、落點不可靠 → None"""
+        if r.get('pitcher_side') not in ('opp', '', None):
+            return None
+        m = mybox(r)
+        if not m or m[1] != 'pre':
+            return None
+        g = game or r.get('game') or f"live{r.get('game_no') or 1}"
+        if g != self.game:
+            self.game = g
+            self._reset()
+        from report import CHASE_MARGIN, outside, reliable_loc
+        contact = r.get('result') == 'CONTACT'
+        if not contact and not reliable_loc(r):
+            return None
+        d = None if contact else off_box(r, m[0])[0]
+        if not contact and d is None:
+            d = 9.0                              # 離好球帶很遠的球：量不到幾個半框，一定沒對到
+        out = None if contact else bool(outside(r, CHASE_MARGIN))
+        two = _lvl_two(r.get('strikes'))
+        e = {'before': self.n, 'two': two, 'hit': contact or d <= STREAK_NEAR, 'out': out, 'contact': contact,
+             'chase': bool(out) and r.get('result') == 'STRIKE', 'game': g, 'r': r}
+        if contact:
+            e['swing'] = True
+        elif e['chase']:
+            e['swing'] = True                    # 好球帶外卻是好球＝一定有揮
+        else:
+            sw = str(r.get('swing') or '')
+            e['swing'] = {'1': True, '0': False}.get(sw)
+        if e['chase']:
+            self.chased += 1
+            if self.n >= STREAK_N:
+                self.hot = True
+        if e['hit']:
+            self.n, self.hot = 0, False
+        else:
+            self.n += 1
+        return e
+
+    def tip(self, strikes=None):
+        """手機那一行：{'n': 連續幾球, 'chased': 這場追了幾球, 'hot': 要不要明顯}；不用提醒 → None"""
+        if self.n < STREAK_N or _lvl_two(strikes):
+            return None
+        return {'n': self.n, 'chased': self.chased, 'hot': self.hot}
+
+
+def _lvl_two(s):
+    try:
+        return int(float(s)) >= 2
+    except (TypeError, ValueError):
+        return False
+
+
 def me_ids(rows):
     """你是哪個（些）打者編號：出手前看得到框的打者（只有你自己的看得到）；
     舊資料再加上「有框、沒打出去」的打者（隊友的框只有打出去時看得到）"""
