@@ -51,6 +51,8 @@ jobs:
         run: python tests/test_cardfamily.py
       - name: 你猜 vs 程式猜（你自己的框）
         run: python tests/test_guess.py
+      - name: 連續對不到球（先穩住、運氣還是不對盤；v2.0.85）
+        run: python tests/test_streak.py
       - name: 對手的配球習慣（建議框、好球帶內）
         run: python tests/test_habits.py
       - name: TAB 卡片（投手左右投）
@@ -83,3 +85,5 @@ jobs:
         run: python tests/test_backfill.py
       - name: 一個問題一張 GitHub 工作單（v2.0.79）
         run: python tests/test_tickets.py
+      - name: 筆電清楚畫面：只差一個字的球種、9 級風
+        run: python tests/test_laptop_read.py

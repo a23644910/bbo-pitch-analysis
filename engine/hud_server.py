@@ -120,6 +120,7 @@ class HudServer:
         self.sug = guess.Suggester()      # 建議放框（跟賽後比的「程式猜」同一個算法）
         self.hab = habits.Habits()        # 對手的配球習慣（v2.0.74：建議框、好球帶內 % 照這個調）
         self.boxsize = guess.BoxSize()    # 你的框現在多大（v2.0.76：兩好球蓋兩個角還是猜角）
+        self.streak = guess.Streak()      # v2.0.85：你連續幾球框沒對到球 →「先穩住」那一行（只看這次的球）
         self.shown = {}                   # 手機上顯示過的建議（第幾球, 壞, 好）→ 記進那一球（v2.0.76）
         self.mvp = None                   # 每張卡每個球種最後怎麼跑（v2.0.43，movement.Profile）
         self.timing = None                # v2.0.77：你打哪些球種常太早按（movement.Timing）→「下一球」寫「晚點按」
@@ -430,6 +431,10 @@ class HudServer:
                 c = r.get('pitcher_id')
                 habits.feed(r, self.sug, self.pred, self.hab, self.pred.family, cards=self._cards(c) if c else None)
                 self.boxsize.feed(r)
+                try:
+                    self.streak.feed(r)
+                except Exception as e:
+                    print(f'[手機] 連續沒對到沒算成：{e}')
                 shown = self.shown.get((i, _int(r.get('balls')), _int(r.get('strikes'))))
                 if shown and not r.get('sug_box'):     # 這一球投之前手機上顯示的建議（手機有開才有）
                     r.update(shown)
@@ -473,6 +478,8 @@ class HudServer:
                                        and (not player or (r.get('pitcher_player') or player) == player))
         except Exception as e:
             print(f'[手機] 預測下一球失敗：{e}')
+        if live['side'] == 'bat' and not self.watching and self.streak.game in (None, f'live{gno}'):
+            out['streak'] = self.streak.tip(sb.get('strikes'))     # v2.0.85：連續沒對到 → 先穩住、別追
         try:   # 建議放框：這張卡（＋同選手的卡）在這個球數群最常來的那一格，再照這個人的配球習慣調（v2.0.74）
             if pid and sb.get('balls') is not None and sb.get('strikes') is not None:
                 cards = self._cards(pid)

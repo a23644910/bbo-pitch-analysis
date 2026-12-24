@@ -109,6 +109,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
 .zin.low{border-color:var(--warn);color:var(--warn)}
 .late{color:var(--warn);font-weight:700}
 .zin.high{border-color:var(--keep);color:var(--keep)}
+.stk{margin:0 0 4px;font-size:15px;font-weight:700;color:var(--dim);flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stk.hot{font-size:15px;color:var(--warn);border:2px solid var(--warn);border-radius:8px;padding:4px 8px}
 .btip{margin:0 0 4px;font-size:16px;font-weight:700;border-radius:8px;padding:4px 10px;flex:none;border:2px solid var(--box);display:flex;align-items:baseline;gap:8px;white-space:nowrap;overflow:hidden}
 .btip>b{font-size:20px;color:var(--box)}
 .btip .bp{margin-left:auto;font-size:14px;color:var(--dim);flex:none}
@@ -124,6 +126,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Noto Sans TC
   <p class="big" id="loc-top"></p>
   <p class="zin" id="loc-zin" hidden></p>
   <p class="btip" id="loc-box" style="display:none"></p>
+  <p class="stk" id="loc-stk" hidden></p>
   <div class="zwrap"><div class="z5" id="z5"></div></div>
   <div class="filt" id="filt"></div>
   <p class="muted oneline" id="loc-note"></p>
@@ -350,6 +353,11 @@ function renderLoc(){
     bt.style.display=''; bt.innerHTML=`建議框 <b>${boxName(B.col,B.row)}</b>${cv||wy?`<span class="bw">${cv}${wy}</span>`:''}<span class="bp">${B.n>=5&&B.pct!=null?`<b class="num">${B.pct}%</b>`:'樣本少'}</span>`; }
   else bt.style.display='none';
   $('loc-note').textContent=`${tot} 球｜好球帶外 ${pct(out,tot)}%｜粗框＝好球帶${B?'、淡藍框＝建議放框':'，外圈是好球帶外'}`;
+  // v2.0.85：連續沒對到球 → 先穩住（小字）；這段期間又追了好球帶外才變明顯。兩好球不寫（好球帶內一定要揮）
+  const S=st.d&&st.d.streak, sk=$('loc-stk');
+  if(S&&!st.defense){ sk.hidden=false; sk.className='stk'+(S.hot?' hot':'');
+    sk.innerHTML=S.hot?`先穩住！追了 <span class="num">${S.chased}</span> 球好球帶外，沒進框別揮`:`連 <span class="num">${S.n}</span> 球沒對到・固定一個角，沒進框別揮`; }
+  else sk.hidden=true;
   fitZone();
 }
 function renderMix(){

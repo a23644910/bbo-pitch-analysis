@@ -584,6 +584,104 @@ def late_pitch_lines(rows):
     return out
 
 
+# ---------------------------------------------------------------- 連續對不到球（v2.0.85，工作單 #20）
+MISS_MIN = 20           # 這場兩好球前（看得到框）至少幾球才說運氣還是不對盤
+MISS_BASE_MIN = 100     # 以前的球不夠這麼多：平常對到幾成用 MISS_P
+MISS_P = 0.27           # 12/23 34 場：兩好球前框對到球 27%（打到球也算對到）
+MISS_SAME = 0.05        # 跟平常差不到 5 個百分點＝差不多
+MISS_LUCK = 0.05        # 純運氣也有這麼大的機會這麼低 → 算運氣範圍內
+MISS_FOE = 0.01         # 同一個對手 2 場以上合起來低到這樣才說「可能不對盤」
+
+
+def miss_events(rows):
+    """每一場照時間 feed（guess.Streak）→ [一球一筆]，只有你打擊、出手前看得到框的球"""
+    import guess
+    by = defaultdict(list)
+    for r in rows:
+        by[(r.get('source'), r.get('game') or f"live{r.get('game_no') or 1}")].append(r)
+    out = []
+    for (_, g), rs in by.items():
+        s = guess.Streak()
+        for r in sorted(rs, key=lambda r: _f(r.get('unix_time')) or 0.0):
+            e = s.feed(r, game=g)
+            if e:
+                out.append(e)
+    return out
+
+
+def _low(k, n, p):
+    """每球對到的機會是 p，n 球只對到 k 球以下的機率（二項分布）"""
+    return sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k + 1))
+
+
+def _rate(xs):
+    xs = [bool(x) for x in xs if x is not None]
+    return sum(xs), len(xs)
+
+
+def miss_lines(rows):
+    """學習報告：平常 vs 連續 4 球以上沒對到時——追好球帶外、揮了打到、下一球對到（看手機的提醒有沒有用）"""
+    import guess
+    ev = miss_events(rows)
+    if len(ev) < 50:
+        return []
+    out = []
+    for name, sel in (('平常', [e for e in ev if e['before'] < guess.STREAK_N]),
+                      (f'連續 {guess.STREAK_N} 球以上沒對到', [e for e in ev if e['before'] >= guess.STREAK_N])):
+        a = _rate(e['chase'] for e in sel if e['out'] and not e['two'])
+        a2 = _rate(e['chase'] for e in sel if e['out'] and e['two'])
+        b = _rate(e['contact'] for e in sel if e['swing'])
+        c = _rate(e['hit'] for e in sel if not e['two'])
+        out.append(f"{name}：追好球帶外 兩好球前 {_pct(*a)}（{a[0]}/{a[1]}）、兩好球 {_pct(*a2)}（{a2[0]}/{a2[1]}）、揮了打到 {_pct(*b)}（{b[0]}/{b[1]}）、"
+                   f"兩好球前框對到球 {_pct(*c)}（{c[0]}/{c[1]}）")
+    return ['你連續對不到球的時候（只算你打擊、出手前看得到框）：' + '｜'.join(out)]
+
+
+def miss_game_lines(rows, only):
+    """賽後摘要：only 這幾場，每場一行——框對到球幾成、是不是運氣範圍內、連續沒對到時追了幾球。
+    「可能不對盤」要同一個對手遇過 2 場以上、合起來還是低到不像運氣才說；不然只說看不出來"""
+    import guess
+    ev = miss_events(rows)
+    by = defaultdict(list)
+    for e in ev:
+        by[e['game']].append(e)
+    foe = defaultdict(lambda: defaultdict(list))          # 對手 → 場次 → 對到沒有
+    for e in ev:
+        u = e['r'].get('pitcher_u') or e['r'].get('pitcher_player')
+        if u and not e['two']:
+            foe[u][e['game']].append(e['hit'])
+    out = []
+    for g in [g for g in by if g in only]:
+        es = by[g]
+        k, n = _rate(e['hit'] for e in es if not e['two'])
+        if not n:
+            continue
+        rest = _rate(e['hit'] for h, xs in by.items() if h != g for e in xs if not e['two'])
+        p = rest[0] / rest[1] if rest[1] >= MISS_BASE_MIN else MISS_P
+        t = f"框對到球（兩好球前）{k}/{n}＝{_pct(k, n)}，平常 {100 * p:.0f}%"
+        if n < MISS_MIN:
+            t += '：球數少，還看不出來'
+        elif k / n >= p - MISS_SAME:
+            t += '：跟平常差不多' if k / n < p + MISS_SAME else '：比平常好'
+        elif _low(k, n, p) >= MISS_LUCK:
+            t += '：比平常低，但多半是運氣'
+        else:
+            bad = 0
+            for u, gs in foe.items():
+                if g in gs and len(gs) >= 2:
+                    xs = [x for v in gs.values() for x in v]
+                    if len(xs) >= 2 * MISS_MIN and _low(sum(xs), len(xs), p) < MISS_FOE:
+                        bad += 1
+            t += (f"：可能不對盤（{bad} 個對手遇過 2 場以上都對不到，看下面他的配球習慣）" if bad else
+                  '：低到不太像運氣，但同一個對手的球還不夠，不能說是不對盤')
+        ch = [e for e in es if e['chase']]
+        hot = [e for e in ch if e['before'] >= guess.STREAK_N]
+        if ch:
+            t += f"｜追了 {len(ch)} 球好球帶外" + (f"，{len(hot)} 球是在連續 {guess.STREAK_N} 球以上沒對到之後" if hot else '')
+        out.append(t)
+    return out
+
+
 def _rank_corr(x, y):
     if len(x) < 5:
         return float('nan')
@@ -979,6 +1077,10 @@ def report(rows, family=None, model_line=''):
         lines += ['- ' + x for x in late_pitch_lines(rows)]          # v2.0.77：常太早按的球種
     except Exception as e:
         lines.append(f'- 常太早按的球種沒算成：{e}')
+    try:
+        lines += ['- ' + x for x in miss_lines(rows)]                # v2.0.85：連續對不到球的時候有沒有追比較多
+    except Exception as e:
+        lines.append(f'- 連續對不到球沒算成：{e}')
     lines += ['- ' + x for x in pitch_key_lines(rows)]
     lines += [('  - ' + x.strip()) if x.startswith('  ') else '- ' + x for x in charge_lines(rows)]
     lines.append('')
