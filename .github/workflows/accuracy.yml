@@ -83,3 +83,5 @@ jobs:
         run: python tests/test_backfill.py
       - name: 一個問題一張 GitHub 工作單（v2.0.79）
         run: python tests/test_tickets.py
+      - name: 筆電清楚畫面：只差一個字的球種、9 級風
+        run: python tests/test_laptop_read.py

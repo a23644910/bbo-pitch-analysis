@@ -55,6 +55,22 @@ FIELDS = [
     ('vcard_speed_nowrong', '影片字卡 球速沒有讀錯'),
     ('card_reread', '字卡 球速（收尾換讀法）'),
     ('card_reread_nowrong', '字卡 球速（收尾換讀法）沒有讀錯'),
+    ('lcard_result', '筆電字卡 STRIKE/BALL'),
+    ('lcard_pitch', '筆電字卡 球種（有內建樣板的）'),
+    ('lcard_pitch_nowrong', '筆電字卡 球種沒有認錯'),
+    ('lcard_speed', '筆電字卡 球速'),
+    ('lcard_speed_nowrong', '筆電字卡 球速沒有讀錯'),
+    ('lcard_reread', '筆電字卡 球速（收尾換讀法）'),
+    ('lcard_reread_nowrong', '筆電字卡 球速（收尾換讀法）沒有讀錯'),
+    ('lsb_visible', '筆電記分板 有沒有'),
+    ('lsb_inning', '筆電記分板 局數'),
+    ('lsb_half', '筆電記分板 上/下'),
+    ('lsb_balls', '筆電記分板 B'),
+    ('lsb_strikes', '筆電記分板 S'),
+    ('lsb_outs', '筆電記分板 O'),
+    ('lsb_score_away', '筆電記分板 客隊分（jpg）'),
+    ('lsb_score_home', '筆電記分板 主隊分（jpg）'),
+    ('lsb_wind_speed', '筆電記分板 風速'),
     ('who_pitch_slot', '誰投（位置）'),
     ('who_bat_slot', '誰打（位置）'),
     ('who_pitch_player', '投手是誰（一人一個編號）'),
@@ -91,11 +107,55 @@ def eval_cards(stats, errors):
             _reread(stats, errors, r['file'], imread(os.path.join(BASE, 'cards_blur', r['file'])), r['speed'])
 
 
-def _reread(stats, errors, tag, card, want):
+def _reread(stats, errors, tag, card, want, field='card_reread'):
     v = CR.reread_speed(card, (0, 0, card.shape[1], card.shape[0]), 1.0)
     ok = v is not None and abs(v - float(want)) < 0.05
-    add(stats, errors, 'card_reread', tag, want, v, ok)
-    add(stats, errors, 'card_reread_nowrong', tag, want, v, ok or v is None)
+    add(stats, errors, field, tag, want, v, ok)
+    add(stats, errors, field + '_nowrong', tag, want, v, ok or v is None)
+
+
+def eval_laptop(stats, errors):
+    """筆電 1360×768 的清楚畫面（12/15～12/20 四場；雲端小包）。這條路（不放大、不模糊）以前沒有基準：改壞了抓不到。
+    字卡：比賽當下存的原圖（png），跟即時讀法一樣讀（不用 soft、不暫時命名）。
+      known=1＝內建樣板有這個球種；其他的是在使用者電腦上才學到的，這裡讀不到（None）是對的，但不能認成別的球種。
+    記分板：從整張畫面（jpg）裁下來 → 比分的黃字被 jpg 抹開，照讀影片的方式讀（lossy）；其他欄位跟即時讀法同一段程式。"""
+    base = os.path.join(BASE, 'laptop')
+    with open(os.path.join(base, 'cards.csv'), encoding='utf-8') as f:
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        card = imread(os.path.join(base, 'cards', r['file']))
+        h = CR.find_header(cv2.cvtColor(card, cv2.COLOR_BGR2GRAY))
+        res = name = sp = None
+        if h:
+            res, _, x, y, w = h
+            cx = x + w // 2
+            name, _ = CR.read_name(card[y + 34:y + 56, max(0, cx - 62):cx + 62], allow_new=False)
+            sp = CR.read_speed(card[y + 55:y + 78, max(0, cx - 62):cx + 62])
+        tag = 'laptop/' + r['file']
+        add(stats, errors, 'lcard_result', tag, r['result'], res)
+        if r['known'] == '1':
+            add(stats, errors, 'lcard_pitch', tag, r['pitch'], name)
+        add(stats, errors, 'lcard_pitch_nowrong', tag, r['pitch'], name, name is None or name == r['pitch'])
+        ok = sp is not None and abs(sp - float(r['speed'])) < 0.05
+        add(stats, errors, 'lcard_speed', tag, r['speed'], sp, ok)
+        add(stats, errors, 'lcard_speed_nowrong', tag, r['speed'], sp, ok or sp is None)
+        _reread(stats, errors, tag, card, r['speed'], 'lcard_reread')
+    with open(os.path.join(base, 'scoreboards.csv'), encoding='utf-8') as f:
+        labs = list(csv.DictReader(f))
+    game = None
+    for r in labs:                                   # 照時間排好的：局數用上下半交替推算，要依序讀
+        if r['game'] != game:
+            game = r['game']
+            SB._cinn.update(inn=None, half=None, cand=None, cnt=0, t=0.0, runs=None)
+            SB._compact = None
+        fn = f"c{int(r['idx']):04d}.png"
+        out = SB.read_scoreboard(imread(os.path.join(base, 'scoreboards', game, fn)), lossy=True)
+        tag = f'laptop/{game}/{fn}'
+        vis = r['visible'] == '1'
+        add(stats, errors, 'lsb_visible', tag, vis, bool(out.get('visible')))
+        if vis:
+            for k in ('inning', 'half', 'balls', 'strikes', 'outs', 'score_away', 'score_home', 'wind_speed'):
+                add(stats, errors, 'lsb_' + k, tag, r[k], out.get(k), str(out.get(k)) == r[k])
 
 
 def eval_video_cards(stats, errors):
@@ -256,6 +316,7 @@ def main(argv):
         eval_cards(stats, errors)
         eval_scoreboards(stats, errors)
         eval_video_cards(stats, errors)
+        eval_laptop(stats, errors)
         print('準確度基準（tests/baseline）')
     for k, name in FIELDS:
         if k in stats:
