@@ -34,7 +34,8 @@ LATE = 0.25          # 最後幾秒的變化
 JUMP = 140           # 往回追同一個圈：相鄰兩格最多跳幾像素
 STOP = 3             # 離落點幾像素內算停住了
 MIN_PTS = 6
-FIELDS = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis', 'mv_ta', 'rel_p', 'rel_left', 'rel_votes', 'ring_stop', 'ring_ok', 'path_f')
+FIELDS = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis', 'mv_ta', 'rel_p', 'rel_left', 'rel_votes', 'ring_stop', 'ring_ok', 'path_f',
+          'early_p', 'early_loc', 'early_left')      # v2.0.86：剛出現 0.1 秒就估（engine/early.py）
 BREAK_FROM = 0.35    # 轉彎：到達前 0.35→0.25 秒的方向直直走到到達那一刻，跟最後落點差多少（mv_bu、mv_bv）
 BIG = 2 / 3          # 轉 2 格以上（好球帶單位 0.67）算「位移大」
 REL_DT = 0.2         # 藍圈第一次看到後幾秒判斷
@@ -340,6 +341,11 @@ def fill(row, d):
         pf = path_shape(row, d)
         if pf:
             vals['path_f'] = pf
+    except Exception:
+        pass
+    try:      # v2.0.86：只用當時看得到的路線，看 0.1 秒就估落點、好壞球（只記錄；rel_p 照舊）
+        import early
+        vals.update(early.fill(row, d))
     except Exception:
         pass
     row.update(vals)
@@ -889,6 +895,11 @@ def exam(rows, hist=()):
                 res['p2'] += r['pitch'] in cand
         if _card(r) and r.get('pitch'):
             seen[_card(r)][r['pitch']] += 1
+    try:
+        import early
+        res['early'] = early.exam_line(rows)
+    except Exception:
+        res['early'] = ''
     return res
 
 
@@ -903,6 +914,8 @@ def exam_line(res):
         s += f"；判斷時離球到中位數 {st.median(res['left']):.2f} 秒"
     if res['pn']:
         s += f"；球種（這張卡投過的裡面挑）第一名 {100 * res['p1'] / res['pn']:.0f}%、前兩名 {100 * res['p2'] / res['pn']:.0f}%"
+    if res.get('early'):
+        s += '。' + res['early']
     return s
 
 

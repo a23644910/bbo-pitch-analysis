@@ -30,6 +30,9 @@ v2.0.57（P2-3／P2-4）：
 3. 最後把還沒整理過的場次（兩台的）整理成 GitHub issue（engine/digest.py；v2.0.79 起一個問題一張工作單，engine/tickets.py；
    不放玩家 ID）；--no-github 只寫草稿 learned\\digest_draft.md。--no-judge 不判讀。
 
+v2.0.86（工作單 #17）：出手判斷重學之後，剛出現 0.1 秒就估落點、好壞球的資料也重做（`retrain_early`，engine/early.py）：
+   同一批場次，最近 EXAM_GAMES 場輪流當考題；同一批球不比 rel_p 差、加了新場次也沒有變差，才換上 learned\\early_model.npz。
+
 v2.0.79（使用者 12/22：AI 分工接近自動）：寫報告之前先補以前場次的資料（engine/backfill.py，一次最多 3 分鐘；--no-backfill 不補）。
 """
 import os
@@ -49,6 +52,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tools', 'dev'))
 import paths  # noqa: E402
 import aftergame  # noqa: E402
 import movement  # noqa: E402
+import early  # noqa: E402
 import trainset  # noqa: E402
 import build_release_model as brm  # noqa: E402
 
@@ -220,6 +224,54 @@ def retrain(holdout=EXAM_GAMES, dry=False, log=print):
     return rec
 
 
+def retrain_early(holdout=EXAM_GAMES, dry=False, log=print):
+    """剛出現就估落點、好壞球（engine/early.py）：有沒學過的場次才重做；考過才換上 → 報告的一行（沒重做 ''）"""
+    dirs = sorted(game_dirs(), key=_stamp)
+    dst = early.model_path()
+    try:
+        known = set(early.Model(dst).games) if os.path.exists(dst) else set()
+    except Exception:          # 壞掉的檔：重做
+        known = set()
+    names = [os.path.basename(g) for g in dirs]
+    new = [n for n in names if n not in known]
+    if not new:
+        log('剛出現就估落點：沒有新的場次，不重做')
+        return ''
+    os.makedirs(paths.LEARNED, exist_ok=True)
+    tmp = os.path.join(paths.LEARNED, 'early_model.candidate.npz')
+    test = names[-max(1, holdout):]
+    res = early.build([(os.path.basename(g),) + brm.load_game(g) for g in dirs], tmp, test, known or None)
+    ok = bool(res) and not dry
+    ab = [x for x in res.values() if 'old' in x]
+    if ab and sum(x['new'] - x['old'] for x in ab) / sum(x['n'] for x in ab) < MIN_GAIN:
+        ok = False                          # 加了新場次變差（看 0.1、0.2 秒合起來）
+    last = res.get(max(res)) if res else None
+    if last and last['n_rel'] and (last['new_rel'] - last['rel']) / last['n_rel'] < MIN_GAIN:
+        ok = False                          # 同一批球、一樣看 0.2 秒，比現在的 rel_p 差
+    if ok:
+        if os.path.exists(dst):
+            shutil.copy2(dst, os.path.join(paths.LEARNED, 'early_model.prev.npz'))
+        os.replace(tmp, dst)
+    elif os.path.exists(tmp):
+        os.remove(tmp)
+    line = (f"剛出現就估落點、好壞球：{len(dirs)} 個場次（新的 {len(new)}），考最近 {len(test)} 場——"
+            f"{early.result_line(res) or '球不夠，沒考'}（{'換上' if ok else '沒換'}）")
+    log(line)
+    if not dry:
+        hp = os.path.join(paths.LEARNED, 'early_history.json')
+        try:
+            with open(hp, encoding='utf-8') as f:
+                hist = json.load(f)
+        except (OSError, ValueError):
+            hist = []
+        hist.append({'date': datetime.datetime.now().isoformat(timespec='seconds'), 'games': len(dirs), 'new': new, 'test': test,
+                     'result': {str(k): v for k, v in res.items()}, 'promoted': ok})
+        with open(hp + '.tmp', 'w', encoding='utf-8') as f:
+            json.dump(hist, f, ensure_ascii=False, indent=1)
+        os.replace(hp + '.tmp', hp)
+    return line
+
+
 def judge_step(a, log=print):
     """Gemini 判讀這台還沒判讀的場次＋每一場的報告放雲端 → ([報告裡的幾行], {digest 另外加的})"""
     import digest
@@ -332,6 +384,12 @@ def _run(a):
         line = (f"出手判斷重學：加上新的 {len(rec.get('new') or [])} 場，考最近 {len(rec['test'])} 場 {rec['n_test']} 球："
                 f"只用以前的 {100 * rec['acc_current']:.1f}% → 加上新的 {100 * rec['acc_new']:.1f}%"
                 f"（{'換上' if rec['promoted'] else '沒換'}）")
+    aftergame.write_status('running', '剛出現就估落點重學')
+    try:
+        early_line = retrain_early(a.holdout, a.dry_run)
+    except Exception as e:            # 壞掉不影響其他的學習
+        early_line = f'剛出現就估落點沒重做成：{type(e).__name__}: {e}'
+        print(early_line)
     bf_lines, bf_failed = backfill_step(a)      # v2.0.79：在寫報告之前補，這次的報告就用得到
     judge_lines += bf_lines
     aftergame.write_status('running', '學習報告')
@@ -342,6 +400,8 @@ def _run(a):
         judge_lines.append(f'同一張卡的編號沒合成：{e}')
     rows = store.load()
     lines = learn.report(rows, cardfamily.load(paths.DB), line)
+    if early_line:
+        lines += ['', '## 剛出現就估落點、好壞球（只記錄）', '', '- ' + early_line]
     do_digest = not a.after_game or a.force or digest_due()
     if do_digest:
         aftergame.write_status('running', '整理成 GitHub issue')
