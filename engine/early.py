@@ -25,6 +25,7 @@ import math
 import os
 import random
 import sys
+import time
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -45,6 +46,8 @@ MIN_LEFT = 0.02
 MODES = ((0.1, 30), (0.2, 15))     # 直播每一格都有 → 做成比賽當下的取樣（沒看到圈時幾秒看一次、看到之後每秒幾張）
 CELL = np.array([movement.ZW / 3, movement.ZH / 3])      # 1 格＝好球帶的 1/3
 NAME = 'early_model.npz'
+MAX_BALLS = 19000            # 只拿最近這麼多球學（直播一球算 2 次取樣；12/24 全部約 18,400）→ 場次再多，重學、每球的時間都不會變長
+LIMIT_SEC = 120              # 重學最多幾秒，超過這次就不學（舊的照用）
 
 
 # ---------------------------------------------------------------- 路線（只往後追）
@@ -201,6 +204,7 @@ class Model:
     def __init__(self, path):
         z = np.load(path, allow_pickle=False)
         self.games = [str(x) for x in z['games']]
+        self.skipped = [str(x) for x in z['skipped'] if str(x)] if 'skipped' in z.files else []      # 看過但太舊沒拿來學的
         self.names = [str(x) for x in z['names']]
         self.idx = {n: i for i, n in enumerate(self.names)}
         self.t = []
@@ -384,12 +388,32 @@ def resample(pts, idle, fps, rng):
     return out
 
 
-def samples(groups):
+def recent(dirs, load, limit=None):
+    """dirs 照時間排（舊 → 新）→ (最近 limit 球的場次 [(名字, rows, tracks)]，一樣舊 → 新, 太舊沒用的名字)。只讀用得到的場次"""
+    limit = MAX_BALLS if limit is None else limit
+    out, n = [], 0
+    for i in range(len(dirs) - 1, -1, -1):
+        rows, tracks = load(dirs[i])
+        k = sum(1 if _live(d) else len(MODES) for d in tracks.values())
+        if out and n + k > limit:
+            return out[::-1], [os.path.basename(g) for g in dirs[:i + 1]]
+        out.append((os.path.basename(dirs[i]), rows, tracks))
+        n += k
+    return out[::-1], []
+
+
+def _check(deadline):
+    if deadline is not None and time.monotonic() > deadline:
+        raise TimeoutError(f'超過 {LIMIT_SEC} 秒')
+
+
+def samples(groups, deadline=None):
     """groups：[(場次, rows, tracks)] → 每一球每個時間一列（dict of list）＋球種名字＋每張卡投過的球種"""
     c = defaultdict(list)
     names, cards = {}, defaultdict(Counter)
     seen = defaultdict(Counter)             # 照時間：這一球之前這張卡投過的球種
     for gi, (g, rows, tracks) in enumerate(groups):
+        _check(deadline)
         for r in rows:
             try:
                 d = tracks.get(int(r.get('idx')))
@@ -422,7 +446,7 @@ def samples(groups):
     return c, sorted(names, key=names.get), cards
 
 
-def _loo(S, dt, m, only=None, pool=None, chunk=400):
+def _loo(S, dt, m, only=None, pool=None, chunk=400, deadline=None):
     """同一場的球不拿來估 → (每一列的落點, 散開, 外面的比例)。only：只算這幾列；pool：只用這幾列"""
     F, left, fin, ty, game = (S[k][m] for k in ('F', 'left', 'fin', 'ty', 'game'))
     X, D = _x(F, left, dt), ((fin - F[:, 6:8]) / CELL).astype(np.float32)
@@ -431,6 +455,7 @@ def _loo(S, dt, m, only=None, pool=None, chunk=400):
     loc, s, a = np.zeros((n, 2)), np.zeros(n), np.zeros(n)
     rows = np.arange(n) if only is None else np.where(only)[0]
     for q in range(0, len(rows), chunk):
+        _check(deadline)
         e = rows[q:q + chunk]
         ex = np.where(game[e][:, None] == game[None], np.float32(1e9), np.float32(0))
         for j, i in enumerate(e):
@@ -451,11 +476,12 @@ def _arrays(c):
     return S
 
 
-def build(groups, out_path=None, exam_games=(), old_games=None, times=(0.1, 0.2)):
+def build(groups, out_path=None, exam_games=(), old_games=None, times=(0.1, 0.2), skipped=(), limit_sec=None):
     """groups：[(場次, rows, tracks)]（照時間）→ 寫 out_path；回傳考試成績
     {秒: {'n', 'new', 'sure', 'sure_ok', 'old'（只用 old_games 的）, 'n_rel', 'rel', 'new_rel'（同一批球 rel_p／新的猜對幾球）, 'err'}}
-    exam_games 每一場當考題時，那場的球不拿來學（路線、機率都是）"""
-    c, names, cards = samples(groups)
+    exam_games 每一場當考題時，那場的球不拿來學（路線、機率都是）。limit_sec：超過就丟 TimeoutError、不寫檔"""
+    deadline = None if limit_sec is None else time.monotonic() + limit_sec
+    c, names, cards = samples(groups, deadline)
     if not c['F']:
         return {}
     S = _arrays(c)
@@ -469,7 +495,7 @@ def build(groups, out_path=None, exam_games=(), old_games=None, times=(0.1, 0.2)
         m = S['ti'] == ti
         if m.sum() < 3 * K2:
             continue
-        loc[m], s[m], a[m] = _loo(S, dt, m)
+        loc[m], s[m], a[m] = _loo(S, dt, m, deadline=deadline)
         if dt not in times or not ex_id:
             continue
         game = S['game'][m]
@@ -487,7 +513,7 @@ def build(groups, out_path=None, exam_games=(), old_games=None, times=(0.1, 0.2)
         if old_id is not None:
             keep = np.isin(game, list(old_id))
             if keep.sum() >= 3 * K2:
-                l2, s2, a2 = _loo(S, dt, m, e, keep)
+                l2, s2, a2 = _loo(S, dt, m, e, keep, deadline=deadline)
                 z2 = _z(S['F'][m][e], S['left'][m][e], S['two'][m][e], l2[e], s2[e], a2[e])
                 x['old'] = int(((_prob(z2, t, same + np.where(keep, 0, np.float32(1e9))[None]) >= 0.5) == o).sum())
         res[dt] = x
@@ -497,7 +523,7 @@ def build(groups, out_path=None, exam_games=(), old_games=None, times=(0.1, 0.2)
         np.savez_compressed(out_path, F=clip(S['F']), fin=clip(S['fin']), loc=clip(loc), s=s.astype(np.float16), a=a.astype(np.float16),
                             left=S['left'].astype(np.int8), two=S['two'].astype(np.int8), out=S['out'].astype(np.int8),
                             ty=S['ty'].astype(np.int16), w=S['w'].astype(np.float16), game=S['game'].astype(np.int16), ti=S['ti'],
-                            games=np.array(gname), names=np.array(names or ['']),
+                            games=np.array(gname), skipped=np.array(list(skipped) or ['']), names=np.array(names or ['']),
                             cards=np.array([x[0] for x in cn] or ['']), card_ty=np.array([x[1] for x in cn] or [0], np.int16),
                             card_n=np.array([x[2] for x in cn] or [0], np.int32))
     return res

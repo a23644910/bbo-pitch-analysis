@@ -229,18 +229,24 @@ def retrain_early(holdout=EXAM_GAMES, dry=False, log=print):
     dirs = sorted(game_dirs(), key=_stamp)
     dst = early.model_path()
     try:
-        known = set(early.Model(dst).games) if os.path.exists(dst) else set()
+        cur = early.Model(dst) if os.path.exists(dst) else None
     except Exception:          # 壞掉的檔：重做
-        known = set()
-    names = [os.path.basename(g) for g in dirs]
-    new = [n for n in names if n not in known]
+        cur = None
+    known, old = (set(cur.games), set(cur.skipped)) if cur else (set(), set())
+    new = [n for n in (os.path.basename(g) for g in dirs) if n not in known and n not in old]
     if not new:
         log('剛出現就估落點：沒有新的場次，不重做')
         return ''
     os.makedirs(paths.LEARNED, exist_ok=True)
     tmp = os.path.join(paths.LEARNED, 'early_model.candidate.npz')
-    test = names[-max(1, holdout):]
-    res = early.build([(os.path.basename(g),) + brm.load_game(g) for g in dirs], tmp, test, known or None)
+    groups, skipped = early.recent(dirs, brm.load_game)          # 只拿最近的球學：場次再多時間也不會變長
+    test = [g for g, _, _ in groups][-max(1, holdout):]
+    try:
+        res = early.build(groups, tmp, test, known or None, skipped=skipped, limit_sec=early.LIMIT_SEC)
+    except TimeoutError as e:
+        line = f'剛出現就估落點、好壞球：{e}，這次不學（舊的照用）'
+        log(line)
+        return line
     ok = bool(res) and not dry
     ab = [x for x in res.values() if 'old' in x]
     if ab and sum(x['new'] - x['old'] for x in ab) / sum(x['n'] for x in ab) < MIN_GAIN:
@@ -254,7 +260,7 @@ def retrain_early(holdout=EXAM_GAMES, dry=False, log=print):
         os.replace(tmp, dst)
     elif os.path.exists(tmp):
         os.remove(tmp)
-    line = (f"剛出現就估落點、好壞球：{len(dirs)} 個場次（新的 {len(new)}），考最近 {len(test)} 場——"
+    line = (f"剛出現就估落點、好壞球：{len(groups)} 個場次（新的 {len(new)}{f'、太舊不用的 {len(skipped)}' if skipped else ''}），考最近 {len(test)} 場——"
             f"{early.result_line(res) or '球不夠，沒考'}（{'換上' if ok else '沒換'}）")
     log(line)
     if not dry:
@@ -264,7 +270,7 @@ def retrain_early(holdout=EXAM_GAMES, dry=False, log=print):
                 hist = json.load(f)
         except (OSError, ValueError):
             hist = []
-        hist.append({'date': datetime.datetime.now().isoformat(timespec='seconds'), 'games': len(dirs), 'new': new, 'test': test,
+        hist.append({'date': datetime.datetime.now().isoformat(timespec='seconds'), 'games': len(groups), 'skipped': len(skipped), 'new': new, 'test': test,
                      'result': {str(k): v for k, v in res.items()}, 'promoted': ok})
         with open(hp + '.tmp', 'w', encoding='utf-8') as f:
             json.dump(hist, f, ensure_ascii=False, indent=1)

@@ -4,7 +4,7 @@
 2. 球什麼時候到：飛的圈經過落點那一刻，不是停住的圈出現的時候（球過了本壘圈會多跑約 0.1 秒再跳回落點）。
 3. 用假的場次學、考沒學過的場次：0.1 秒就猜得準、落點差不到半格；movement.fill 寫進 early_*，rel_p 不變。
 4. 這張卡沒投過的球種不拿來比。
-5. 打完重學（nightly.retrain_early）：沒有新場次不做、比較準才換上、變差不換。
+5. 打完重學（nightly.retrain_early）：沒有新場次不做、比較準才換上、變差不換；只拿最近的球學、有時間上限。
   python tests/test_early.py
 """
 import csv
@@ -181,8 +181,26 @@ scored(n=100, new=90, old=90, n_rel=100, new_rel=70, rel=80)
 line = nightly.retrain_early(holdout=2, **quiet)
 assert '沒換' in line and open(early.model_path(), 'rb').read() == keep, line   # 比現在的 rel_p 差：不換
 early.build = _real
+# 只拿最近的球學：太舊的場次不讀、記在 skipped，下次不會又當成新的一直重做；超過時間這次不學、舊的照用
+used = []
+gs2, old2 = early.recent(['a', 'b', 'c', 'd'], lambda g: used.append(g) or ([], {i: {'pts': [], 'fps': 30, 'live': g != 'c'} for i in range(100)}), 350)
+assert [g for g, _, _ in gs2] == ['c', 'd'] and old2 == ['a', 'b'] and used == ['d', 'c', 'b'], (gs2, old2, used)      # 直播的一球算 2 次
+_max, early.MAX_BALLS = early.MAX_BALLS, 450
+early.build = lambda *a, **kw: {dt: dict(x, n=100, new=90, old=90, n_rel=0) for dt, x in _real(*a, **kw).items()}
+line = nightly.retrain_early(holdout=2, **quiet)
+m2 = early.Model(early.model_path())
+assert '太舊不用的 2' in line and '沒換' not in line and len(m2.games) == 3 and len(m2.skipped) == 2, (line, m2.games, m2.skipped)
+assert nightly.retrain_early(holdout=2, **quiet) == ''
+early.build, early.MAX_BALLS = _real, _max
+keep = open(early.model_path(), 'rb').read()
+fake('bbo_20261216_200000', 40, 6, True)
+_sec, early.LIMIT_SEC = early.LIMIT_SEC, 0
+line = nightly.retrain_early(holdout=2, **quiet)
+assert '這次不學' in line and open(early.model_path(), 'rb').read() == keep, line
+early.LIMIT_SEC = _sec
+print('重學的上限測試通過')
 hist = json.load(open(os.path.join(paths.LEARNED, 'early_history.json'), encoding='utf-8'))
-assert [h['promoted'] for h in hist] == [True, True, False, False], hist
+assert [h['promoted'] for h in hist] == [True, True, False, False, True], hist
 print('打完重學測試通過')
 shutil.rmtree(TMP, ignore_errors=True)
 print('全部通過')
