@@ -321,6 +321,17 @@ def _compact_inning(raw, half, scores0, runs=None):
     return st['inn']
 
 
+def _wind_speed(sp, wd, rank=None):
+    """風速的字（可能 None）＋風向（None＝沒有箭頭）→ 風速。0 m 不會有箭頭，9 跟 0 長得最像：
+    有箭頭卻讀到 0 ＝ 9；0、9 分不開（rank 前兩名就是它們）→ 看有沒有箭頭。
+    v2.0.84：以前沒有「9」的樣板，10,544 球沒有一球讀到 9，88 球有風向卻寫 0"""
+    if sp is None and rank and len(rank) > 1 and rank[0][0] >= 0.6 and {rank[0][1], rank[1][1]} == {'0', '9'}:
+        sp = '0'
+    if sp is None:
+        return None
+    return 9 if str(sp) == '0' and wd is not None else int(sp)
+
+
 def _read_compact(u):
     out = {'visible': True, 'compact': True}
     out['strikes'] = sum(_dot_on(u, x, y) for x, y in DOTS['S'])
@@ -343,8 +354,7 @@ def _read_compact(u):
         r = _compact_best(u, 'warrow', 0.5, 0.0)
         wd = int(r) if r is not None else None
     out['wind_dir'] = wd
-    sp = _compact_best(u, 'wspd', 0.6, 0.04)
-    out['wind_speed'] = int(sp) if sp is not None else None
+    out['wind_speed'] = _wind_speed(_compact_best(u, 'wspd', 0.6, 0.04), wd, _compact_rank(u, 'wspd'))
     if wd is None and out['wind_speed'] in (0, None):
         out['wind_kind'] = '無風' if out['wind_speed'] == 0 else None
     else:
@@ -396,8 +406,7 @@ def read_scoreboard(sb_img, _compact_try=True, lossy=False):
     out['weather'] = _best(gx, 'wx', 0.6, WX_SKIP)
     wd = arrow_dir(_sub(im, 'warrow'))
     out['wind_dir'] = wd
-    sp = _best(_white(_sub(im, 'wspd')), 'wspd', 0.7)
-    out['wind_speed'] = int(sp) if sp is not None else None
+    out['wind_speed'] = _wind_speed(_best(_white(_sub(im, 'wspd')), 'wspd', 0.7), wd)
     if wd is None and out['wind_speed'] in (0, None):
         out['wind_kind'] = '無風' if out['wind_speed'] == 0 else None
     else:
