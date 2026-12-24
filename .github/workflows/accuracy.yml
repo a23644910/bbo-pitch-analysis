@@ -61,6 +61,8 @@ jobs:
         run: python tests/test_tracks.py
       - name: 剛出現 0.1 秒就估落點、好壞球（v2.0.86）
         run: python tests/test_early.py
+      - name: 球到落點的時間、以前的場次重算（v2.0.87）
+        run: python tests/test_arrival.py
       - name: 自我學習（結果、按鍵、打到的機率、模擬器、每晚重學）
         run: python tests/test_learn.py
       - name: 集氣條（你投球集了幾成）

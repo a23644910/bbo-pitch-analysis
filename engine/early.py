@@ -34,9 +34,7 @@ import movement
 
 TIMES = (0.1, 0.15, 0.2, 0.25, 0.3)
 FIELDS = ('early_p', 'early_loc', 'early_left')
-SIZE_FLY = (39.5, 44.5)      # 飛的圈（12/24：直播、筆電、桌機都有 94% 以上在這裡面）
-SIZE_STOP = (44.5, 48.5)     # 停在落點的圈
-GAP = 0.30                   # 中間看不到超過這麼久＝不是同一球，重新開始
+SIZE_FLY, SIZE_STOP, GAP = movement.SIZE_FLY, movement.SIZE_STOP, movement.GAP      # 圈的大小、怎麼接（跟 movement 同一套）
 K1, K2 = 20, 60
 PEN = 0.3
 RIDGE = 0.01
@@ -51,16 +49,7 @@ LIMIT_SEC = 120              # 重學最多幾秒，超過這次就不學（舊�
 
 
 # ---------------------------------------------------------------- 路線（只往後追）
-def _fly(rs):
-    return [q for q in rs or () if SIZE_FLY[0] <= q[2] <= SIZE_FLY[1]]
-
-
-def _next(p, t, rs):
-    """上一格 p 之後 t 秒那一格裡，同一個圈在哪；接不上 None"""
-    if t - p[0] > GAP or not rs:
-        return None
-    q = min(rs, key=lambda q: math.hypot(q[0] - p[1], q[1] - p[2]))
-    return (t, q[0], q[1]) if math.hypot(q[0] - p[1], q[1] - p[2]) <= 40 + 1800 * (t - p[0]) else None
+_fly, _next, arrival = movement.fly, movement.next_ring, movement.arrival      # v2.0.87 起放在 movement（mv_ta 也用同一個）
 
 
 def flight(pts, dt):
@@ -95,44 +84,6 @@ def feat(seq, dt):
         acc, ve = 2 * c[2], c[1] + 2 * c[2] * t[-1]
     now = P[-1] + ve * (dt - t[-1])
     return [P[0, 0], P[0, 1], v[0], v[1], acc[0], acc[1], now[0], now[1]]
-
-
-def arrival(pts, fin):
-    """球到落點的時間（跟 pts 同一個時間）：飛的圈最靠近落點那一刻；看不到就照最後的速度推。算不出來 None。
-    （球過了本壘，飛的圈會再多跑約 0.1 秒，才在落點換成大一點的圈——不能拿那個圈出現的時間當到達）"""
-    if fin is None:
-        return None
-    stop = [q for _, rs in pts or () for q in rs or () if SIZE_STOP[0] < q[2] <= SIZE_STOP[1]
-            and math.hypot(q[0] - fin[0], q[1] - fin[1]) < 25]
-    e = stop[-1][:2] if stop else fin
-    s = []
-    for t, rs in pts or ():
-        rs = _fly(rs)
-        if not rs:
-            continue
-        n = _next(s[-1], t, rs) if s else None
-        if n:
-            s.append(n)
-        elif len(s) >= 4:
-            break
-        else:
-            s = [(t, rs[0][0], rs[0][1])]
-    if len(s) < 2:
-        return None
-    best = None
-    for a, b in zip(s, s[1:]):
-        dx, dy = b[1] - a[1], b[2] - a[2]
-        L = dx * dx + dy * dy
-        w = max(0.0, min(1.0, ((e[0] - a[1]) * dx + (e[1] - a[2]) * dy) / L)) if L else 0.0
-        d = math.hypot(a[1] + w * dx - e[0], a[2] + w * dy - e[1])
-        if best is None or d < best[0] - 0.5:
-            best = (d, a[0] + w * (b[0] - a[0]))
-    d, ta = best
-    if d > 8 and ta >= s[-1][0] - 1e-6:       # 還沒到就看不到了
-        v = math.hypot(s[-1][1] - s[-2][1], s[-1][2] - s[-2][2]) / max(1e-6, s[-1][0] - s[-2][0])
-        if v > 50:
-            ta += min(0.3, d / v)
-    return ta
 
 
 # ---------------------------------------------------------------- 比對
