@@ -196,7 +196,7 @@ check('手機：顯示過的建議記進那一球（sug_box、sug_mode、sug_zon
 import movement  # noqa: E402
 k0 = (d.get('pred') or {}).get('mix', [[None]])[0][0]
 hud.timing = movement.Timing([{'pitch': k0, 'result': 'STRIKE', 'key_swing': 'S', 'key_dt': '-0.35' if i < 4 else '-0.15',
-                               'pitcher_side': 'opp'} for i in range(6)])
+                               'pitcher_side': 'opp', 'mv_ver': movement.MV_VER} for i in range(10)])
 hud.update(dict(sb, balls=1), 'P0001', {'me_side': 'home', 'home': [], 'away': []}, 'U0101', 'R', ['U0101'])
 d = json.loads(hud._payload())
 lt = (d.get('pred') or {}).get('late') or {}

@@ -32,9 +32,13 @@ ZX = {'R': 867.0, 'L': 897.5}
 ZY = 749.0
 LATE = 0.25          # 最後幾秒的變化
 JUMP = 140           # 往回追同一個圈：相鄰兩格最多跳幾像素
-STOP = 3             # 離落點幾像素內算停住了
+STOP = 3             # 離落點幾像素內算停住了（tools/dev/contact_check.py 用；到達時間看 arrival）
+SIZE_FLY = (39.5, 44.5)      # 飛的圈多大（1920 基準；12/24：直播、筆電、桌機都有 94% 以上在這裡面）
+SIZE_STOP = (44.5, 48.5)     # 停在落點的圈（比較大）
+GAP = 0.30                   # 中間看不到超過這麼久＝不是同一球，重新開始
+MV_VER = '2'                 # 這一球的到達時間是哪一種算法（v2.0.87 起 2；空白＝舊的，比賽當下常晚記，跟按鍵比的統計不能用）
 MIN_PTS = 6
-FIELDS = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis', 'mv_ta', 'rel_p', 'rel_left', 'rel_votes', 'ring_stop', 'ring_ok', 'path_f',
+FIELDS = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis', 'mv_ta', 'mv_ver', 'rel_p', 'rel_left', 'rel_votes', 'ring_stop', 'ring_ok', 'path_f',
           'early_p', 'early_loc', 'early_left')      # v2.0.86：剛出現 0.1 秒就估（engine/early.py）
 BREAK_FROM = 0.35    # 轉彎：到達前 0.35→0.25 秒的方向直直走到到達那一刻，跟最後落點差多少（mv_bu、mv_bv）
 BIG = 2 / 3          # 轉 2 格以上（好球帶單位 0.67）算「位移大」
@@ -162,31 +166,71 @@ def path_shape(row, d):
     return ','.join(f'{v:.3f}' for v in out)
 
 
+def fly(rs):
+    """這一格裡飛的圈（停在落點的、手套衣服那些雜的不算）"""
+    return [q for q in rs or () if SIZE_FLY[0] <= q[2] <= SIZE_FLY[1]]
+
+
+def next_ring(p, t, rs):
+    """上一格 p 之後 t 秒那一格裡，同一個圈在哪；接不上 None"""
+    if t - p[0] > GAP or not rs:
+        return None
+    q = min(rs, key=lambda q: math.hypot(q[0] - p[1], q[1] - p[2]))
+    return (t, q[0], q[1]) if math.hypot(q[0] - p[1], q[1] - p[2]) <= 40 + 1800 * (t - p[0]) else None
+
+
+def arrival(pts, fin):
+    """球到落點的時間（跟 pts 同一個時間）：飛的圈最靠近落點那一刻；看不到就照最後的速度推。算不出來 None。
+    （球過了本壘，飛的圈會再多跑約 0.1 秒，才在落點換成大一點的圈——不能拿那個圈出現的時間當到達）"""
+    if fin is None:
+        return None
+    stop = [q for _, rs in pts or () for q in rs or () if SIZE_STOP[0] < q[2] <= SIZE_STOP[1]
+            and math.hypot(q[0] - fin[0], q[1] - fin[1]) < 25]
+    e = stop[-1][:2] if stop else fin
+    s = []
+    for t, rs in pts or ():
+        rs = fly(rs)
+        if not rs:
+            continue
+        n = next_ring(s[-1], t, rs) if s else None
+        if n:
+            s.append(n)
+        elif len(s) >= 4:
+            break
+        else:
+            s = [(t, rs[0][0], rs[0][1])]
+    if len(s) < 2:
+        return None
+    best = None
+    for a, b in zip(s, s[1:]):
+        dx, dy = b[1] - a[1], b[2] - a[2]
+        L = dx * dx + dy * dy
+        w = max(0.0, min(1.0, ((e[0] - a[1]) * dx + (e[1] - a[2]) * dy) / L)) if L else 0.0
+        d = math.hypot(a[1] + w * dx - e[0], a[2] + w * dy - e[1])
+        if best is None or d < best[0] - 0.5:
+            best = (d, a[0] + w * (b[0] - a[0]))
+    d, ta = best
+    if d > 8 and ta >= s[-1][0] - 1e-6:       # 還沒到就看不到了
+        v = math.hypot(s[-1][1] - s[-2][1], s[-1][2] - s[-2][2]) / max(1e-6, s[-1][0] - s[-2][0])
+        if v > 50:
+            ta += min(0.3, d / v)
+    return ta
+
+
 def path_of(pts, final):
-    """從落點往回追同一個圈 → (移動中的路線 [(t, x, y)]（到到達那一格為止）, 到達時間)；追不到回傳 None"""
+    """從落點往回追同一個圈 → (移動中的路線 [(t, x, y)]（到到達那一刻為止）, 到達時間)；追不到回傳 None。
+    v2.0.87：到達改看飛的圈（arrival）。以前是「離落點 3 像素內才算停住」，比賽當下停在落點的圈跟 ◎ 差 4～10 像素、
+    又晚 0.1～0.2 秒才出現 → 被當成還在飛，44% 的球晚記 0.05 秒以上（晚的那些中位數 0.25 秒）"""
     seq = trace(pts, final)
     if len(seq) < MIN_PTS:
         return None
-    k = len(seq)
-    while k > 0 and math.hypot(seq[k - 1][1] - final[0], seq[k - 1][2] - final[1]) <= STOP:
-        k -= 1
-    mv = seq[:k]
-    if len(mv) < 4:
+    ta = arrival(pts, final)
+    if ta is None:
         return None
-    ia = min(range(len(mv)), key=lambda i: math.hypot(mv[i][1] - final[0], mv[i][2] - final[1]))
-    if ia < 2:
+    mv = [p for p in seq if p[0] < ta - 1e-6]
+    if len(mv) < 3:
         return None
-    # 到達時間：最靠近落點那一格之後還要再跑一小段 → 照最後一段的速度推到落點（不超過下一格的時間）。
-    # 不推的話每秒 15 張（桌機放大畫面）到達會早最多 1/15 秒，最後 0.25 秒的變化被算大
-    a, b = mv[ia - 1], mv[ia]
-    rest = math.hypot(final[0] - b[1], final[1] - b[2])
-    v = math.hypot(b[1] - a[1], b[2] - a[2]) / max(1e-6, b[0] - a[0])
-    nxt = seq[seq.index(b) + 1][0] if seq.index(b) + 1 < len(seq) else b[0] + (b[0] - a[0])
-    out = mv[:ia + 1]
-    if rest > 0.5 and v > 1e-6:
-        ta = min(nxt, b[0] + rest / v)
-        out = out + [(ta, final[0], final[1])]
-    return out, out[-1][0]
+    return mv + [(ta, final[0], final[1])], ta
 
 
 def pos(mv, t):
@@ -219,7 +263,7 @@ def late(row, d, dl=LATE):
     if q is None:
         return {}
     out = {'mv_du': f'{(fin[0] - q[0]) / ZW:.2f}', 'mv_dv': f'{(fin[1] - q[1]) / ZH:.2f}', 'mv_vis': f'{ta - mv[0][0]:.2f}',
-           'mv_ta': f'{ta:.3f}'}     # 到達落點的時間（距 ◎ 出現幾秒；你按鍵的時機跟它比）
+           'mv_ta': f'{ta:.3f}', 'mv_ver': MV_VER}     # 到達落點的時間（距 ◎ 出現幾秒；你按鍵的時機跟它比）
     a = pos(mv, ta - BREAK_FROM)
     if a is not None:
         k = dl / (BREAK_FROM - dl)
@@ -350,6 +394,31 @@ def fill(row, d):
         pass
     row.update(vals)
     return len(vals)
+
+
+REDO = ('mv_du', 'mv_dv', 'mv_bu', 'mv_bv', 'mv_vis', 'mv_ta', 'mv_ver', 'rel_left', 'path_f', 'key_dt')
+
+
+def redo(row, d):
+    """以前的球照新的到達時間重算（v2.0.87，engine/backfill.py；只用存下來的路線）：REDO 這幾欄，現在算不出來的清掉（舊的多半是錯的）。
+    比賽當下估的（rel_p、rel_votes、early_*）不動：現在的模型學過那一場，重算等於先看過答案。沒有路線的球不動。回傳有沒有改"""
+    if not d:
+        return False
+    vals = dict.fromkeys(REDO, '')
+    vals.update(late(row, d))
+    fin = _final(row)
+    p = path_of(d.get('pts'), fin) if fin is not None else None
+    if p is not None:
+        vals['path_f'] = path_shape(row, d)
+        left = p[1] - p[0][0][0] - REL_DT
+        if left >= 0.02:
+            vals['rel_left'] = f'{left:.2f}'
+    kt, ta = _fl(row.get('key_t')), _fl(vals['mv_ta'])
+    if kt is not None and ta is not None:
+        vals['key_dt'] = f'{kt - ta:.3f}'
+    changed = any((row.get(k) or '') != v for k, v in vals.items())
+    row.update(vals)
+    return changed
 
 
 # ---------------------------------------------------------------- 打出去的球猜球種（v2.0.54）
@@ -492,16 +561,14 @@ def _brk(r):
 
 
 class Timing:
-    """v2.0.77（使用者 12/19：強的投手只能提早揮，又被吊到）：哪些球種「看起來快、其實晚到」、你打這些球是不是常太早按
-    → 手機「下一球」寫「晚點按」。
-    - 晚到：藍圈第一次看到到球到落點（rel_left＋REL_DT）的中位數比四縫線多幾秒（好壞球、≥`MIN_ARRIVE` 球；你沒打過的球種 ≥`LATE_ARRIVE` 才提醒）。
-      12/19 全部紀錄：四縫線 0.42 秒；AP卡特球 +0.15、BG伸卡球 +0.12、EC卡特球 +0.12、S-曲球 +0.21、強化s-curv +0.11、EP橫掃球 +0.10；V-二縫 +0.02。
-    - 你常太早：你打擊、按了揮棒鍵的球（球種＝字卡或路線猜的 pitch_guess），按鍵比球到落點早 `EARLY_DT` 0.25 秒以上（最好
-      早 0.10～0.25 秒）的佔 `EARLY_SHARE` 以上（≥`MIN_SWINGS` 次）。不用中位數：打到的球按鍵時間本來就在 −0.15 附近，會把中位數拉回來。
-      12/19 全部紀錄：你平常早按 18%；BG伸卡球 10/13、AP卡特球 10/24、EC卡特球 5/11；會轉的球早按 42 次只打到 3 次，沒早按 93 次打到 60 次。
-    你自己的紀錄說打這個球種時機沒問題就不提醒；沒有你的紀錄（不到 MIN_SWINGS 次）才看「晚到」。"""
-    LATE_ARRIVE, MIN_ARRIVE = 0.15, 8      # 沒有你的紀錄時：晚到 0.15 秒以上才提醒（0.10 的話一半的球種都會提醒；12/19 你打晚到 0.10 秒以上的球早按 27%、其他 16%）
-    EARLY_DT, EARLY_SHARE, MIN_SWINGS = -0.25, 0.35, 5
+    """v2.0.77（使用者 12/19：強的投手只能提早揮，又被吊到）：你打哪些球種常太早按 → 手機「下一球」寫「晚點按」。
+    - 你常太早：你打擊、按了揮棒鍵的球（球種＝字卡或路線猜的 pitch_guess），按鍵比球到落點早 `EARLY_DT` 0.20 秒以上的佔
+      `EARLY_SHARE` 以上（≥`MIN_SWINGS` 次）。不用中位數：打到的球按鍵時間本來就在 −0.1 附近，會把中位數拉回來。
+    - v2.0.87：只算新算法的到達時間（`mv_ver`）。以前比賽當下的到達時間常晚記 0.2 秒以上（揮空 56%、打到 6%）→
+      看起來像「早按就打不到」（AP卡特球 13/31、BG伸卡球 10/13…）；改對之後 AP卡特球 0/29、BG伸卡球 1/13，沒有一種要提醒。
+    - 「沒打過、比四縫線晚到 0.15 秒以上」不再提醒：那種球你早 0.20 秒以上按的只有 4%，跟其他球一樣（12/24，136 次 vs 670 次）。"""
+    MIN_ARRIVE = 8
+    EARLY_DT, EARLY_SHARE, MIN_SWINGS = -0.20, 0.35, 8
     BASE = '四縫線'
 
     def __init__(self, rows=()):
@@ -513,7 +580,7 @@ class Timing:
 
     def add(self, r):
         p = r.get('pitch') or r.get('pitch_guess') or ''
-        if not p:
+        if not p or r.get('mv_ver') != MV_VER:
             return
         rl = _fl(r.get('rel_left'))
         if rl is not None and r.get('result') in ('STRIKE', 'BALL'):
@@ -533,30 +600,24 @@ class Timing:
         return st.median(a) - st.median(b)
 
     def tip(self, pitch):
-        """→ {'k': 'early'（你常太早按）／'late'（晚到的球）, 'dt' 你按鍵的中位數, 'n', 'late' 比四縫線晚到幾秒}；不用提醒 None"""
+        """→ {'k': 'early'（你常太早按）, 'early' 幾次早, 'n' 幾次, 'late' 比四縫線晚到幾秒}；不用提醒 None"""
         if not pitch:
             return None
         if pitch in self._cache:
             return self._cache[pitch]
         d = self.dt.get(pitch, ())
         early = sum(1 for x in d if x < self.EARLY_DT)
-        late = self.late_by(pitch)
         out = None
-        if len(d) >= self.MIN_SWINGS:
-            if early >= self.EARLY_SHARE * len(d):
-                out = {'k': 'early', 'early': early, 'n': len(d), 'late': None if late is None else round(late, 2)}
-        elif late is not None and late >= self.LATE_ARRIVE:
-            out = {'k': 'late', 'early': 0, 'n': len(d), 'late': round(late, 2)}
+        if len(d) >= self.MIN_SWINGS and early >= self.EARLY_SHARE * len(d):
+            late = self.late_by(pitch)
+            out = {'k': 'early', 'early': early, 'n': len(d), 'late': None if late is None else round(late, 2)}
         self._cache[pitch] = out
         return out
 
     def text(self, pitch):
         t = self.tip(pitch)
-        if not t:
-            return ''
-        if t['k'] == 'early':
-            return f"你打 {pitch} 常太早按（{t['n']} 次裡 {t['early']} 次比球到早 0.25 秒以上；最好早 0.10～0.25 秒）→ 晚一點按"
-        return f"{pitch} 比四縫線晚到 {t['late']:.2f} 秒 → 晚一點按"
+        return '' if not t else (f"你打 {pitch} 常太早按（{t['n']} 次裡 {t['early']} 次比球到早 {-self.EARLY_DT:.2f} 秒以上；"
+                                 f"最好在球到之前 {-self.EARLY_DT:.2f} 秒內按）→ 晚一點按")
 
 
 class Profile:

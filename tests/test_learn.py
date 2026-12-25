@@ -307,7 +307,8 @@ def kb(i, u, v, res, dt=None, two=False, out=None, game='gk'):
     return {'game': game, 'idx': i, 'pitcher_side': 'opp', 'mybox_col': 0, 'mybox_row': 0, 'zone_hand': 'R',
             'loc_x': str(867 + u * 166.7), 'loc_y': str(749 + v * 160), 'loc_source': 'mark', 'zone_u': str(u), 'zone_v': str(v),
             'result': res, 'key_swing': 'S' if dt is not None else '', 'key_dt': '' if dt is None else str(dt), 'key_n': 1 if dt is not None else 0,
-            'strikes': 2 if two else 0, 'balls': 0, 'outcome': out or {'CONTACT': 'safe', 'BALL': 'ball', 'STRIKE': 'strike'}[res]}
+            'strikes': 2 if two else 0, 'balls': 0, 'outcome': out or {'CONTACT': 'safe', 'BALL': 'ball', 'STRIKE': 'strike'}[res],
+            'mv_ver': movement.MV_VER}
 
 
 kd, i = [], 0
@@ -322,8 +323,9 @@ for res, n, u, v, dt, two, out in [('CONTACT', 34, .3, .3, -.15, False, None), (
         kd.append(kb(i, u, v, res, dt, two, out))
 nokey = [dict(kb(900 + j, .3, .3, 'STRIKE'), game='old', key_n='') for j in range(20)]     # 沒記到按鍵的場次不算
 tl = learn.swing_timing_lines(kd + nokey)
-check('什麼時候揮：早 0.10～0.25 秒打到最多、寫出最好什麼時候按', tl and '早 0.10～0.25 秒 打到 85%（40 次' in tl[0]
-      and '最好早 0.10～0.25 秒按' in tl[0] and '早不到 0.03 秒或球過了才按 打到 0%（10 次' in tl[0], str(tl))
+check('什麼時候揮：球到之前 0.20 秒內打到最多、寫出最好什麼時候按', tl and '球到之前 0.20 秒內 打到 85%（40 次' in tl[0]
+      and '最好球到之前 0.20 秒內按' in tl[0] and '球到了才按 打到 0%（10 次' in tl[0] and '早 0.20 秒以上 打到 50%（10 次' in tl[0], str(tl))
+check('舊算法的到達時間（v2.0.87 以前）不拿來算什麼時候揮', learn.swing_timing_lines([dict(r, mv_ver='') for r in kd]) == [])
 check('揮了沒打到的分成框放錯、太早、太晚', len(tl) > 1 and '框放錯）33、太早 5、太晚 10、時機對也沒打到 6' in tl[1], str(tl))
 dl = learn.swing_decision_lines(kd + nokey)
 check('揮不揮：兩好球前框放錯、好球帶外揮了都沒打到、沒揮都是壞球',

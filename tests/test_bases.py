@@ -111,25 +111,28 @@ def main():
     rows = []
     for i in range(30):                                     # 四縫線：藍圈看到到落點 0.42 秒；你按得剛好
         rows.append({'pitch': '四縫線', 'result': 'STRIKE', 'rel_left': '0.22', 'key_swing': 'S', 'key_dt': '-0.12', 'pitcher_side': 'opp'})
-    for i in range(30):                                     # AP卡特球：晚到 0.15 秒；你 10 次裡 6 次早 0.25 秒以上
+    for i in range(30):                                     # AP卡特球：晚到 0.15 秒；你 10 次裡 6 次早 0.20 秒以上
         rows.append({'pitch': 'AP卡特球', 'result': 'BALL', 'rel_left': '0.37'})
     for i in range(10):
         rows.append({'pitch': 'AP卡特球', 'result': 'STRIKE', 'key_swing': 'S', 'key_dt': '-0.32' if i < 6 else '-0.15', 'pitcher_side': 'opp'})
     for i in range(30):                                     # S-曲球：晚到 0.2 秒，但你按得剛好 → 不提醒
         rows.append({'pitch': 'S-曲球', 'result': 'STRIKE', 'rel_left': '0.42', 'key_swing': 'S', 'key_dt': '-0.14', 'pitcher_side': 'opp'})
-    for i in range(10):                                     # 沒打過的 CF曲球：晚到 0.2 秒 → 照「晚到」提醒
+    for i in range(10):                                     # 沒打過的 CF曲球：晚到 0.2 秒 → 不提醒（v2.0.87：晚到的球你沒有比較常早按）
         rows.append({'pitch': 'CF曲球', 'result': 'BALL', 'rel_left': '0.42'})
     for i in range(10):                                     # 晚到 0.05 秒、沒打過 → 不提醒
         rows.append({'pitch': 'V-二縫', 'result': 'BALL', 'rel_left': '0.27'})
     for i in range(6):                                      # 被打出去的球用路線猜的球種也算
         rows.append({'pitch': '', 'pitch_guess': 'AP卡特球', 'result': 'CONTACT', 'key_swing': 'D', 'key_dt': '-0.15', 'pitcher_side': 'opp'})
+    ck('舊算法的到達時間（沒有 mv_ver）不算', not movement.Timing(rows).dt and movement.Timing(rows).tip('AP卡特球') is None)
+    for r in rows:
+        r['mv_ver'] = movement.MV_VER
     tm = movement.Timing(rows)
     t = tm.tip('AP卡特球')
     ck('常太早按的球種 → 提醒（幾次裡幾次早）', t and t['k'] == 'early' and t['early'] == 6 and t['n'] == 16 and abs(t['late'] - 0.15) < 1e-6, t)
     ck('晚到但你按得剛好 → 不提醒', tm.tip('S-曲球') is None and tm.tip('四縫線') is None)
-    ck('沒打過、晚到 0.15 秒以上 → 提醒；晚一點點不提醒', (tm.tip('CF曲球') or {}).get('k') == 'late' and tm.tip('V-二縫') is None)
-    ck('一句話', '常太早按' in tm.text('AP卡特球') and '晚一點按' in tm.text('CF曲球') and tm.text('四縫線') == '')
-    tm.add({'pitch': '四縫線', 'result': 'STRIKE', 'key_swing': 'S', 'key_dt': '-0.4', 'pitcher_side': 'opp'})
+    ck('沒打過的球種 → 不提醒（算得出晚到幾秒）', tm.tip('CF曲球') is None and abs(tm.late_by('CF曲球') - 0.20) < 1e-6 and tm.tip('V-二縫') is None)
+    ck('一句話', '常太早按' in tm.text('AP卡特球') and '晚一點按' in tm.text('AP卡特球') and tm.text('CF曲球') == tm.text('四縫線') == '')
+    tm.add({'pitch': '四縫線', 'result': 'STRIKE', 'key_swing': 'S', 'key_dt': '-0.4', 'pitcher_side': 'opp', 'mv_ver': movement.MV_VER})
     ck('一球一球加（手機）', len(tm.dt['四縫線']) == 31)
     import learn
     ln = learn.late_pitch_lines(rows)
