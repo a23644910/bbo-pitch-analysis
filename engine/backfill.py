@@ -13,7 +13,8 @@
 - 同一場出錯 MAX_FAIL 次就不再試，寫進結果、開 GitHub 工作單。
 - 結果放雲端 learned\\backfill\\<電腦名稱>.json → 每天早上的進度檢查看得到補到哪。
 
-加新的補資料工作：在 JOBS 加一筆 Job（need：這場要不要補；run：補、寫進這場的 pitches.csv；field：要寫進 all_pitches.csv 的欄位）。
+加新的補資料工作：在 JOBS 加一筆 Job（need：這場要不要補；run：補、寫進這場的 pitches.csv；field：要寫進 all_pitches.csv 的欄位，
+一個或好幾個；blank：新的算不出來就把 all_pitches.csv 舊的也清掉，舊的是錯的時候用）。
 
     python engine/backfill.py             看補到哪
     python engine/backfill.py --run       現在就補（--budget 秒，預設補到完）
@@ -39,8 +40,9 @@ GAME_TITLE = '全民打棒球'
 
 
 class Job:
-    def __init__(self, id, title, field, need, run):
-        self.id, self.title, self.field, self.need, self.run = id, title, field, need, run
+    def __init__(self, id, title, field, need, run, blank=False):
+        self.id, self.title, self.need, self.run, self.blank = id, title, need, run, blank
+        self.fields = (field,) if isinstance(field, str) else tuple(field)
 
 
 # ---------------------------------------------------------------
@@ -72,8 +74,39 @@ def _bases_run(gd, log):
     return add_bases.add_bases(gd, log=log)
 
 
+def _arrival_need(gd):
+    """2.0.87 以前記的場次：球到落點的時間（比賽當下常晚記）重算；只讀存下來的藍圈路線，不看畫面，一場不到 1 秒"""
+    p = os.path.join(gd, 'tracks_full.jsonl')
+    return _vtuple(_meta(gd).get('version')) < (2, 0, 87) and os.path.exists(p) and os.path.getsize(p) > 0
+
+
+def _arrival_run(gd, log):
+    import movement
+    import pitcherdb
+    src = os.path.join(gd, 'pitches.csv')
+    with open(src, encoding='utf-8-sig', newline='') as f:
+        rd = csv.DictReader(f)
+        head, rows = list(rd.fieldnames or []), list(rd)
+    tr = movement.load_full(gd)
+    n = sum(movement.redo(r, tr.get(int(r['idx'])) if str(r.get('idx') or '').isdigit() else None) for r in rows)
+    if n:
+        bak = os.path.join(gd, 'pitches.pre_arrival.csv')
+        if not os.path.exists(bak):
+            shutil.copy2(src, bak)
+        head += [c for c in movement.REDO if c not in head]
+        if not pitcherdb.write_csv_atomic(src, head, rows):
+            raise OSError('pitches.csv 寫完讀回來筆數不對')
+    log(f'  {len(rows)} 球重算了 {n} 球')
+
+
+def _redo_fields():
+    import movement
+    return movement.REDO
+
+
 JOBS = [
     Job('bases', '壘包', 'bases', _bases_need, _bases_run),      # v2.0.77 P4-11
+    Job('arrival', '球到落點的時間', _redo_fields(), _arrival_need, _arrival_run, blank=True),      # v2.0.87
 ]
 
 
@@ -145,13 +178,15 @@ def todo(job, st, gs):
 # ---------------------------------------------------------------
 # 寫進共用的 all_pitches.csv（一次換掉整個檔）
 # ---------------------------------------------------------------
-def _field_of(gd, field):
+def _fields_of(gd, fields, blank=False):
+    """這場的 pitches.csv → {idx: {欄位: 值}}；空白的只有 blank 才帶（＝要把舊的清掉）"""
     with open(os.path.join(gd, 'pitches.csv'), encoding='utf-8-sig', newline='') as f:
-        return {str(r.get('idx')): r.get(field) for r in csv.DictReader(f) if r.get(field)}
+        return {str(r.get('idx')): {k: r.get(k) or '' for k in fields if r.get(k) or blank} for r in csv.DictReader(f)}
 
 
-def merge_all_pitches(db_folder, field, by_game, log=print):
-    """by_game：{場次: {idx: 值}} → all_pitches.csv 裡那幾場（含連打分出來的 _1、_2…）的球寫上 field。回傳寫了幾球"""
+def merge_all_pitches(db_folder, name, by_game, log=print):
+    """by_game：{場次: {idx: {欄位: 值}}} → all_pitches.csv 裡那幾場（含連打分出來的 _1、_2…）的球寫上去。回傳寫了幾球。
+    name：這個工作的名字（第一次補之前的備份 all_pitches.pre_<name>.csv）"""
     import pitcherdb
     path = os.path.join(db_folder, 'all_pitches.csv')
     if not os.path.exists(path):
@@ -162,16 +197,15 @@ def merge_all_pitches(db_folder, field, by_game, log=print):
     for r in rows:
         g = r.get('game') or ''
         vals = by_game.get(g) or by_game.get(re.sub(r'_\d{1,2}$', '', g))
-        v = vals.get(str(r.get('idx'))) if vals else None
-        if v and r.get(field) != v:
-            r[field] = v
+        new = {k: v for k, v in ((vals or {}).get(str(r.get('idx'))) or {}).items() if (r.get(k) or '') != v}
+        if new:
+            r.update(new)
             n += 1
+            head += [k for k in new if k not in head]
     if n:
-        bak = os.path.join(db_folder, f'all_pitches.pre_{field}.csv')      # 第一次補之前的樣子留一份，可以換回來
+        bak = os.path.join(db_folder, f'all_pitches.pre_{name}.csv')      # 第一次補之前的樣子留一份，可以換回來
         if not os.path.exists(bak):
             shutil.copy2(path, bak)
-        if field not in head:
-            head.append(field)
         if not pitcherdb.write_csv_atomic(path, head, rows):
             raise OSError('all_pitches.csv 寫完讀回來筆數不對')
         paths.stamp_db(db_folder)
@@ -222,7 +256,7 @@ def run(budget=BUDGET, log=print, status=None, is_open=game_open, clock=time.mon
         filled = 0
         if ready and not is_open():
             try:
-                filled = merge_all_pitches(paths.DB, job.field, {os.path.basename(g): _field_of(g, job.field) for g in ready}, log)
+                filled = merge_all_pitches(paths.DB, job.id, {os.path.basename(g): _fields_of(g, job.fields, job.blank) for g in ready}, log)
                 for g in ready:
                     st[os.path.basename(g)] = {'step': 'done', 'at': _now(), 'version': paths.version()}
             except Exception as e:               # 雲端硬碟沒開、寫不進去：留在 read，下次再寫

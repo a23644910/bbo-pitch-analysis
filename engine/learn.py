@@ -24,9 +24,11 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FEATS = ('|左右|', '|上下|', '框外多遠', '轉幾格', '比平常快')
-# v2.0.75（P6-3）：按鍵比球到落點早幾秒（key_dt，負的＝早）分四段；球離你的框多遠（半個框＝1）
-TIMING = (('早', -9.0, -0.25), ('剛好', -0.25, -0.10), ('稍晚', -0.10, -0.03), ('太晚', -0.03, 9.0))
-TIMING_TXT = {'早': '早 0.25 秒以上', '剛好': '早 0.10～0.25 秒', '稍晚': '早 0.03～0.10 秒', '太晚': '早不到 0.03 秒或球過了才按'}
+# v2.0.75（P6-3）：按鍵比球到落點早幾秒（key_dt，負的＝早）；球離你的框多遠（半個框＝1）
+# v2.0.87 改成三段：到達時間改對之後，你往框來的球 406 次揮棒 9 成在球到之前 0.20 秒內（打到 73%）、更早 48%、球到了才按 6%。
+# 0.20 秒內不再細分：打出去的球到達時間是用最後的速度推的，跟揮空的可能差 0.02～0.035 秒，細分的高低會跟著變（三段的不會）
+TIMING = (('早', -9.0, -0.20), ('剛好', -0.20, 0.0), ('太晚', 0.0, 9.0))
+TIMING_TXT = {'早': '早 0.20 秒以上', '剛好': '球到之前 0.20 秒內', '太晚': '球到了才按'}
 NEAR_BOX, FAR_BOX = 1.2, 1.4     # 球離框中心不到 1.2 個半框＝往框來；1.4 以上＝框放錯（12/18 筆電：揮了打到 4%）
 MIN_GROUP = 5
 
@@ -264,8 +266,8 @@ def hit_lines(rows):
     out.append('放框 vs 縮框 → 安打：' + '、'.join(f"{k} {_pct(v[1], v[0])}（{v[0]} 球，長打 {v[2]}）" for k, v in col.items()))
     tm = defaultdict(lambda: [0, 0])
     for r, f, y in data:
-        dt = _f(r.get('key_dt'))
-        if dt is not None and not math.isnan(dt):
+        dt = key_dt(r)
+        if dt is not None:
             t = tm[_timing(dt)]
             t[0] += 1
             t[1] += y
@@ -415,7 +417,7 @@ def key_lines(rows):
     if not ks:
         return ['你按的鍵：還沒有紀錄（收集器 2.0.45 起，你打擊時按的 A／S／D 才會記）']
     out = []
-    dts = [(r, _f(r.get('key_dt'))) for r in ks]
+    dts = [(r, key_dt(r)) for r in ks]
     dts = [(r, d) for r, d in dts if d is not None]
     if dts:
         by = defaultdict(list)
@@ -484,6 +486,15 @@ def bat_rows(rows):
     return out
 
 
+def key_dt(r):
+    """這一球你按鍵比球到落點早幾秒（負的＝早）；沒按、算不出來、還是舊算法的到達時間（v2.0.87 以前，比賽當下常晚記）→ None"""
+    import movement
+    if r.get('mv_ver') != movement.MV_VER:
+        return None
+    d = _f(r.get('key_dt'))
+    return None if d is None or math.isnan(d) else d
+
+
 def _timing(dt):
     return next((k for k, lo, hi in TIMING if lo <= dt < hi), '太晚')
 
@@ -491,8 +502,8 @@ def _timing(dt):
 def swing_timing_lines(rows):
     """v2.0.75（P6-3）：什麼時候揮——有記到按鍵、球往框來（離框中心 < NEAR_BOX）的揮棒，按鍵比球到早幾秒 vs 打到幾 %；
     沒打到的分成：框放錯（球離框 ≥ FAR_BOX）、太早、太晚、時機對也沒打到"""
-    ks = [(x, _f(x['r'].get('key_dt'))) for x in bat_rows(rows) if x['r'].get('key_swing')]
-    ks = [(x, dt) for x, dt in ks if dt is not None and not math.isnan(dt)]
+    ks = [(x, key_dt(x['r'])) for x in bat_rows(rows) if x['r'].get('key_swing')]
+    ks = [(x, dt) for x, dt in ks if dt is not None]
     if len(ks) < 30:
         return []
     near = [(x, dt) for x, dt in ks if x['d'] < NEAR_BOX]
@@ -512,7 +523,7 @@ def swing_timing_lines(rows):
                    + f" → 最好{TIMING_TXT[best]}按" + (f"（打出去、落點不可靠的 {left} 次不算）" if left else ''))
     miss = [(x, dt) for x, dt in ks if x['r'].get('result') != 'CONTACT']
     if miss:
-        c = Counter('框放錯' if x['d'] >= FAR_BOX else '太早' if dt < -0.25 else '太晚' if dt >= -0.03 else '時機對' for x, dt in miss)
+        c = Counter('框放錯' if x['d'] >= FAR_BOX else {'早': '太早', '太晚': '太晚'}.get(_timing(dt), '時機對') for x, dt in miss)
         out.append(f"你揮了沒打到的 {len(miss)} 次：球離你的框很遠（框放錯）{c['框放錯']}、太早 {c['太早']}、太晚 {c['太晚']}、"
                    f"時機對也沒打到 {c['時機對']}")
     return out
@@ -571,13 +582,13 @@ def late_pitch_lines(rows):
     n = [0, 0]
     for r in rows:
         p = r.get('pitch') or r.get('pitch_guess') or ''
-        d = _f(r.get('key_dt'))
+        d = key_dt(r)
         if p not in names or d is None or not r.get('key_swing') or r.get('pitcher_side') not in ('opp', ''):
             continue
         c = e if d < movement.Timing.EARLY_DT else n
         c[0] += 1
         c[1] += r.get('result') == 'CONTACT'
-    out = ['你常太早按的球種（比球到早 0.25 秒以上的佔 ' + f'{100 * movement.Timing.EARLY_SHARE:.0f}% 以上）：'
+    out = [f'你常太早按的球種（比球到早 {-movement.Timing.EARLY_DT:.2f} 秒以上的佔 {100 * movement.Timing.EARLY_SHARE:.0f}% 以上）：'
            + '、'.join(f"{p}（{t['n']} 次裡 {t['early']} 次" + (f"，比四縫線晚到 {t['late']:.2f} 秒" if t.get('late') else '') + '）'
                       for p, t in flagged[:6])
            + f"；這些球早按 {e[0]} 次打到 {e[1]} 次、沒早按 {n[0]} 次打到 {n[1]} 次 → 手機「下一球」寫「晚點按」時晚一點按"]
