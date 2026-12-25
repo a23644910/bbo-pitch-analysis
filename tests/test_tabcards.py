@@ -133,7 +133,7 @@ check('all_pitches.csv 只改這場', nw == 3 and got == [('123202', 'L'), ('123
 # ---- 打者卡（v2.0.40，P4-4）：五項等級看顏色、卡的天氣
 with open(os.path.join(D, 'batters.csv'), encoding='utf-8') as f:
     blabels = list(csv.DictReader(f))
-KEYS = ('power', 'hit', 'speed', 'arm', 'defense', 'wx', 'wx2', 'train', 'pot')     # wx2：第二個天氣（v2.0.64；灰＝灰色的圓，待確認是陰天還是沒有）；pot：潛能（v2.0.66）
+KEYS = ('power', 'hit', 'speed', 'arm', 'defense', 'wx', 'wx2', 'train', 'pot')     # wx2：第二個天氣（v2.0.64；整個灰色的圓＝陰，使用者 2026-12-23 看圖確認）；pot：潛能（v2.0.66）
 
 
 def bframe(crop, zone=False):
@@ -222,10 +222,60 @@ srows += [dict(A, mybox_w=0.75, mybox_h=0.76, weather='雨', mybox_color='yellow
           dict(A, mybox_w=0.80, mybox_h=0.80, weather='雨', mybox_color=''),           # 看不出顏色（多半是縮框）：不算
           {'mybox_w': 0.9, 'mybox_color': 'white'}]                                   # 沒讀到打者卡的放框
 sl = T.size_lines(srows)
-check('框的大小：同一張卡（五項等級＋卡的天氣）比自己，只算放框；縮框另外列',
-      sl == ['放框（同一張卡比自己）：天氣對到比無關 寬 +6%（1 張卡、2 球）；被剋比無關 寬 -4%（1 張卡、2 球）',
-             '  極上/超上/極上/極上/超上・雨：天氣對到 2 球 1.02×1.03｜無關 2 球 0.96×0.95｜被剋 2 球 0.92×0.92',
-             '縮框（四個角黃色）1 球：寬 0.75，放框 7 球 0.94'], str(sl))
+check('框的大小：同一張卡（五項等級＋卡的天氣）比自己，只算放框；太少寫球數不夠；縮框另外列',
+      sl == ['放框（同一張卡比自己、兩好球前）比「兩個都無關」：第一對到 球數不夠（1 張卡、2 球）；第一被剋 球數不夠（1 張卡、2 球）',
+             '放框（同一張卡比自己、兩好球前）比「第一對到」：第一被剋 球數不夠（1 張卡、2 球）',
+             '  極上/超上/極上/極上/超上・雨：雨（第一對到）2 球 1.02×1.03｜雪（第一被剋）2 球 0.92×0.92｜晴（都無關）1 球 0.94×0.95｜陰（都無關）1 球 0.96×0.95',
+             '縮框（四個角黃色）1 球：寬 0.75，放框 7 球 0.94'], '\n'.join(sl))
+
+# 第一天氣 × 第二天氣（v2.0.88，工作單 #16）
+_WX = '晴陰雨雪'
+_m = {(a, b): ''.join({'same': '對', 'second': '二', 'half': '半', 'against': '剋', 'second_against': '弱', 'neutral': '無', '': '?'}[
+      T.bat_wx_match({'bat_wx': a, 'bat_wx2': b, 'weather': w})] for w in _WX) for a in _WX for b in ('',) + tuple(_WX)}
+check('打者卡兩個天氣 × 這局的天氣（晴陰雨雪）：第一對到／第一被剋第二對到／只有第二對到、被剋／都無關；沒有第二天氣',
+      [_m[k] for k in (('晴', '陰'), ('晴', '雪'), ('晴', '雨'), ('雪', '雨'), ('雪', '陰'), ('雨', '雪'), ('陰', '晴'), ('陰', '雪'), ('晴', ''), ('雪', ''))]
+      == ['對半無無', '對剋弱二', '對剋二弱', '無無半對', '弱二剋對', '無無對半', '半對無無', '剋對弱二', '對剋無無', '無無剋對'], str(_m))
+check('兩個天氣讀到一樣（多半是第一天氣讀錯）→ 不算', all(_m[(w, w)] == '????' for w in _WX), str(_m))
+_two = {'bat_wx': '雪', 'bat_wx2': '', 'bat_pot': '安打大師:綠|打擊王牌:紫'}
+check('第二天氣沒讀到（有兩個潛能＝老兵卡、一定有；直播認不出藍色的）→ 只有第一對到才算；只有一個潛能＝真的沒有',
+      [T.bat_wx_match(dict(_two, weather=w)) for w in _WX] == ['', '', '', 'same']
+      and [T.bat_wx_match(dict(_two, bat_pot='傳說:綠', source='video_own', weather=w)) for w in _WX] == ['', '', '', 'same']
+      and [T.bat_wx_match(dict(_two, bat_pot='傳說:綠', weather=w)) for w in _WX] == ['neutral', 'neutral', 'against', 'same'])
+check('這局的天氣、卡的天氣不知道 → 不算', T.bat_wx_match(dict(A)) == '' and T.bat_wx_match({'bat_wx2': '晴', 'weather': '晴'}) == '')
+
+
+def _wx_rows(card, wx, wx2, widths, strikes='0'):
+    return [dict(A, bat_power=card[0], bat_hit=card[1], bat_wx=wx, bat_wx2=wx2, bat_pot='安打大師:綠|打擊王牌:紫', weather=w, strikes=strikes,
+                 mybox_w=str(x), mybox_h=str(x), mybox_color='white') for w, xs in widths.items() for x in xs]
+
+
+wrows = []
+for card in (('最上', '超上'), ('超上', '最上'), ('上', '超上')):      # 第二天氣剛好是剋第一天氣的那個：有「都無關」的局
+    wrows += _wx_rows(card, '晴', '陰', {'晴': (1.05,) * 4, '陰': (0.99,) * 4, '雨': (1.0,) * 2, '雪': (1.0,) * 2})
+for card in (('最上', '最上'), ('超上', '超上'), ('上', '最上')):      # 第二天氣在另一組：每一種天氣都跟其中一個有關，沒有「都無關」
+    wrows += _wx_rows(card, '雪', '陰', {'雪': (1.0,) * 4, '陰': (0.95,) * 4, '晴': (0.97,) * 4, '雨': (0.87,) * 4})
+wrows += _wx_rows(('最上', '超上'), '晴', '陰', {'晴': (1.30,) * 9, '雨': (0.80,) * 9}, strikes='2')       # 兩好球的框大小會變：不比
+wrows += _wx_rows(('最上', '超上'), '晴', '晴', {'晴': (0.94,) * 3, '陰': (1.10,) * 3})                    # 第一天氣讀錯的：不比
+wrows += _wx_rows(('最上', '超上'), '晴', '', {'雨': (0.5,) * 2})                                           # 第二天氣沒讀到：不比
+wl = T.size_lines(wrows)
+check('框的大小 × 兩個天氣：以前算「被剋」的，第二天氣對到的分開；沒有「都無關」的卡跟自己第一對到的局比；讀錯、沒讀到的不算、有寫幾球',
+      wl[:2] == ['放框（同一張卡比自己、兩好球前）比「兩個都無關」：第一對到 寬 +5%（3 張卡、12 球）；第一被剋、第二對到 寬 -1%（3 張卡、12 球）',
+                 '放框（同一張卡比自己、兩好球前）比「第一對到」：第一被剋、第二對到 寬 -6%（3 張卡、12 球）；只有第二對到 寬 -5%（3 張卡、12 球）；'
+                 '只有第二被剋 寬 -3%（3 張卡、12 球）；第一被剋 寬 -13%（3 張卡、12 球）']
+      and any(x.startswith('  超上/最上/極上/極上/超上・晴＋陰：晴（第一對到）4 球 1.05×1.05｜陰（第一被剋、第二對到）4 球 0.99×0.99｜雨（都無關）2 球') for x in wl)
+      and '沒有算：第二天氣沒讀到 2 球、兩個天氣讀到一樣 6 球（多半是第一天氣讀錯）' in wl, '\n'.join(wl))
+
+# 以前記的「灰」＝陰天：讀的時候換，原始檔不動（v2.0.88）
+import store
+dbg = os.path.join(os.environ['BBO_DATA'], 'db_gray')
+os.makedirs(dbg)
+with open(os.path.join(dbg, 'all_pitches.csv'), 'w', newline='', encoding='utf-8-sig') as f:
+    w = csv.writer(f)
+    w.writerow(['game', 'idx', 'unix_time', 'result', 'bat_wx', 'bat_wx2'])
+    w.writerows([['bbo_20261219_144700', i, 100 + 20 * i, 'STRIKE', '晴', x] for i, x in enumerate(('灰', '雪', ''), 1)])
+raw0 = open(os.path.join(dbg, 'all_pitches.csv'), 'rb').read()
+got = [r.get('bat_wx2') for r in store.load(dbg)]
+check('以前記成「灰」的第二天氣：讀的時候換成「陰」，檔案不動', got == ['陰', '雪', ''] and open(os.path.join(dbg, 'all_pitches.csv'), 'rb').read() == raw0, str(got))
 
 # 以前的場次：打擊畫面的 TAB → 打者卡寫進那個打席；鏡頭在外野時按的不算
 gd2 = os.path.join(os.environ['BBO_DATA'], 'captures', 'bbo_20261210_200000')

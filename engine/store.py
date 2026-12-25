@@ -775,6 +775,9 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
                     rows.append(r)
     _, vrows, links = _read_files(db_folder)
     rows += [r for r in vrows if (include_other or r['source'] != 'video_other') and (include_watch or r['source'] not in WATCH)]
+    for r in rows:
+        if r.get('bat_wx2') == '灰':       # 打者卡第二天氣「整個灰色的圓」＝陰天（使用者 2026-12-23）；2.0.88 起直接記「陰」，以前的讀的時候換、檔案不動
+            r['bat_wx2'] = '陰'
     ex = {} if include_excluded else excluded(db_folder)
     if ex:
         rows = [r for r in rows if not is_excluded(r.get('game'), ex)]

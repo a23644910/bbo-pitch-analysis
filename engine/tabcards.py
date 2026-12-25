@@ -245,8 +245,9 @@ def card_weather(icon, lossy=False):
 
 
 def second_weather(icon, lossy=False):
-    """打者卡的第二個天氣（v2.0.64）：卡的天氣下面那個小圓圖示（WX2_BOX 那塊）→ 晴／雪／雨／灰／''（沒有）。
-    小圓裡的符號：晴＝紅色太陽、雪＝淺藍雪花、雨＝深藍雨傘；灰＝整個灰色的圓（可能是陰天，也可能是還沒有第二個天氣，待確認）。
+    """打者卡的第二個天氣（v2.0.64）：卡的天氣下面那個小圓圖示（WX2_BOX 那塊）→ 晴／雪／雨／陰／''（沒有）。
+    小圓裡的符號：晴＝紅色太陽、雪＝淺藍雪花、雨＝深藍雨傘、陰＝整個灰色的圓（使用者 2026-12-23 看圖確認；
+    2.0.87 以前寫成「灰」，store.load 讀的時候換）。
     投手卡沒有這個圖示。12/10 那場 30 張 TAB（10 張打者卡）照看圖標的答案全對（一張卡沒有圖示 → ''）。
     lossy（直播 jpg）：雪、雨分不清楚 → 藍色的不認。"""
     if icon is None or icon.size == 0:
@@ -256,11 +257,11 @@ def second_weather(icon, lossy=False):
     masks = (('晴', ((h <= 8) | (h >= 170)) & (s > 120) & (v > 150), 35, 8),     # 符號：4×4～7×7、13～31 點
              ('雪', (h >= 95) & (h <= 125) & (s > 60) & (v > 205), 35, 8),
              ('雨', (h >= 100) & (h <= 130) & (s > 120) & (v > 90) & (v <= 205), 35, 8),
-             ('灰', (s < 40) & (v > 105) & (v < 225), 80, 11))                   # 整個灰色的圓：8×9、約 60 點
+             ('陰', (s < 40) & (v > 105) & (v < 225), 80, 11))                   # 整個灰色的圓：8×9、約 60 點
     best = None
     for k, m, amax, wmax in masks:
-        if best is not None and k == '灰':
-            break                 # 有顏色的符號優先（雨傘旁邊的白底也算灰）
+        if best is not None and k == '陰':
+            break                 # 有顏色的符號優先（雨傘旁邊的白底也是灰的）
         n, _, st, cen = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
         for i in range(1, n):
             x, y, w, hh, a = st[i]
@@ -544,6 +545,35 @@ def wx_match(card_wx, inning_wx):
     return 'against' if COUNTER.get(card_wx) == inning_wx else 'neutral'
 
 
+# 打者卡的兩個天氣 × 這局的天氣（v2.0.88，工作單 #16）。四種天氣只有兩組相剋（晴⇄陰、雨⇄雪）→
+# 第二天氣剛好是剋第一天氣的那個（晴＋陰）：另外兩種天氣的局才「都無關」；
+# 第二天氣在另一組（晴＋雪）：每一種天氣都跟其中一個有關，沒有「都無關」的局 → 只能跟自己「第一對到」的局比。
+BAT_WX_NAME = {'same': '第一對到', 'half': '第一被剋、第二對到', 'second': '只有第二對到', 'second_against': '只有第二被剋',
+               'against': '第一被剋', 'neutral': '都無關'}
+
+
+def _wx2_unread(r):
+    """第二個天氣是空的，但不是「沒有」、是沒讀到：直播（jpg）藍色的雨、雪不認；有兩個潛能的卡都有第二個天氣
+    （老兵卡多一個潛能；雲端 12/3～12/24 兩個潛能的 443 種卡只有 2 種是空的，同一張卡別次讀到陰）"""
+    return not r.get('bat_wx2') and (str(r.get('source') or '').startswith('video') or len(pot_names(r.get('bat_pot'))) >= 2)
+
+
+def bat_wx_match(r):
+    """這一球打者卡的兩個天氣跟這局的天氣 → BAT_WX_NAME 的其中一個；不知道、不能信的 ''：
+    第二天氣沒讀到（第一對到的不受影響，照算）、兩個天氣讀到一樣（同一張卡別場讀到 陰＋晴、這場 晴＋晴：多半是第一天氣讀錯）"""
+    first = wx_match(r.get('bat_wx'), r.get('weather'))
+    if not first or r.get('bat_wx') == r.get('bat_wx2'):
+        return ''
+    if first == 'same':
+        return 'same'
+    if _wx2_unread(r):
+        return ''
+    second = wx_match(r.get('bat_wx2'), r.get('weather'))
+    if first == 'against':
+        return 'half' if second == 'same' else 'against'
+    return {'same': 'second', 'against': 'second_against'}.get(second, 'neutral')
+
+
 def card_key(b):
     """打者卡的「長相」：五項等級＋卡的天氣（同一隊裡幾乎每張卡都不一樣；還沒讀名字條之前先用它分卡）"""
     if not b:
@@ -623,12 +653,16 @@ def _merge_reads(fs):
     return out
 
 
+SIZE_MIN_CARDS, SIZE_MIN_BALLS = 3, 10      # 比框的大小：一組至少幾張卡、幾球才寫 %（不到就寫「球數不夠」）
+
+
 def size_lines(rows, mine=None, top=8):
-    """你的框（出手前量到的寬×高，好球帶＝1）跟卡的天氣（v2.0.41）。
-    要比同一張卡：用「五項等級＋卡的天氣」當同一張卡（同一隊常有好幾張卡等級一樣，例如 12/10 林立 和 林智平，天氣不同就分得開），
-    只算放框（四個角是白色的；縮框、顏色看不出來的不算——你天氣對到時常縮框，混進來會看起來變小）。
-    第一行：天氣對到、被剋比無關大多少（每張卡比自己，用球數少的那邊當權重平均）；接著每張卡（球最多的前 top 張）；最後縮框。
-    12/11 桌機 8 部直播＋比賽當下：對到 +7%（寬）、被剋 −2%。mine(r)：這球是不是你打擊"""
+    """你的框（出手前量到的寬×高，好球帶＝1）跟打者卡的兩個天氣（v2.0.41；v2.0.88 加第二天氣，分組見 bat_wx_match）。
+    要比同一張卡：用「五項等級＋兩個天氣＋訓練種類」當同一張卡（同一隊常有好幾張卡等級一樣，例如 12/10 林立 和 林智平，天氣不同就分得開），
+    只算放框（四個角是白色的；縮框、顏色看不出來的不算——你天氣對到時常縮框，混進來會看起來變小）、
+    只算兩好球前（同一張卡同一種天氣，兩好球前每次幾乎一樣大（差不到 0.03）；兩好球時會有 0.89、1.00、1.15 好幾種）。
+    前兩行：每一組比「兩個都無關」、比自己「第一對到」大多少（每張卡比自己，用球數少的那邊當權重平均；太少寫球數不夠）；
+    接著每張卡每一種天氣（球最多的前 top 張：無關的兩種天氣常常不一樣大，要分開看）；沒有算的球；最後縮框。mine(r)：這球是不是你打擊"""
     import math
     from collections import defaultdict as dd
 
@@ -641,8 +675,9 @@ def size_lines(rows, mine=None, top=8):
     def med(xs):
         xs = sorted(x for x in xs if x)
         return xs[len(xs) // 2] if xs else None
-    g = dd(lambda: dd(list))
+    g = dd(lambda: dd(list))         # 卡 → (哪一組, 這局的天氣) → [(寬, 高)]
     shrink, white = [], []
+    unread = twin = 0
     for r in rows:
         if mine is not None and not mine(r):
             continue
@@ -655,35 +690,51 @@ def size_lines(rows, mine=None, top=8):
         if r.get('mybox_color') != 'white':
             continue
         white.append((w, h))
-        if not r.get('bat_power') or not r.get('bat_wx'):
+        if not r.get('bat_power') or not wx_match(r.get('bat_wx'), r.get('weather')) or _num(r.get('strikes')) == 2:
             continue
-        m = wx_match(r.get('bat_wx'), r.get('weather'))
-        if m:
-            g['/'.join(r.get(k) or '?' for k in BAT_FIELDS[:5]) + '・' + r['bat_wx']
-              + ('・' + r['bat_train'] if r.get('bat_train') not in (None, '', '?') else '')][m].append((w, h))   # 訓練種類也一樣才算同一張卡（v2.0.65）
-    out = []
-    name = {'same': '天氣對到', 'neutral': '無關', 'against': '被剋'}
-    ratio = {}
-    for m in ('same', 'against'):
+        m = bat_wx_match(r)
+        if not m:
+            same = r.get('bat_wx') == r.get('bat_wx2')
+            twin, unread = twin + same, unread + (not same)
+            continue
+        g['/'.join(r.get(k) or '?' for k in BAT_FIELDS[:5]) + '・' + r['bat_wx'] + ('＋' + r['bat_wx2'] if r.get('bat_wx2') else '')
+          + ('・' + r['bat_train'] if r.get('bat_train') not in (None, '', '?') else '')][(m, r['weather'])].append((w, h))   # 訓練種類也一樣才算同一張卡（v2.0.65）
+
+    def widths(v, m):
+        return [x[0] for (m2, _), xs in v.items() if m2 == m for x in xs]
+
+    def versus(m, base):
+        """每張卡：m 這一組比 base 那一組（寬的中位數相除）→「寬 +7%（7 張卡、56 球）」；沒有卡可以比 None"""
         acc = []
         for v in g.values():
-            if v.get(m) and len(v.get('neutral', [])) >= 2:
-                acc.append((math.log(med([x[0] for x in v[m]]) / med([x[0] for x in v['neutral']])),
-                            min(len(v[m]), len(v['neutral'])), len(v[m])))
-        if acc:
-            wsum = sum(a[1] for a in acc)
-            ratio[m] = (math.exp(sum(a[0] * a[1] for a in acc) / wsum), len(acc), sum(a[2] for a in acc))
-    if ratio:
-        out.append('放框（同一張卡比自己）：' + '；'.join(
-            f"{name[m]}比無關 寬 {100 * (r - 1):+.0f}%（{n} 張卡、{k} 球）" for m, (r, n, k) in ratio.items()))
+            a, b = widths(v, m), widths(v, base)
+            if a and len(b) >= 2:
+                acc.append((math.log(med(a) / med(b)), min(len(a), len(b)), len(a)))
+        if not acc:
+            return None
+        n = sum(x[2] for x in acc)
+        size = f'（{len(acc)} 張卡、{n} 球）'
+        if len(acc) < SIZE_MIN_CARDS or n < SIZE_MIN_BALLS:
+            return '球數不夠' + size
+        pct = 100 * (math.exp(sum(x[0] * x[1] for x in acc) / sum(x[1] for x in acc)) - 1)
+        return f'寬 {pct:+.0f}%' + size
+
+    out = []
+    for base, label in (('neutral', '兩個都無關'), ('same', '第一對到')):
+        parts = [(BAT_WX_NAME[m], versus(m, base)) for m in BAT_WX_NAME if m != base and not (base == 'same' and m == 'neutral')]
+        parts = [f'{n} {t}' for n, t in parts if t]
+        if parts:
+            out.append(f'放框（同一張卡比自己、兩好球前）比「{label}」：' + '；'.join(parts))
+    order = list(BAT_WX_NAME)
     for key in sorted(g, key=lambda k: -sum(len(x) for x in g[k].values()))[:top]:
-        v = g[key]
         parts = []
-        for m in ('same', 'neutral', 'against'):
-            if v.get(m):
-                hh = med([x[1] for x in v[m]])
-                parts.append(f"{name[m]} {len(v[m])} 球 {med([x[0] for x in v[m]]):.2f}" + (f"×{hh:.2f}" if hh else ''))
+        for (m, wx), xs in sorted(g[key].items(), key=lambda kv: (order.index(kv[0][0]), '晴陰雨雪'.find(kv[0][1]))):
+            hh = med([x[1] for x in xs])
+            parts.append(f"{wx}（{BAT_WX_NAME[m]}）{len(xs)} 球 {med([x[0] for x in xs]):.2f}" + (f"×{hh:.2f}" if hh else ''))
         out.append(f"  {key}：" + '｜'.join(parts))
+    if unread or twin:
+        out.append('沒有算：' + '、'.join(([f'第二天氣沒讀到 {unread} 球'] if unread else [])
+                                      + ([f'兩個天氣讀到一樣 {twin} 球（多半是第一天氣讀錯）'] if twin else [])))
     if shrink and white:
         out.append(f"縮框（四個角黃色）{len(shrink)} 球：寬 {med([x[0] for x in shrink]):.2f}，放框 {len(white)} 球 {med([x[0] for x in white]):.2f}")
     return out
