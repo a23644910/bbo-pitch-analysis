@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """即時效能監看（v2.0.70）：假時間、假的幀數和網路。真的 Windows 功能在 tests/win_perf_check.py。
-  python tests/test_perfmon.py [--serve 8770 [--scene ok|frame|wifi|server|new]]     # --serve：開假資料的手機網頁看版面
+  python tests/test_perfmon.py [--serve 8770 [--scene ok|frame|gap|wifi|server|new]]     # --serve：開假資料的手機網頁看版面
 """
 import json
 import os
@@ -88,7 +88,8 @@ SWINGS = [(6 + i * 5.5, 'AP卡特球' if i % 2 else '四縫線', None if i % 5 =
 
 
 def scene(name):
-    kw = {'ok': {}, 'frame': {'hitch': [(33.55, 64, .9), (50.1, 48, .3), (87.2, 71, .9)], 'marks': [(50.15, 'tab')]}, 'wifi': {'gw_bad': [(70, 90)]},
+    kw = {'ok': {}, 'frame': {'hitch': [(33.55, 64, .9), (50.1, 48, .3), (87.2, 71, .9)], 'marks': [(50.15, 'tab'), (87.0, 'ring')]},
+          'gap': {'hitch': [(62.0, 40, .3), (71.3, 55, .3), (80.4, 38, .3), (87.2, 120, .3)]}, 'wifi': {'gw_bad': [(70, 90)]},
           'isp': {'inet_bad': [(72, 90)]}, 'server': {'game_bad': [(70, 90)]}, 'new': {'frames': False}}[name]
     m, now = play(pitches=SWINGS, **kw)
     m.guard = {'on': True, 'n': 14, 'names': ['chrome', 'LINE', 'OneDrive']}
@@ -251,7 +252,6 @@ def main():
     sn = m.snapshot(now)
     ck('手機 60 秒的長條：換畫面那一格標灰', sn['sc'] and sum(sn['sc']) == 1 and sn['ser'][sn['sc'].index(1)] >= 45, sum(sn['sc'] or []))
     m, now = play(40, hitch=[(37.05, 45, .2)])
-    ck('沒有換畫面的卡頓 → 照舊亮紅', m.verdict(now)['lv'] == 2 and m.hit_by['game'] == 1, m.verdict(now))
     m.on_mark({'w': 'tab', 't': 37.15 + UT})
     ck('換畫面的標記比那一幀晚到 → 再看一次也算', m.verdict(now)['lv'] == 0 and m.hit_by['tab'] == 1, m.verdict(now))
     m, now = play(40, hitch=[(36.5, 500, .2)])
@@ -268,7 +268,7 @@ def main():
     m, now = play(40, hitch=[(37.5, 60, .2)], marks=[(36.0, 'ring')])
     ck('好壞球後（◎ 後 1.5 秒）換畫面 → 標成好壞球後換畫面', m.hit_by['scene'] == 1 and m.verdict(now)['lv'] == 0, dict(m.hit_by))
     m, now = play(40, hitch=[(39.0, 60, .2)], marks=[(36.0, 'ring')])
-    ck('◎ 後 3 秒才卡 → 不算換畫面', m.hit_by['game'] == 1 and m.verdict(now)['lv'] == 2, dict(m.hit_by))
+    ck('◎ 後 3 秒才卡 → 不算換畫面（原因照記；v2.0.89 起不亮，球已經結束）', m.hit_by['game'] == 1 and m.verdict(now)['lv'] == 0, dict(m.hit_by))
     m, now = play(60, hitch=[(10.05, 45, .2), (20.6, 50, .2), (30.0, 70, .2)], marks=[(10.1, 'tab'), (19.1, 'ring')])
     ln = m.lines()[0]
     ck('摘要：卡幾次、其中遊戲換畫面幾次（開 TAB、好壞球後）', '遊戲換畫面 2（開 TAB 1、好壞球後 1，正常）' in ln and '遊戲自己停了一下 1' in ln, ln)
@@ -295,6 +295,62 @@ def main():
     ln = [x for x in m.lines() if '時段' in x]
     ck('只有遊戲伺服器那段不穩 → 時段寫「遊戲伺服器」，不寫「家裡別的裝置」',
        ln and '遊戲伺服器' in ln[0] and '家裡別的裝置' not in ln[0], ln)
+
+    print('只有球在飛、揮棒前後卡住才亮紅（v2.0.89，工作單 #18）')
+    m, now = play(40, hitch=[(37.05, 45, .2)])
+    v, sn = m.verdict(now), m.snapshot(now)
+    ck('換局、換打者（附近沒有球）卡 → 不亮，寫沒影響到球', v['lv'] == 0 and '45 ms' in v['s'] and '沒影響到球' in v['s'], v)
+    ck('那一次照樣記（次數、原因、perf_hitches.csv、摘要），只是手機畫灰色、「卡到球」不算',
+       m.hit_n == 1 and m.hit_by['game'] == 1 and len(m.hit_phases()[0]) == 1 and '卡 1 次' in m.lines()[0]
+       and sn['f']['hit'] == 0 and sn['f']['sc'] == 1 and sum(sn['sc']) == 1 and sn['ser'][sn['sc'].index(1)] >= 45, (sn['f'], m.lines()[0]))
+    m, now = play(40, hitch=[(37.3, 45, .2)], marks=[(37.0, 'ring')])
+    v, sn = m.verdict(now), m.snapshot(now)
+    ck('球在飛卡 → 亮紅、長條紅色', v['lv'] == 2 and '45' in v['t'] and sn['f']['hit'] == 1 and sum(sn['sc']) == 0, (v, sn['f']))
+    m, now = play(40, hitch=[(37.3, 45, .2)])
+    v0 = m.verdict(now)['lv']
+    m.on_mark({'w': 'ring', 't': 37.4 + UT})
+    ck('◎ 的標記比那一幀晚到 → 再看一次就亮', v0 == 0 and m.verdict(now)['lv'] == 2, (v0, m.verdict(now)))
+    m, now = play(40, hitch=[(36.45, 400, .2)], marks=[(37.0, 'ring')])
+    ck('停很久（◎ 前 0.55 秒開始、停到球在飛）→ 亮', m.verdict(now)['lv'] == 2, m.verdict(now))
+    m, now = play(40, hitch=[(35.0, 45, .2)], marks=[(37.0, 'ring')])
+    ck('出手前 2 秒卡 → 不亮，寫出手前', m.verdict(now)['lv'] == 0 and '出手前' in m.verdict(now)['s'], m.verdict(now))
+    late = dict(hitch=[(35.8, 45, .2)], marks=[(35.0, 'ring')], pitches=[(35.0, 'S-曲球', .9)])
+    m, now = play(37, **late)
+    v0 = m.verdict(now)['lv']
+    m, now = play(38, **late)
+    ck('揮棒前後卡（慢球，◎ 後 0.8 秒、你 0.9 秒按）→ 那一球記完（◎ 後 2.6 秒）就亮', v0 == 0 and m.verdict(now)['lv'] == 2, (v0, m.verdict(now)))
+    m, now = play(40, hitch=[(35.95, 45, .2)], marks=[(35.0, 'ring')], pitches=[(35.0, 'S-曲球', .9)])
+    ck('時間剛好也在「好壞球後換畫面」範圍、但你正在揮棒 → 照揮棒算，亮（跟下面那排「畫面卡」一致）',
+       m.hit_by['scene'] == 1 and m.swings[-1]['bad'] == 'frame' and m.verdict(now)['lv'] == 2, (dict(m.hit_by), m.verdict(now)))
+    m, now = play(38, hitch=[(34.2, 45, .2)], marks=[(35.0, 'ring')], pitches=[(35.0, '四縫線', -.5)])
+    ck('提早按（◎ 前 0.5 秒）那時候卡 → 亮，從知道那一刻算 6 秒（手機在別頁 3 秒才問一次也看得到）',
+       m.verdict(now)['lv'] == 2 and m.verdict(42.0)['lv'] == 2 and m.verdict(45.0)['lv'] != 2, (m.verdict(now), m.verdict(42.0)))
+    m, now = play(40, hitch=[(37.3, 45, .2)], marks=[(37.0, 'ring'), (37.35, 'tab')])
+    ck('球在飛時你開 TAB → 照舊算開 TAB，不亮', m.hit_by['tab'] == 1 and m.verdict(now)['lv'] == 0, m.verdict(now))
+    m, now = play(40, hitch=[(5.0 + i * 4, 60, .2) for i in range(7)])
+    ck('最近一分鐘換局、換打者卡 7 次 → 不亮黃', m.frames_now(now)['sc'] == 7 and m.verdict(now)['lv'] == 0, (m.frames_now(now), m.verdict(now)))
+    m, now = play(40, hitch=[(5.2 + i * 6, 60, .2) for i in range(4)], marks=[(5.0 + i * 6, 'ring') for i in range(4)])
+    ck('最近一分鐘球在飛卡 4 次 → 亮黃「幀數不太穩」', m.verdict(now)['lv'] == 1 and '4 次' in m.verdict(now)['s'], m.verdict(now))
+    m, now = play(40, hitch=[(5.2, 25, .2)] + [(8.0 + i, 120, .2) for i in range(20)], marks=[(5.0, 'ring')])
+    ck('球在飛只輕輕卡 1 次、其他都在兩球之間 → 不會因為 1% low 被拉低亮黃', m.verdict(now)['lv'] == 0, (m.frames_now(now), m.verdict(now)))
+    m, now = play(60, fps=35)
+    ck('整體一直只有 35 幀（一次「卡」都沒有）→ 亮黃', m.verdict(now)['lv'] == 1 and '一直很低' in m.verdict(now)['t'] and m.frames_now(now)['weak'], m.verdict(now))
+    m, now = play(60, fps=60, hz=60, capped=True)
+    ck('鎖 60 幀 → 正常', m.verdict(now)['lv'] == 0 and not m.frames_now(now)['weak'], m.verdict(now))
+    m, now = play(60, hitch=[(20.0, 33, .3)] * 300)
+    ck('只慢 10 秒（載入、換場）→ 不算一直很低', m.verdict(now)['lv'] == 0, m.verdict(now))
+    m, now = play(60, fps=35, fg_off=(0, 60))
+    ck('遊戲不在前面時變慢 → 不算', m.verdict(now)['lv'] == 0, m.verdict(now))
+    m = Monitor(144)
+    m.game_on, m.fstate = True, 'run'
+    for i in range(2000):
+        m.on_frame((i * .01, i * .01 + (.06 if i == 1000 else .01), 60 if i == 1000 else 10, 5, 5, None, 'A'))
+        if i % 100 == 99:
+            m.tick((i + 1) * .01)
+    sn = m.snapshot(20.0)
+    ck('大廳、載入時的卡頓（不在比賽中，不記）→ 長條也是灰的', m.hit_n == 0 and sum(sn['sc']) == 1, (m.hit_n, sum(sn['sc'])))
+    m, now = play(90, inet_bad=[(72, 90)], hitch=[(87.2, 60, .2)])
+    ck('網路不穩照舊亮（兩球之間的卡頓不會蓋掉它）', m.verdict(now)['lv'] == 2 and m.verdict(now)['k'] == 'isp', m.verdict(now))
 
     print('提醒')
     m, now = scene('ok')
