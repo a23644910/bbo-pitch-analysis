@@ -140,18 +140,24 @@ while time.perf_counter() - t0 < 110:
     out = os.path.join(os.environ['BBO_DATA'], 'g')
     os.makedirs(out, exist_ok=True)
     link = perfmon.Link(out)
-    t0 = time.perf_counter()
+    t0, ring = time.perf_counter(), 0.0
     while time.perf_counter() - t0 < 45:
         t = time.perf_counter()
         link.loop(t, 0.004, 0.010, 0.1, True, False, pid)
         time.sleep(0.1)
+        if t - t0 > 37 and t - ring > 0.9:          # v2.0.89：最後 8 秒一直有「球在飛」（假遊戲每 2～3 秒停一下）
+            ring = t
+            link.mark('ring', time.time())
         if abs(t - t0 - 36) < 0.05:
             link.pitch({'unix_time': time.time() - 2.5, 'idx': 1, 'pitch': 'AP卡特球', 'speed': '170', 'result': 'STRIKE', 'pitcher_side': 'opp',
                         'swing': '1', 'key_swing': 'S', 'key_t': '0.2'})
     snap = json.loads(link.state())
     print(json.dumps({k: snap.get(k) for k in ('v', 'f', 'fs', 'fm', 'net', 'kind', 'res', 'warn', 'cap', 'sw', 'hz', 'if')}, ensure_ascii=False)[:3000])
     ck('手機看得到幀數', (snap.get('f') or {}).get('fps', 0) > 20, snap.get('f'))
-    ck('抓到故意停 0.12 秒的卡頓', (snap.get('f') or {}).get('hit', 0) >= 2)
+    f = snap.get('f') or {}
+    ck('抓到故意停 0.12 秒的卡頓', f.get('hit', 0) + f.get('sc', 0) >= 2, f)
+    ck('球在飛的時候才算影響到球（v2.0.89）：前面沒有球的不算、最後 8 秒的算，而且亮紅',
+       f.get('hit', 0) >= 1 and f.get('sc', 0) >= 1 and (snap.get('v') or {}).get('lv') == 2, (f, snap.get('v')))
     link.command({'cmd': 'speed'}) and print('     比賽中按測網速', end=' ')
     time.sleep(1.5)
     print(json.loads(link.state()).get('speed'))

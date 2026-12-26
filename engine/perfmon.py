@@ -68,6 +68,9 @@ GAP_MS = 3000.0             # v2.0.75：一幀 3 秒以上＝遊戲沒在畫（�
 DACK_LO, DACK_HI = 30.0, 52.0   # v2.0.75：遊戲連線來回時間剛好比平常多 40 ms 左右（12/18 筆電 26 → 66～68 ms 擠在一起）
                                 #   ＝伺服器等 40 ms 才回「收到」（TCP 延遲確認），不是網路塞住 → 不算跳高
 DACK_RUN = 6                    # 連續這麼多次都多 40 ms 左右 → 是真的變慢了（伺服器那段），照算
+# v2.0.89（工作單 #18）：手機只有「球在飛」（◎ 前 0.3～後 0.7 秒）或「你按揮棒鍵前 0.4～後 0.2 秒」卡住才亮紅；換局、換打者、兩球之間的照記、不亮
+RED_HOLD = 6.0                  # 紅色亮幾秒（從卡的那一下、或知道那時候有球／有揮棒算起，看哪個晚）
+LOW_FPS, LOW_SEC = 50.0, 20.0   # 比賽中最近 10 秒的中位數一直低於 50 幀、連續 20 秒＝整體幀數真的低 → 亮黃（8 場最近 10 秒低於 60 幀的只有 2 格，都不連續）
 
 
 def _r(x, n=1):
@@ -270,6 +273,8 @@ class Monitor:
         self.fg = True                     # v2.0.75：遊戲在不在前面（收集器每 0.5 秒說一次）
         self.gaps, self.gap_max = 0, 0.0   # v2.0.75：3 秒以上沒畫面幾次、最長幾 ms（不算卡頓）
         self.dack, self.dack_run = 0, 0    # v2.0.75：遊戲連線剛好多 40 ms（延遲確認）幾次，不算跳高；連續幾次了
+        self.balls = []                    # v2.0.89：球在飛、你揮棒前後的時間 (從, 到, 什麼時候知道的)，只留最近一分多鐘
+        self.slow_sec = 0.0                # v2.0.89：整體幀數已經連續低幾秒
 
     # ---- 進來的資料
     def on_frame(self, f):
@@ -330,6 +335,8 @@ class Monitor:
         w = 'tab' if m['w'] == 'tab' else 'ring'
         t = m['t'] - self.off
         self.marks.append((t, w))
+        if w == 'ring':
+            self.balls.append((t + FLIGHT_FROM, t + FLIGHT_TO, t))
         lo, hi = t + MARK_WIN[w][0], t + MARK_WIN[w][1]
         k = 'tab' if w == 'tab' else 'scene'
         for h in reversed(self.hits):                  # [結束, ms, 原因]（最近 400 次；原因的次數照這個改）
@@ -344,6 +351,30 @@ class Monitor:
                 break
             if h[2] == 'game' and h[0] <= hi and h[0] + h[1] / 1000 >= lo:
                 h[2] = k
+
+    def at_ball(self, h):
+        """v2.0.89：這次卡頓有沒有碰到球在飛、你揮棒前後 → 從什麼時候起知道的（紅色從這時候亮）／None＝沒影響到球。
+        每次要用才看，不記在卡頓上：◎ 的標記比那一幀晚到（收集器一圈 0.1～0.2 秒）、你按的鍵要等那一球記完（◎ 後 2.6 秒）才知道。
+        開 TAB 是你自己按的 → 照舊不算；「好壞球後換畫面」是照時間猜的，碰到揮棒就照揮棒算"""
+        if h[2] == 'tab':
+            return None
+        a, b = h[0] - h[1] / 1000, h[0]
+        seen = [s for x, y, s in self.balls if a < y and b > x]
+        return max(b, min(seen)) if seen else None
+
+    def when(self, h):
+        """v2.0.89：沒影響到球的卡頓是在什麼時候（手機上的字）"""
+        if h[2] in SCENE:
+            return CAUSES[h[2]].split('（')[0] + '時'
+        a, after = h[0] - h[1] / 1000, False
+        for t, w in reversed(self.marks):
+            if t < a - PHASES[-1][2]:
+                break
+            if w == 'ring':
+                if PHASES[0][1] <= a - t < 0:
+                    return '出手前'
+                after = after or a >= t
+        return '結果出來時' if after else '兩球之間'
 
     def net_event(self, a, b):
         """這段時間網路有沒有掉包、跳高 → 'gw'／'inet'／'game'／None"""
@@ -416,6 +447,10 @@ class Monitor:
     def on_pitch(self, m):
         m['p0'] = m['t0'] - self.off
         self.pend.append(m)
+        seen = self.last_tick if self.last_tick is not None else m['p0']
+        self.balls.append((m['p0'] + FLIGHT_FROM, m['p0'] + FLIGHT_TO, seen))        # v2.0.89：漏了 ◎、⊗ 補開的球沒有標記
+        if m.get('kt') is not None:                                                  # 有按鍵時間的（你打擊）；沒有的都在球在飛那段裡
+            self.balls.append((m['p0'] + m['kt'] + SWING_FROM, m['p0'] + m['kt'] + SWING_TO, seen))
 
     # ---- 一段時間裡的幀
     def between(self, a, b):
@@ -528,6 +563,9 @@ class Monitor:
             last10 = [f[2] for f in self.between(now - 10, now + 1)]
             if last10:
                 self.med = statistics.median(last10)
+            low = self.in_match and self.fg and last10 and 1000 / self.med < LOW_FPS     # v2.0.89：整體一直很低（不是卡一下）
+            self.slow_sec = self.slow_sec + dt if low else 0.0
+        self.balls = [x for x in self.balls if x[1] >= now - SPAN - 10]
         self._capture_effect(now)
         keep = []
         for m in self.pend:
@@ -559,10 +597,17 @@ class Monitor:
         if not ms or not s1 or s1[-1][1] < now - 3:
             return None
         inp = [f[5] for f in self.between(now - SPAN, now + 1) if f[5]]
-        n60 = [h for h in self.hits if h[0] >= now - SPAN and h[2] not in SCENE]
-        sc60 = sum(1 for h in self.hits if h[0] >= now - SPAN and h[2] in SCENE)
-        return {'sc': sc60, 'fps': round(1000 * len(s1) / sum(f[2] for f in s1)), 'low': round(low1(ms)), 'med': round(self.med or 0, 1),
-                'max5': round(max((f[2] for f in self.between(now - 5, now + 1)), default=0), 1), 'hit': len(n60),
+        h60 = [h for h in self.hits if h[0] >= now - SPAN]
+        off = {h[0] for h in h60 if self.at_ball(h) is None}      # v2.0.89：沒影響到球的（換局、換打者、開 TAB、好壞球後…）
+        n60 = len(h60) - len(off)
+        fps, low = 1000 * len(s1) / sum(f[2] for f in s1), low1(ms)
+        # 「幀數不太穩」：球在飛、揮棒前後一分鐘卡 3 次以上；或有卡而且去掉沒影響到球的之後 1% low 還是很低；或整體一直很低
+        weak = self.slow_sec >= LOW_SEC or n60 >= 3
+        if not weak and n60 and low < 0.4 * fps and low < 60:
+            rest = low1([f[2] for f in self.between(now - SPAN, now + 1) if f[1] not in off and f[2] < GAP_MS])
+            weak = bool(rest) and rest < 0.4 * fps and rest < 60
+        return {'sc': len(off), 'fps': round(fps), 'low': round(low), 'med': round(self.med or 0, 1),
+                'max5': round(max((f[2] for f in self.between(now - 5, now + 1)), default=0), 1), 'hit': n60, 'weak': int(weak),
                 'inp': _r(statistics.median(inp)) if len(inp) >= 5 else None}
 
     def _episode(self, now, kind):
@@ -634,22 +679,26 @@ class Monitor:
 
     def verdict(self, now):
         f, (nl, nk, nt) = self.frames_now(now), self.net_verdict(now)
-        hit = [h for h in self.hits if h[0] >= now - 6]
-        real = [h for h in hit if h[2] not in SCENE]     # v2.0.75：遊戲換畫面（開 TAB、好壞球後）不亮紅
+        # v2.0.89：球在飛、揮棒前後卡的才亮紅（v2.0.75 起開 TAB、好壞球後就不亮）；其他的只寫一句
+        # 最多晚幾秒亮：球在飛的 1 秒左右（每秒算一次）；你按得早、按得晚，卡在那一段外面的，要等那一球記完 → 卡了之後 2～5 秒
+        hit = [(h, self.at_ball(h)) for h in self.hits if h[0] >= now - RED_HOLD - 6]
+        real = [h for h, t in hit if t is not None and t >= now - RED_HOLD]
         if real:
             h = max(real, key=lambda x: x[1])
             t = f'剛剛卡了 {h[1]:.0f} ms'
             return {'lv': 2, 'k': 'frame', 't': t, 's': CAUSES[h[2]] + ('｜' + nt if nl else '')}
-        sc = max(hit, key=lambda x: x[1]) if hit else None
-        note = f"剛剛{CAUSES[sc[2]].split('（')[0]}時停了 {sc[1]:.0f} ms（遊戲自己換畫面，正常）" if sc else None
+        sc = max((h for h, t in hit if t is None and h[0] >= now - 6), key=lambda x: x[1], default=None)
+        note = f"剛剛{self.when(sc)}停了 {sc[1]:.0f} ms" + ('（遊戲自己換畫面，正常）' if sc[2] in SCENE else '，沒影響到球') if sc else None
         if nl:
             return {'lv': nl, 'k': nk, 't': {'wifi': '網路不穩：你這邊', 'isp': '網路不穩：外線', 'server': '網路不穩：遊戲伺服器'}[nk], 's': nt}
         if not self.game_on:
             return {'lv': None, 'k': 'wait', 't': '等遊戲開起來', 's': nt}
         if f is None:
             return {'lv': None if self.fstate != 'run' else 0, 'k': 'ok', 't': '網路正常', 's': self.fmsg or '幀數還沒量到'}
-        if f['hit'] >= 3 or (f['low'] < 0.4 * f['fps'] and f['low'] < 60 and f['hit']):
-            return {'lv': 1, 'k': 'low', 't': '幀數不太穩', 's': f"1% low 只有 {f['low']}，最近一分鐘卡 {f['hit']} 次"}
+        if self.slow_sec >= LOW_SEC:
+            return {'lv': 1, 'k': 'low', 't': '幀數一直很低', 's': f"只有 {f['fps']} 幀，已經 {self.slow_sec:.0f} 秒"}
+        if f['weak']:
+            return {'lv': 1, 'k': 'low', 't': '幀數不太穩', 's': f"1% low 只有 {f['low']}，最近一分鐘球在飛、揮棒時卡 {f['hit']} 次"}
         return {'lv': 0, 'k': 'ok', 't': '順', 's': note or nt}
 
     def warnings(self, now):
@@ -693,13 +742,20 @@ class Monitor:
         sc = None
         if f:
             ser = [0.0] * 120                     # 最近 60 秒，每半秒最慢的一幀
-            sc = [0] * 120                        # v2.0.75：那一格最慢的一幀是遊戲換畫面（開 TAB、好壞球後）或沒畫面 → 手機畫灰色
-            scene_end = {round(h[0], 4) for h in self.hits if h[2] in SCENE and h[0] >= now - 61}
+            sc = [0] * 120                        # v2.0.75：那一格最慢的一幀是遊戲換畫面或沒畫面 → 手機畫灰色；v2.0.89：沒影響到球的都是
+            h60 = {h[0]: self.at_ball(h) is not None for h in self.hits if h[0] >= now - 61}
+            red, gray = set(), min(self.threshold() or GAP_MS, GAP_MS)
             for x in self.between(now - 60, now + 1):
                 i = 119 - int((now - x[1]) * 2)
-                if 0 <= i < 120 and x[2] >= ser[i]:
+                if not 0 <= i < 120:
+                    continue
+                if h60.get(x[1]):
+                    red.add(i)                    # 同一格裡還有更慢、沒影響到球的一幀 → 還是畫紅的
+                if x[2] >= ser[i]:
                     ser[i] = round(x[2], 1)
-                    sc[i] = int(round(x[1], 4) in scene_end or x[2] >= GAP_MS)
+                    sc[i] = int(h60.get(x[1]) is False or x[2] >= gray)       # 大廳、載入時的不在紀錄裡，也是灰的
+            for i in red:
+                sc[i] = 0
         marks = [[round(now - (s['t'] - self.off + (s['kt'] if s['kt'] is not None else .3)), 1), s['lv']] for s in self.swings[-30:]]
         net = {k: s.stats(now) for k, s in self.net.items()}
         return {'t': round(now + self.off, 1), 'in': self.in_match, 'on': self.game_on, 'v': self.verdict(now), 'f': f, 'fs': self.fstate,
