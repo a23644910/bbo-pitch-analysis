@@ -35,6 +35,8 @@ jobs:
         run: python tests/test_batbox.py
       - name: 批次讀直播
         run: python tests/test_video_batch.py
+      - name: 在 Colab 上讀直播（假的 Colab、假的雲端硬碟；P1-11）
+        run: python tests/test_colab.py
       - name: 觀戰、比賽結束後的假球（v2.0.81）
         run: python tests/test_watch.py
       - name: 全壘打之後的假球、換投手時球數歸零（v2.0.82）

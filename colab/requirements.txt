@@ -1,0 +1,7 @@
+# Colab 用自己的環境（tools/colab_batch.py）。2026-12-26 用測試片段比過：OpenCV 4.14、5.0、5.1 讀出來每一欄都一樣；
+# 4.12（Colab 內建的那一代）慢一半，球的位置、風向會有小差別
+numpy>=2.0
+opencv-python-headless>=4.14
+yt-dlp[default]
+# yt-dlp 抓 YouTube 要一個 JavaScript 執行環境
+deno
