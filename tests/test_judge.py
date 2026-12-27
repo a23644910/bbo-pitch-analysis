@@ -375,6 +375,41 @@ check('回傳取了幾個、再跑一次不會重複', got == 4 and judge.same_n
 labels.undo(kinds=['alias'], log=lambda *a: None)
 check('人拿掉（--undo）之後不會又自己加回來', judge.same_names(log=lambda *a: None) == 0)
 
+# ---- 只有一張的「新球種N」：現在的讀法重讀同一張字卡，跟 Gemini 讀到的一樣 → 取正名（v2.0.90，工作單 #22）
+NOISE = os.path.join(ROOT, 'tests', 'baseline', 'cards_noise')
+GN, GV, GB = 'bbo_20261219_203008', 'bbo_20261210_220609', 'bbo_20261222_230548'
+
+
+def put(base, game, idx, src, sub='pitches', **meta):
+    d = os.path.join(base, game)
+    os.makedirs(os.path.join(d, sub), exist_ok=True)
+    shutil.copy(src, os.path.join(d, sub, f'p{idx:04d}_card.png'))
+    json.dump(meta, open(os.path.join(d, 'meta.json'), 'w', encoding='utf-8'))
+
+
+put(paths.CAPTURES, GN, 530, os.path.join(NOISE, GN + '_p0530.png'), sub='unknown', ui_fix=None)
+put(paths.CAPTURES, GN, 507, os.path.join(NOISE, GN + '_p0507.png'), ui_fix=None)
+put(paths.CAPTURES, GN, 10, os.path.join(NOISE, GN + '_p0010.png'), ui_fix=None)
+put(paths.CAPTURES, GB, 311, os.path.join(NOISE, GB + '_p0311.png'), ui_fix=1.75)                      # 桌機放大的（糊）
+put(os.path.join(paths.DATA, 'video', 'captures'), GV, 721,
+    os.path.join(ROOT, 'tests', 'baseline', 'video_cards', 'bbo_20261208_211531_p0566.png'), video={'kind': 'own'}, ui_fix=1.0)   # 直播
+npz = os.path.join(paths.DB, 'new_pitch_names.npz')
+before = os.path.exists(npz) and open(npz, 'rb').read()
+for sp, lab, g, k, nm in [('main', '新球種1169', GN, 530, 'S-指叉'), ('main', '新球種1168', GN, 507, '四縫線球'),
+                          ('main', '新球種1160', GN, 10, 'LG曲球'), ('main', '新球種1189', GB, 311, 'EC卡特球'),
+                          ('main', '新球種1170', 'bbo_別台電腦的', 5, '四縫線'), ('own-t22', '新球種45', GV, 721, 'S-指叉')]:
+    judge._add_attempt(sp, lab, [{'game': g, 'idx': k, 'name': nm}])
+got = judge.reread_names(log=lambda *a: None)
+al, own = labels.aliases().get('main', {}), labels.aliases().get('own-t22', {})
+check('光線掃過的 S-指叉、桌機糊的 EC卡特球、直播的 S-指叉 → 都取正名',
+      (al.get('新球種1169'), al.get('新球種1189'), own.get('新球種45')) == ('S-指叉', 'EC卡特球', 'S-指叉'), str((got, al, own)))
+check('上面第一場只讀清楚一張的 新球種8 也補到（答案 三振左曲）', al.get('新球種8') == '三振左曲' and got == 4, str((got, al)))
+check('跟 Gemini 讀的不一樣、沒有樣板、字卡圖不在這台 → 不取', not {'新球種1168', '新球種1160', '新球種1170'} & set(al), str(al))
+check('再跑一次不會重複、沒有寫新球種的字形檔', judge.reread_names(log=lambda *a: None) == 0
+      and (os.path.exists(npz) and open(npz, 'rb').read()) == before)
+labels.undo(kinds=['alias'], log=lambda *a: None)
+check('人拿掉（--undo）之後不會又自己加回來（重讀的）', judge.reread_names(log=lambda *a: None) == 0)
+
 shutil.rmtree(TMP, ignore_errors=True)
 print()
 print('全部通過' if not FAILS else f'失敗 {len(FAILS)} 項：' + '、'.join(FAILS))

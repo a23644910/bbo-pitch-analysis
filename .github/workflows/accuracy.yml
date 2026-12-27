@@ -89,3 +89,5 @@ jobs:
         run: python tests/test_tickets.py
       - name: 筆電清楚畫面：只差一個字的球種、9 級風
         run: python tests/test_laptop_read.py
+      - name: 字卡旁邊的雜點、掃過去的光線（同一種球不要變成好幾個新球種；v2.0.90）
+        run: python tests/test_cardnoise.py

@@ -110,8 +110,8 @@ SCALED_MARGIN = 0.12  # 而且要比第二像的球種高這麼多（避免 KJ�
 SCALED_SHARP_MARGIN = 0.05  # 差不到 0.12 時：不模糊再比，第一名要贏這麼多
 
 
-def _read_name_scaled(t, s, allow_new=True):
-    """Windows 放大過的畫面：在放大的解析度直接讀（不要先縮小，縮了會再糊一次）"""
+def _read_name_scaled(t, s):
+    """Windows 放大過的畫面：在放大的解析度直接讀（不要先縮小，縮了會再糊一次）→ (球種 或 None, 最像的分數)"""
     v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
     vb = cv2.GaussianBlur(v, (0, 0), SCALED_BLUR)
     width = t.shape[1] / s
@@ -134,9 +134,7 @@ def _read_name_scaled(t, s, allow_new=True):
         a_, b_ = sharp.get(ranked[0][0], -1), sharp.get(ranked[1][0], -1)
         if a_ - b_ >= SCALED_SHARP_MARGIN:
             return ranked[0]
-    best = ranked[0][1] if ranked else 0.0
-    p = provisional(v, width, blur=True) if allow_new else None
-    return (p, best) if p else (None, best)
+    return None, ranked[0][1] if ranked else 0.0
 
 
 def _luma_blue_text(img, lift=0.0, blue=25):
@@ -389,24 +387,128 @@ def _read_name_raw(img, scale=1.0, soft=False, lossy=False, allow_new=True):
     （影片一球會讀很多格，最後挑最清楚的那格才命名，免得同一個球種被拆成好幾個「新球種」）"""
     if lossy:
         return _read_name_lossy_multi(img, scale, allow_new)
-    t = _trim(_clean_name_mask(_blue_text(img)))
+    m = _clean_name_mask(_blue_text(img))
+    t = _trim(m)
     if t is None or t.shape[1] < 10 * scale:
         return None, 0.0
-    if soft or abs(scale - 1.0) > 0.01:
-        return _read_name_scaled(t, scale, allow_new)
+    blurry = soft or abs(scale - 1.0) > 0.01
+    lab, best = _match_name(t, scale, blurry)
+    if lab is None:                          # 對不到 → 拿掉字卡外面的雜點再比一次（v2.0.90）
+        c = _center_text(m, scale)
+        if c is not None:
+            m, t = c, _trim(c)
+            lab, b2 = _match_name(t, scale, blurry)
+            best = max(best, b2)
+    if lab is None and not blurry:           # 一道光剛好掃過球種的字 → 光蓋住的地方不比（v2.0.90）
+        lab, b2 = _match_glare(img, m)
+        best = max(best, b2)
+    if lab is not None or not allow_new:
+        return lab, best
+    # 沒看過的球種：先給一個暫時的名字（新球種1、新球種2…），同一個字樣每次都會給同一個名字
+    v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
+    return provisional(v, t.shape[1] / scale, blur=blurry), best
+
+
+SHARP_MATCH = 0.88      # 字是固定像素畫的，認對的都 ≥0.95；KJ曲球 對到 S-曲球 只有 0.78 → 不夠像就當新球種
+
+
+def _match_name(t, scale=1.0, blurry=False):
+    """球種字的遮罩跟樣板比 → (球種 或 None, 最像的分數)；不暫時命名"""
+    if blurry:
+        return _read_name_scaled(t, scale)
     v = cv2.resize(t.astype(np.float32), (96, 20), interpolation=cv2.INTER_AREA)
     best = (None, 0.0)
     for lab, rep, w in _templates()['name']:
         if abs(w - t.shape[1]) > 8:
             continue
         s = _ncc(v, rep)
-        if s > best[1] and (s < 0.88 or _part_min(v, rep) >= SHARP_PART_MIN):
+        if s > best[1] and (s < SHARP_MATCH or _part_min(v, rep) >= SHARP_PART_MIN):
             best = (lab, s)
-    if best[1] >= 0.88:  # 字是固定像素畫的，認對的都 ≥0.95；KJ曲球 對到 S-曲球 只有 0.78 → 不夠像就當新球種
-        return best
-    # 沒看過的球種：先給一個暫時的名字（新球種1、新球種2…），同一個字樣每次都會給同一個名字
-    p = provisional(v, t.shape[1])
-    return (p, best[1]) if p else (None, best[1])
+    return best if best[1] >= SHARP_MATCH else (None, best[1])
+
+
+# 12/17～12/26 比賽當下 9 場 2,533 張沒有雜點的字卡：字和字最多隔 4 格、整串的中心偏字卡中心 -3～+1 格
+TEXT_GAP = 10       # 隔這麼多格就不是同一串字（字卡外面的雜點都離字 10 格以上）
+TEXT_OFF = (-5, 3)  # 球種名稱一定在字卡正中間；前面的「S-」整個被光蓋掉時，剩下的「曲球」會偏 +8
+
+
+def _center_text(m, scale=1.0):
+    """只留字卡正中間那一串字（m、回傳的都是還沒切邊的遮罩）。壞球的字卡是圓的，左右兩邊露出後面的畫面，
+    好球帶的淺藍框線、藍色的衣服會被當成字 → 變寬、對不到樣板，每次都變成一個「新球種N」（v2.0.90，工作單 #22）。
+    沒有隔開的雜點、中間那串太窄、或拿掉之後字不在正中間 → None"""
+    cols = np.nonzero(m.any(axis=0))[0]
+    cuts = np.nonzero(np.diff(cols) >= TEXT_GAP * scale)[0]
+    if len(cuts) == 0:
+        return None
+    a = [cols[0]] + [cols[i + 1] for i in cuts]
+    b = [cols[i] for i in cuts] + [cols[-1]]
+    mid = m.shape[1] / 2.0
+    k = min(range(len(a)), key=lambda i: max(a[i] - mid, mid - b[i], 0))      # 離正中間最近的那一串
+    off = ((a[k] + b[k] + 1) / 2.0 - mid) / scale
+    if b[k] - a[k] + 1 < 20 * scale or not TEXT_OFF[0] <= off <= TEXT_OFF[1]:
+        return None
+    out = np.zeros_like(m)
+    out[:, a[k]:b[k] + 1] = m[:, a[k]:b[k] + 1]
+    return out
+
+
+GLARE_R = 115           # 光蓋住的地方：紅色這麼亮（乾淨的球種字最多 94、字卡的底 40～70；光線 120～250）
+GLARE_MAX = 0.4         # 字的範圍被蓋住超過這麼多就不猜
+GLARE_PART = 0.5        # 分四段，每一段都要看得到這麼多（被蓋住的剛好是那個不一樣的字母就不能猜）
+GLARE_MARGIN = 0.10     # 看得到的部分要贏第二像的球種這麼多
+
+
+def _match_glare(img, m):
+    """字卡剛出現時會有一道白光橫掃過去，剛好蓋到球種的字（12/19 第 530 球「S-指叉」的 S 下半被洗白 → 0.78，變成新球種169）：
+    光蓋住的地方兩邊都不比，其他地方照原本的門檻。樣板都不像再跟已經暫時命名的「新球種N」比
+    （順序不能反：以前被光蓋到的字形也存成新球種，會跟真正的樣板一樣像）。沒有光、蓋太多、分不出來 → (None, 分數)"""
+    g = img[..., 2] > GLARE_R
+    ink = m.astype(bool) & ~g
+    ys, xs = np.nonzero(ink)
+    if len(xs) == 0 or xs.max() - xs.min() < 20:
+        return None, 0.0
+    x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+    hid = g[y0:y1, x0:x1]
+    if hid.sum() < 3 or hid.mean() > GLARE_MAX:
+        return None, 0.0
+    ink, seen = ink[y0:y1].astype(np.float32), (~g)[y0:y1].astype(np.float32)
+    e = np.linspace(0, 96, SHARP_PARTS + 1).astype(int)
+    win = {}
+
+    def parts_ok(v, rep, see):
+        for i, j in zip(e[:-1], e[1:]):
+            k = see[:, i:j]
+            if k.mean() < GLARE_PART or _ncc(v[:, i:j][k], rep[:, i:j][k]) < SHARP_PART_MIN:
+                return False
+        return True
+
+    def rank(items):
+        by = {}
+        for lab, rep, w in items:
+            w = int(round(w))
+            if not x1 - x0 <= w <= x1 - x0 + 4:          # 最左、最右的筆畫可能被蓋住 → 可以比看到的寬一點
+                continue
+            key = _alias(lab) or lab
+            for a in range(max(0, x1 - w), min(x0, ink.shape[1] - w) + 1):
+                if not TEXT_OFF[0] <= a + (w - ink.shape[1]) / 2.0 <= TEXT_OFF[1]:
+                    continue
+                if (a, w) not in win:
+                    win[a, w] = (cv2.resize(ink[:, a:a + w], (96, 20), interpolation=cv2.INTER_AREA),
+                                 cv2.resize(seen[:, a:a + w], (96, 20), interpolation=cv2.INTER_AREA) > 0.99)
+                v, see = win[a, w]
+                s = _ncc(v[see], rep[see])
+                if s > by.get(key, (0.0,))[0] and (s < SHARP_MATCH or parts_ok(v, rep, see)):
+                    by[key] = (s, lab)
+        rk = sorted(by.values(), reverse=True)
+        if rk and rk[0][0] >= SHARP_MATCH and (len(rk) < 2 or rk[0][0] - rk[1][0] >= GLARE_MARGIN):
+            return rk[0][1], rk[0][0]
+        return None, rk[0][0] if rk else 0.0
+
+    lab, best = rank(_templates()['name'])
+    if lab is None:
+        lab, b2 = rank(_new_items())
+        best = max(best, b2)
+    return lab, best
 
 
 # ---- 沒看過的球種暫時命名 ----
