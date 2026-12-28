@@ -456,12 +456,15 @@ GLARE_R = 115           # 光蓋住的地方：紅色這麼亮（乾淨的球種
 GLARE_MAX = 0.4         # 字的範圍被蓋住超過這麼多就不猜
 GLARE_PART = 0.5        # 分四段，每一段都要看得到這麼多（被蓋住的剛好是那個不一樣的字母就不能猜）
 GLARE_MARGIN = 0.10     # 看得到的部分要贏第二像的球種這麼多
+GLARE_COL = 0.5         # 有一整欄被蓋住超過這麼多就不猜：那裡可能藏著一個字母（強化curv 的 v 被蓋住，剩下的很像 強化cut）
+GLARE_SIDE = 8          # 看得到的字左右各多看這麼多格（字和字最多隔 4 格，更外面不會再有字）
 
 
 def _match_glare(img, m):
     """字卡剛出現時會有一道白光橫掃過去，剛好蓋到球種的字（12/19 第 530 球「S-指叉」的 S 下半被洗白 → 0.78，變成新球種169）：
     光蓋住的地方兩邊都不比，其他地方照原本的門檻。樣板都不像再跟已經暫時命名的「新球種N」比
-    （順序不能反：以前被光蓋到的字形也存成新球種，會跟真正的樣板一樣像）。沒有光、蓋太多、分不出來 → (None, 分數)"""
+    （順序不能反：以前被光蓋到的字形也存成新球種，會跟真正的樣板一樣像）。
+    沒有光、蓋太多、有一整欄大半被蓋住（直的、斜的、圓的光）、分不出來 → (None, 分數)"""
     g = img[..., 2] > GLARE_R
     ink = m.astype(bool) & ~g
     ys, xs = np.nonzero(ink)
@@ -470,6 +473,8 @@ def _match_glare(img, m):
     x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
     hid = g[y0:y1, x0:x1]
     if hid.sum() < 3 or hid.mean() > GLARE_MAX:
+        return None, 0.0
+    if g[y0:y1, max(0, x0 - GLARE_SIDE):x1 + GLARE_SIDE].mean(axis=0).max() > GLARE_COL:
         return None, 0.0
     ink, seen = ink[y0:y1].astype(np.float32), (~g)[y0:y1].astype(np.float32)
     e = np.linspace(0, 96, SHARP_PARTS + 1).astype(int)
