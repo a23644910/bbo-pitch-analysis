@@ -38,6 +38,7 @@ import watch
 SCHEMA_VERSION = 1
 WATCH = ('watch', 'video_watch')      # 觀戰的來源（v2.0.81）：load() 預設不給，只有對手檔案會要
 STALE_SB = 30.0                      # 記分板這麼多秒沒看到才記的「被打出去」＝比賽結束後的假球（跟 bbo_collector 一樣）
+SB_FIELDS = ('count_age', 'inning', 'half', 'balls', 'strikes', 'outs', 'score_away', 'score_home')     # 看過記分板就至少有一格（v2.0.91）
 KEY_COLS = ['unix_time', 'inning', 'half', 'balls', 'strikes', 'outs', 'result', 'pitch', 'speed', 'cell',
             'zone_u', 'zone_v', 'pitcher_id', 'pitcher_player', 'batter_player', 'pitcher_side', 'batter_hand', 'mode']
 SCHEMA = """
@@ -791,6 +792,11 @@ def load(db_folder=None, include_other=False, include_live=True, include_exclude
     if stale:     # 比賽結束後的畫面記成「被打出去」（v2.0.81；收集器 2.0.81 起不記）
         rows = [r for r in rows if not stale_junk(r)]
         LAST_STALE.extend(sorted(stale.items()))
+    del LAST_NOSB[:]
+    nosb = collections.Counter(r.get('game') for r in rows if no_sb_junk(r))
+    if nosb:      # 從來沒看過記分板的「被打出去」：打擊練習、開場前的大廳（v2.0.91；收集器 2.0.91 起不記）
+        rows = [r for r in rows if not no_sb_junk(r)]
+        LAST_NOSB.extend(sorted(nosb.items()))
     del LAST_SAMEDUP[:], LAST_ECHO[:], LAST_CARRY[:]
     dirty = set()
     try:      # 同一球記了兩筆（v2.0.72；以前的場次讀的時候拿掉，收集器 2.0.72 起收尾就拿掉）
@@ -898,7 +904,20 @@ def stale_junk(r):
         return False
 
 
+def no_sb_junk(r):
+    """從開程式到這一球都沒看過記分板（記分板那幾格全部空白）、TAB 沒開、沒有字卡的「被打出去」＝打擊練習、開場前的大廳，不是比賽
+    （v2.0.91，工作單 #31：12/24 晚 63 球）。12/3～12/29 有 72 球，全部在那次第一次看到記分板之前；有字卡的照算"""
+    return (r.get('result') == 'CONTACT' and str(r.get('tab_screen')) != '1' and 'count_age' in r and
+            all(r.get(k) in (None, '') for k in SB_FIELDS))
+
+
+def not_game(r):
+    """不是比賽的球：比賽結束後的假球、沒有記分板的打擊練習（問題報告、自我檢查讀單場的 pitches.csv 時用；load 自己會拿掉）"""
+    return stale_junk(r) or no_sb_junk(r)
+
+
 LAST_STALE = []        # 最近一次 load 拿掉的比賽結束後的假球（v2.0.81）：[(場次, 幾球)]
+LAST_NOSB = []         # 最近一次 load 拿掉的沒有記分板的球（打擊練習、開場前的大廳；v2.0.91）：[(場次, 幾球)]
 LAST_DUPS = []         # 最近一次 load 找到的重複：[(比賽當下的場次, 直播的場次, 時間差, 對上幾球, 拿掉幾球, 補回幾球)]
 
 
@@ -1072,6 +1091,8 @@ def stats(db_folder=None, include_other=False):
                      f'{sum(n for _, n in LAST_XJUNK)} 球（{len(LAST_XJUNK)} 場）')
     if LAST_STALE:
         lines.append(f'比賽結束後的畫面記成被打出去的假球不算：{sum(n for _, n in LAST_STALE)} 球（{len(LAST_STALE)} 場）')
+    if LAST_NOSB:
+        lines.append(f'沒有記分板的畫面（打擊練習、開場前的大廳）打出去的球不算：{sum(n for _, n in LAST_NOSB)} 球（{len(LAST_NOSB)} 場）')
     if LAST_ECHO:
         lines.append(f'全壘打之後多記的假球不算：{sum(n for _, n in LAST_ECHO)} 球（{len(LAST_ECHO)} 場）')
     if LAST_CARRY:
