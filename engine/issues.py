@@ -158,9 +158,19 @@ def _apply_aliases(gd, rows, db_folder, source):
         pass
 
 
+def _game_rows(rows):
+    """拿掉不是比賽的球（沒有記分板的打擊練習、比賽結束後的假球；store.not_game，v2.0.91）：
+    12/24 晚 63 球練習的把自我檢查算成 80%、開了兩張假的工作單"""
+    try:
+        import store
+        return [r for r in rows if not store.not_game(r)]
+    except Exception:
+        return rows
+
+
 def collect(game_dir, db_folder=None, source=''):
     gd = game_dir
-    rows = _read_csv(os.path.join(gd, 'pitches.csv'))
+    rows = _game_rows(_read_csv(os.path.join(gd, 'pitches.csv')))
     _apply_aliases(gd, rows, db_folder, source)
     events = sorted((float(r['unix_time']), int(r['idx'])) for r in _read_csv(os.path.join(gd, 'events.csv'))
                     if r.get('type') == 'count' and r.get('unix_time'))
@@ -345,6 +355,7 @@ def write(game_dir, db_folder=None, source=''):
         'ui_scale': meta.get('ui_fix') or meta.get('ui_scale') or 1,
         'issues': len(issues), 'to_answer': sum(1 for i in issues if i['severity'] != 'info'),
         'by_type': {k: len(v) for k, v in by_type.items()},
+        'not_game': len(_read_csv(os.path.join(gd, 'pitches.csv'))) - len(rows),      # 不算的：練習、比賽結束後（v2.0.91）
     }
     with open(os.path.join(gd, 'issues.jsonl'), 'w', encoding='utf-8') as f:
         for i in issues:
@@ -364,7 +375,8 @@ def _markdown(summary, checks, by_type):
          f'來源：{s["source"] or "?"}｜記錄時版本 {s["recorded_version"] or "?"}｜產生 {s["generated"]}（{s["program_version"]}）'
          f'｜畫面倍率 {s["ui_scale"]}', '',
          f'{s["pitches"]} 球（STRIKE {s["by_result"]["STRIKE"]}、BALL {s["by_result"]["BALL"]}、CONTACT {s["by_result"]["CONTACT"]}）；'
-         f'問題 {s["issues"]} 個，要回答 {s["to_answer"]} 個。', '',
+         f'問題 {s["issues"]} 個，要回答 {s["to_answer"]} 個。'
+         + (f'另外 {s["not_game"]} 球不是比賽的（沒有記分板：打擊練習、大廳），不算。' if s.get('not_game') else ''), '',
          '## 自我檢查（有沒有讀到，不是對答案）', '', '| 項目 | 讀到 | 比例 |', '|---|---|---|']
     for c in checks:
         if c['total']:

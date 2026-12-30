@@ -340,12 +340,13 @@ class PitchTracker:
         self.lossy = False      # 影片（壓縮過）：字卡每格都讀、留最清楚的
         self.watching = False   # 現在在觀戰（watch.State，v2.0.81）：球照記，pitcher_side 寫 watch
         self.stale_dropped = 0  # 記分板很久沒看到、沒讀到字卡 → 不記（比賽結束後的假球，v2.0.81）
+        self.no_sb_dropped = 0  # 開程式到現在沒看過記分板、沒讀到字卡 → 不記（打擊練習、開場前的大廳，v2.0.91）
 
     def start(self, now, sb_state, sb_time, tab, pid=None, team=None, names=None, pre=None, early=None, charge_seen=None):
         if self.active is not None:
             self.finish()
         self.last_start = now
-        self.active = {'t0': now, 'sb': dict(sb_state or {}), 'sb_age': (now - sb_time) if sb_time else None,
+        self.active = {'t0': now, 'sb': dict(sb_state or {}), 'sb_age': (now - sb_time) if sb_time is not None else None,
                        'card': None, 'card_zone': None, 'ring': None, 'ring_frame': None, 'tab': tab,
                        'pid': pid, 'team': team, 'names': dict(names or {}),
                        'game_no': self.game_no, 'track': [], 'hands': [],
@@ -489,7 +490,10 @@ class PitchTracker:
             self.x_dropped += 1      # ⊗ 補開的：沒讀到字卡＝不是漏掉的球（火焰特效、球場上紅色的東西…），不記（v2.0.66）
             return
         if c is None and stale_start(a.get('sb_age'), a.get('tab')):
-            self.stale_dropped += 1  # 比賽結束後的畫面（12/3～12/21 有 26 顆，全是比賽結束後、沒有一顆是真的；v2.0.81）
+            if a.get('sb_age') is None:
+                self.no_sb_dropped += 1  # 還沒看過記分板：打擊練習、開場前的大廳（12/24 晚 63 球；v2.0.91）
+            else:
+                self.stale_dropped += 1  # 比賽結束後的畫面（12/3～12/21 有 26 顆，全是比賽結束後、沒有一顆是真的；v2.0.81）
             return
         if c is not None:
             key = (c['result'], c['pitch'], c['speed'])
@@ -1241,6 +1245,7 @@ def run(args, source, hotkeys=None):
             "speed_reread": tracker.speed_reread,    # v2.0.83：每一格都沒讀到球速、收尾換讀法讀到的球數
             "x_dropped": tracker.x_dropped,      # v2.0.66：⊗ 補開但沒讀到字卡、不記的次數
             "stale_dropped": tracker.stale_dropped,    # v2.0.81：記分板很久沒看到、沒讀到字卡、不記的次數
+            "no_sb_dropped": tracker.no_sb_dropped,    # v2.0.91：從來沒看過記分板（打擊練習、大廳）、沒讀到字卡、不記的次數
             "watch_pitches": sum(1 for r in tracker.rows if r.get('pitcher_side') == watch.SIDE),    # v2.0.81：觀戰的球
             "same_pitch_dropped": len(same_dups),  # v2.0.72：同一球記了兩筆、拿掉的
             "echo_dropped": [r.get('idx') for r in echo],           # v2.0.82：全壘打後多記的假球（第幾球）
@@ -1255,6 +1260,8 @@ def run(args, source, hotkeys=None):
             json.dump(meta, f, ensure_ascii=False, indent=2)
         print(f"[紀錄] 共 {tracker.idx} 球、TAB {tab_idx} 次、{writer.files} 個檔、{writer.bytes / 1048576:.1f} MB，"
               f"實際 {meta['fps_actual']} 次/秒")
+        if tracker.no_sb_dropped:
+            print(f"[紀錄] 還沒看到記分板時（打擊練習、大廳）打出去的 {tracker.no_sb_dropped} 球不算比賽，沒有記")
         if meta.get("perf_ms"):
             print(f"[效能] 每圈平均 ms：{perf.line(meta['perf_ms'])}｜收集器 CPU {meta['cpu_pct']}%（一個核心＝100%）")
         game_id = os.path.basename(out_dir)
@@ -1552,8 +1559,10 @@ def ring_start_ok(tracker, now):
 
 
 def stale_start(sb_age, tab):
-    """開這一球的時候，記分板已經 STALE_SB 秒沒看到、TAB 也沒開（大廳、比賽結束後的畫面；v2.0.81）"""
-    return sb_age is not None and sb_age > STALE_SB and not tab
+    """開這一球的時候，記分板已經 STALE_SB 秒沒看到、TAB 也沒開（大廳、比賽結束後的畫面；v2.0.81）。
+    sb_age 是 None＝開程式到現在從來沒看過記分板（打擊練習、開場前的大廳；v2.0.91）：真的比賽一開程式就讀得到記分板，
+    12/3～12/29 的 14,384 球裡這種「被打出去」有 72 球，全部在那次第一次看到記分板之前、沒有一球是比賽的"""
+    return (sb_age is None or sb_age > STALE_SB) and not tab
 
 
 def since(buf, t):
