@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """字卡旁邊的雜點、掃過去的光線，不能害同一種球變成好幾個「新球種N」（v2.0.90，工作單 #22）。
-真字卡 tests/baseline/cards_noise（12/17～12/26 比賽當下 17 張，答案看圖標的）：
+真字卡 tests/baseline/cards_noise（12/14～12/26 比賽當下 18 張，答案看圖標的）：
   stray＝壞球的圓卡外面露出好球帶的淺藍框線、藍色衣服，被當成字 → 字變寬、對不到樣板
   glare＝一道白光剛好掃過球種的字（12/19 第 530 球 S-指叉，就是工作單的「新球種169」）
+勇者變速 兩張是工作單 #37 的「新球種216、217」：2.0.92 起有樣板（第 534 球做的），第 517 球是沒拿來做樣板的考題。
 GitHub Actions 每次 push／PR 跑（python tests/test_cardnoise.py）。"""
 import csv
 import os
@@ -60,11 +61,13 @@ known = [c for c in cards if c['pitch'] in KNOWN]
 got = {c['file']: read(c['row'], c['soft']) for c in known}
 bad = [(c['file'], c['pitch'], got[c['file']]) for c in known if got[c['file']] != c['pitch']]
 check('光線掃過的 S-指叉（工作單的新球種169）→ S-指叉', got['bbo_20261219_203008_p0530.png'] == 'S-指叉', got)
-check(f'有樣板的 {len(known)} 張（雜點 {sum(c["why"] == "stray" for c in known)} 張）→ 都讀對', len(known) == 14 and not bad, bad)
+check(f'有樣板的 {len(known)} 張（雜點 {sum(c["why"] == "stray" for c in known)} 張）→ 都讀對', len(known) == 16 and not bad, bad)
+brave = sorted((c for c in cards if c['pitch'] == '勇者變速'), key=lambda c: c['why'])
+check('工作單 #37 的新球種216、217 → 都讀成 勇者變速', len(brave) == 2 and all(got.get(c['file']) == '勇者變速' for c in brave), got)
 bad = [(c['pitch'], g) for c in known for g in [read(c['row'], c['soft'], without=c['pitch'])] if g is not None]
 check('自己的樣板拿掉（當成沒看過的球種）→ 都不會認成別的', not bad, bad)
 bad = [(c['pitch'], g) for c in cards if c['pitch'] not in KNOWN for g in [read(c['row'], c['soft'])] if g is not None]
-check('真的沒有樣板的（勇者變速、LG曲球）→ 不會認成別的', not bad, bad)
+check('真的沒有樣板的（LG曲球、跟 勇者變速 很像的 界勇變速）→ 不會認成別的', not bad, bad)
 
 # 桌機視窗放大 1.75 倍、即時讀的那條路（存下來的圖放大來模擬）
 big = [c for c in known if not c['soft'] and c['why'] == 'stray']
@@ -78,9 +81,12 @@ os.makedirs(db)
 npz = os.path.join(db, 'new_pitch_names.npz')
 CR.set_new_names_path(npz)
 check('allow_new=False → 不命名、不寫檔', read(cards[-1]['row']) is None and not os.path.exists(npz))
-brave = sorted((c for c in cards if c['pitch'] == '勇者變速'), key=lambda c: c['why'])
+T['name'] = [t for t in ALL if t[0] != '勇者變速']       # 當成還沒有樣板（2.0.91 以前就是這樣）
 labs = [CR.read_name(c['row'])[0] for c in brave]
-check('勇者變速 乾淨的、有框線的 → 同一個新球種', labs == ['新球種1', '新球種1'], labs)
+T['name'] = ALL
+check('勇者變速（還沒有樣板時）乾淨的、有框線的 → 同一個新球種', labs == ['新球種1', '新球種1'], labs)
+labs = [CR.read_name(c['row'])[0] for c in brave]
+check('字形已經存成新球種 → 補了樣板就讀成 勇者變速', labs == ['勇者變速', '勇者變速'], labs)
 lg = CR.read_name([c for c in cards if c['pitch'] == 'LG曲球'][0]['row'])[0]
 check('LG曲球 → 另一個新球種', lg == '新球種2', lg)
 z = np.load(npz)
