@@ -7,8 +7,11 @@
 - **別的檔只讀**。同一場有兩份時 store.load 用最後放的那份 → 新讀的蓋過以前讀的；刪掉 bbo_colab.sqlite 就換回以前讀的。
 - 每一部在 Colab 都是從空的投手卡資料庫開始讀，編號跟電腦上的不一樣 → 找以前讀的同一球（時間、結果一樣），編號換成以前的：
   接好的編號（links）、正名、對手檔案照用。以前讀的也把同名不同年份的卡分得比較開；1v1 的玩家則是新讀的比較乾淨（以前會拆成好幾個）。
-- 看圖改過的球種、球速（--fix）：原本讀的留在 pitch_read、speed_read。修正表一起存在檔案裡（info 的 fix），下次不給 --fix 就用同一份。
-  格式：{"bbo_20261206_220809": {"name": {"新球種1": "蝴蝶球"}, "pitch": {"140": "CK滑球"}, "speed": {"86": 145.0}}}（數字是 idx）
+- 看圖改過的球種、球速（--fix）：原本讀的留在 pitch_read、speed_read。修正表存在檔案裡（info 的 fix），另外寫一份 影片素材\\colab\\修正.json
+  （刪掉 bbo_colab.sqlite 也還在）；下次不給 --fix 就用上次的。
+  格式：{"bbo_20261206_220809": {"name": {"新球種1": "蝴蝶球"}, "pitch": {"140": "CK滑球"}, "speed": {"86": 145.0}, "version": "2.0.89"}}（數字是 idx）
+  version＝看哪一版的包寫的（不寫就當作這次的包，程式會補上）：idx、新球種N 是那一版自己的編號，跟這次的包不同版就停下來、要重新給 --fix。
+- 上次放過的場次，這次沒有、或只剩舊版的包（沒同步完、新版讀壞了）→ 停，不會默默換回以前讀的。
 - 投手卡的天氣（pit_wx）改看名字條右邊的圖示（bar_weather）：直播裡 TAB 的圖示糊掉了，雪一半讀成陰。
 - 新讀的空白、以前讀的有（TAB 的左右投、體力…）→ 不補：新版覺得不可靠才留空的（以前的左右投跟比賽當下比，11 張只對 8 張）。
 以前沒讀過的直播對不到編號 → 跳過（先在電腦上讀一次）；球數比以前少很多 → 跳過（讀壞了）。
@@ -33,6 +36,7 @@ import paths  # noqa: E402
 import store  # noqa: E402
 
 NAME = 'colab'
+SIDE = '修正.json'    # 修正表另外一份，放在 影片素材\\colab
 TOL = 1.5            # 同一球：兩次讀的時間差不到幾秒（9 部的中位數 0.03 秒）
 MAIN_SHARE = 0.85    # 同一位投手在同半局的同一張新卡，以前的編號這麼多都一樣 → 其他幾球是讀錯；不然就是兩張同名的卡，照每一球
 MIN_PITCHES = 0.97   # 新的球數不到以前的這麼多 → 不換
@@ -48,8 +52,17 @@ def _num(v):
 # ---------------------------------------------------------------
 # 包
 # ---------------------------------------------------------------
+def version_of(folder):
+    """包的資料夾、games.folder 都是 <影片>_<版本> → 版本"""
+    return os.path.basename(folder).rpartition('_')[2]
+
+
+def ver_key(ver):
+    return [int(x) for x in re.findall(r'\d+', ver)]
+
+
 def packs_in(folder):
-    """每一部最新版、整包都在的 → [(資料夾, [part…])]；還沒同步完、場次時間是猜的不用（印出來）"""
+    """每一部最新版、整包都在的 → [(資料夾, [part…], 場次)]；還沒同步完、場次時間是猜的不用（印出來）"""
     best = {}
     for d in sorted(glob.glob(os.path.join(folder, '*', '完成.json'))):
         d = os.path.dirname(d)
@@ -60,11 +73,10 @@ def packs_in(folder):
         if why:
             print(f"[跳過] {done.get('game')}：{why}")
             continue
-        vid, _, ver = os.path.basename(d).rpartition('_')
-        key = [int(x) for x in re.findall(r'\d+', ver)]
+        vid, key = os.path.basename(d).rpartition('_')[0], ver_key(version_of(d))
         if vid not in best or key > best[vid][0]:
-            best[vid] = (key, d, parts)
-    return [(d, parts) for _, d, parts in best.values()]
+            best[vid] = (key, d, parts, done['game'])
+    return [b[1:] for b in best.values()]
 
 
 def unpack(parts, dst):
@@ -205,25 +217,86 @@ def bar_weather(bar):
 # ---------------------------------------------------------------
 # 做成一個檔
 # ---------------------------------------------------------------
-def read_fix(path, dst):
-    """--fix 給的；沒給就用上次存在 bbo_colab.sqlite 裡的"""
+class Stop(Exception):
+    """不能放進去（說明給人看）"""
+
+
+def read_json(path):
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def write_side(path, fix):
+    """修正表另外寫一份。寫不了（雲端硬碟鎖住）不算失敗：bbo_colab.sqlite 裡也有，下次會再補"""
+    try:
+        with open(path + '.tmp', 'w', encoding='utf-8') as f:
+            json.dump(fix, f, ensure_ascii=False, indent=1)
+        os.replace(path + '.tmp', path)
+    except OSError as e:
+        print(f'[注意] 修正表沒寫到 {path}：{e}（資料庫的檔裡有一份）')
+
+
+def last_time(dst):
+    """上次放進去的（bbo_colab.sqlite）→ ({場次: 包的版本}, 看圖的修正)；沒有這個檔 → ({}, {})"""
+    if not os.path.isfile(dst):
+        return {}, {}
+    con = sqlite3.connect(f'file:{dst}?mode=ro', uri=True)
+    try:
+        r = con.execute("SELECT value FROM info WHERE key = 'fix'").fetchone()
+        return {g: version_of(d or '') for g, d in con.execute('SELECT game_id, folder FROM games')}, json.loads(r[0]) if r else {}
+    finally:
+        con.close()
+
+
+def has_fix(f):
+    return any((f or {}).get(k) for k in ('name', 'pitch', 'speed'))
+
+
+def read_fix(path, dst, side):
+    """--fix 給的 → 沒給就用上次存在 bbo_colab.sqlite 裡的 → 那個檔刪掉了就用 修正.json"""
+    last, old = last_time(dst)
+    for base, f in old.items():             # 12/27 那份沒記版本：看那一場是用哪一版的包
+        f.setdefault('version', next((v for g, v in last.items() if g == base or g.startswith(base + '_')), '？'))
     if path:
-        with open(path, encoding='utf-8') as f:
-            return json.load(f)
-    if os.path.isfile(dst):
-        con = sqlite3.connect(f'file:{dst}?mode=ro', uri=True)
-        try:
-            r = con.execute("SELECT value FROM info WHERE key = 'fix'").fetchone()
-            return json.loads(r[0]) if r else {}
-        finally:
-            con.close()
-    return {}
+        fix = read_json(path)
+        less = [b for b, f in old.items() if has_fix(f) and not has_fix(fix.get(b))]
+        if less:
+            print(f"[注意] 上次有看圖修正、這次給的沒有：{'、'.join(less)}（--fix 是整份換掉，不是加上去）")
+        return fix
+    copy = read_json(side) if os.path.isfile(side) else None
+    if not os.path.isfile(dst):
+        return copy or {}
+    if copy is not None and copy != old:
+        raise Stop(f'{side} 跟上次放進資料庫的修正不一樣。要用改過的就給 --fix {side}；不要的話把它刪掉再跑一次')
+    return old
+
+
+def same_version(packs, fix, side):
+    """修正記的版本（沒記的補上這次的）要跟這次的包一樣：第幾球、新球種N 是那一版自己的編號，套到別版會把讀對的改錯"""
+    bad = []
+    for folder, _, base in packs:
+        f = fix.get(base)
+        if has_fix(f) and f.setdefault('version', version_of(folder)) != version_of(folder):
+            bad.append(f"  {base}：修正是看 {f['version']} 的包寫的，這次的包是 {version_of(folder)}")
+    if bad:
+        raise Stop('看圖的修正跟這次的包不是同一版，「第幾球」「新球種N」可能是別的球：\n' + '\n'.join(bad)
+                   + f'\n要照這次的包重新看圖，重新給 --fix。拿 {side} 改'
+                   + ('' if os.path.isfile(side) else '（不加 --dry 跑一次會寫出來）') + '：這幾部重寫、version 改成這次的，其他部留著')
+
+
+def nothing_lost(last, made):
+    """上次放過的場次都要在、不能退回比較舊的包：不然那幾場會默默換回以前讀的"""
+    now = last_time(made)[0]
+    bad = [f'  {g}：' + ('這次沒有' if g not in now else f'上次是 {v} 的包，這次只找到 {now[g]}')
+           for g, v in sorted(last.items()) if g not in now or ver_key(now[g]) < ver_key(v)]
+    if bad:
+        raise Stop('上次放過的場次少了（包不見、還沒同步完、或新版讀到的球太少，原因看上面寫「跳過」的）：\n' + '\n'.join(bad))
 
 
 def build(packs, db_folder, fix, work):
     """→ (做好的檔, 報告的每一行)；沒有可以放的 → ('', …)"""
     games, lines, wx = [], [], collections.defaultdict(collections.Counter)
-    for k, (folder, parts) in enumerate(packs):
+    for k, (folder, parts, _) in enumerate(packs):
         game_dir, db_own = unpack(parts, os.path.join(work, f'p{k}'))
         base = os.path.basename(game_dir)
         with open(os.path.join(game_dir, 'pitches.csv'), encoding='utf-8-sig') as f:
@@ -302,16 +375,26 @@ def main(argv=None):
     p = argparse.ArgumentParser(description='把 Colab 讀完的直播放進資料庫')
     p.add_argument('--packs', default=os.path.join(os.path.dirname(paths.DB), '影片素材', 'colab'))
     p.add_argument('--db', default=paths.DB, help='資料庫資料夾（預設＝平常比賽的）')
-    p.add_argument('--fix', default='', help='看圖改過的球種、球速（json）；不給就用上次的')
+    p.add_argument('--fix', default='', help='看圖改過的球種、球速（json，整份換掉上次的）；不給就用上次的，包換了版本會停下來')
     p.add_argument('--dry', action='store_true', help='只做到檢查，不換上去')
     args = p.parse_args(argv)
     dst = os.path.join(store.store_dir(args.db), f'bbo_{NAME}.sqlite')
+    side = os.path.join(args.packs, SIDE)
     work = tempfile.mkdtemp(prefix='bbo_colab_import_')
     try:
-        made, lines = build(packs_in(args.packs), args.db, read_fix(args.fix, dst), work)
-        print('\n'.join(lines) or f'[停] {args.packs} 裡沒有讀完的包')
+        packs = packs_in(args.packs)
+        if not packs:
+            print(f'[停] {args.packs} 裡沒有讀完的包')
+            return 1
+        fix = read_fix(args.fix, dst, side)
+        if fix and not args.fix and not args.dry and not os.path.isfile(side):
+            write_side(side, fix)           # 先寫：等一下如果因為版本不同停下來，要照著這份改
+        same_version(packs, fix, side)
+        made, lines = build(packs, args.db, fix, work)
+        print('\n'.join(lines))
         if not made:
             return 1
+        nothing_lost(last_time(dst)[0], made)
         # 照放進去之後的樣子看一次：別的檔＋新的這個
         trial = os.path.join(work, 'trial')
         shutil.copytree(args.db, trial, ignore=lambda d, names: [n for n in names if n.startswith('_') or n.endswith(('.png', '.jpg', '.npz'))])
@@ -329,7 +412,12 @@ def main(argv=None):
         shutil.copyfile(made, dst + '.tmp')
         os.replace(dst + '.tmp', dst)
         print(f'放好了：{dst}（{time.strftime("%m/%d %H:%M")}）。要換回以前讀的：把這個檔刪掉。')
+        if fix or os.path.isfile(side):
+            write_side(side, fix)
         return 0
+    except Stop as e:
+        print(f'[停] {e}\n沒有放進去，資料庫的檔沒動')
+        return 1
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
