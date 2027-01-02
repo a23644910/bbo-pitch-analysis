@@ -83,9 +83,9 @@ class _NoWriter:
 check('pitches.csv 有 throws 欄', 'throws' in bcol.PitchTracker.FIELDS)
 tk = bcol.PitchTracker(os.path.join(TMP, 'tk'), _NoWriter(), None, save_images=False)
 tk.throws['P0009']['L'] += 1
-tk.start(0.0, {}, None, False, pid='P0009')
+tk.start(0.5, {'visible': True}, 0.0, False, pid='P0009')       # 看得到記分板的一球（v2.0.91：從來沒看過記分板又沒字卡的不記）
 tk.finish()
-tk.start(3.0, {}, None, False, pid='P0010')
+tk.start(3.5, {'visible': True}, 3.0, False, pid='P0010')
 tk.finish()
 tk.close()
 check('每一球寫這張卡的左右投（沒讀到的卡空白）', [r['throws'] for r in tk.rows] == ['L', ''], str([r['throws'] for r in tk.rows]))
@@ -376,7 +376,7 @@ check('所有紀錄每張卡的球種表', T.menu_of(mrows, key=lambda r: r['pit
 check('pitches.csv 有 pit_menu 欄', T.MENU_FIELD in bcol.PitchTracker.FIELDS)
 tk2 = bcol.PitchTracker(os.path.join(TMP, 'tk2'), _NoWriter(), None, save_images=False)
 tk2.pit_menu['P0009']['四縫線:最上|滑球:上'] += 2
-tk2.start(0.0, {}, None, False, pid='P0009')
+tk2.start(0.5, {'visible': True}, 0.0, False, pid='P0009')
 tk2.finish()
 tk2.close()
 check('收集器：每一球寫這張卡的球種表', tk2.rows[0].get('pit_menu') == '四縫線:最上|滑球:上', str(tk2.rows[0].get('pit_menu')))

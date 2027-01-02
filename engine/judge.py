@@ -646,8 +646,49 @@ def same_names(log=print):
     return n
 
 
+def _reread_card(path, soft, video):
+    """存下來的字卡圖用現在的讀法再讀一次 → 球種 或 None（不暫時命名、不寫任何檔）。裁切跟 reprocess 的「字卡重讀」一樣"""
+    import cv2
+    import numpy as np
+    import cardreader as cr
+    im = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+    h = None if im is None else cr.find_header(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY))
+    if h is None:
+        return None
+    _, _, x, y, w = h
+    cx = x + w // 2
+    return cr.read_name(im[y + 34:y + 56, max(0, cx - 62):cx + 62], soft=soft, lossy=video, allow_new=False)[0]
+
+
+def reread_names(log=print):
+    """只有一張的「新球種N」：Gemini 讀到名字、但只有一張不敢取。讀法改好以後（v2.0.90 雜點、光線，工作單 #22）用現在的讀法
+    再讀同一張字卡，**跟 Gemini 讀到的一樣**＝兩邊各自讀到同一個名字 → 取正名。只看這台電腦有字卡圖的、不問 Gemini。
+    同一個新球種 Gemini 讀到兩種名字的不算；人拿掉過的（--undo）不再取。回傳取了幾個"""
+    undone = {(e.get('space'), e.get('label')) for e in labels.log_entries() if e.get('kind') == 'alias' and e.get('undone')}
+    n = 0
+    for sp, labs in _attempts().items():
+        for lab, rec in labs.items():
+            if labels.alias(sp, lab) or (sp, lab) in undone or len({norm(g.get('name') or '') for g in rec['good']}) != 1:
+                continue
+            for g in rec['good']:
+                gd = next((d for d in (os.path.join(b, str(g['game'])) for b in
+                                       (paths.CAPTURES, os.path.join(paths.DATA, 'video', 'captures'))) if os.path.isdir(d)), None)
+                p = gd and _card_path(gd, g['idx'])
+                if not p:
+                    continue
+                meta = _meta(gd)
+                got = _reread_card(p, bool(meta.get('ui_fix')), _is_video(meta))
+                if got and not got.startswith('新球種') and norm(got) == norm(g['name']):
+                    if labels.add_alias(sp, lab, got, {'by': 'gemini', 'rule': 'reread', 'game': g['game'],
+                                                       'evidence': [f"{g['game']}/p{int(g['idx']):04d}"]}):
+                        n += 1
+                        log(f'[判讀] {lab} → {got}（現在的讀法重讀同一張字卡，跟 Gemini 一樣）')
+                    break
+    return n
+
+
 def run_pending(max_games=None, client=None, log=print):
-    """→ (判讀了幾場, 結果清單)。最後把被拆成好幾個的新球種合起來取名（same_names）"""
+    """→ (判讀了幾場, 結果清單)。最後把被拆成好幾個的新球種合起來取名（same_names）、只有一張的重讀一次（reread_names）"""
     lp = _lock_path()
     busy = os.path.exists(lp) and time.time() - os.path.getmtime(lp) < LOCK_MIN * 60
     r = _run_pending(max_games, client, log)
@@ -656,6 +697,10 @@ def run_pending(max_games=None, client=None, log=print):
             same_names(log)
         except Exception as e:
             log(f'[判讀] 同名的新球種沒合起來：{e}')
+        try:
+            reread_names(log)
+        except Exception as e:
+            log(f'[判讀] 只有一張的新球種沒重讀：{e}')
     return r
 
 
